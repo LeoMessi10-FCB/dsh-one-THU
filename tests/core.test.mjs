@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { lib } from './runtime.mjs'
-const { Board, register, project, decode, Reservations, mutation, query, beijing, Notice } = lib
+const { Board, register, project, Reservations, mutation, query, beijing, Notice } = lib
 const signal = new AbortController().signal
 const q = { area: 'course', action: 'search', semester: '2026-2027-1', keyword: '课' }
 const row = (code, seq = '01') => ({
@@ -120,54 +120,6 @@ test('tool approval is one-shot and never accepted from arguments', async () => 
   assert.equal(state.closed, true)
   await assert.rejects(board.read(owner, login, signal))
 })
-test('room cancellation, draft deletion and seat cancellation bind exact IDs', async () => {
-  for (const [area, action, op, data] of [
-    [
-      'room',
-      'mine',
-      'revoke',
-      { items: [{ id: 'abcd', 库: 'pending', subject: '社团', records: [], created: '昨天' }] },
-    ],
-    [
-      'room',
-      'drafts',
-      'remove',
-      { items: [{ id: 'abcd', 库: 'draft', subject: '社团', records: [], created: '昨天' }] },
-    ],
-    [
-      'seat',
-      'mine',
-      'cancel',
-      {
-        bookings: [{ id: '1234', space: '北馆', start: '08:00', end: '09:00', status: '未开始', no: '1234' }],
-      },
-    ],
-  ]) {
-    const v = new Reservations({}),
-      args = []
-    v.run = async (_, a) => {
-      if (a[0] === op || a[0] === 'cancel') {
-        args.push(a)
-        return a.includes('--yes') ? { success: true, ok: true } : { dryRun: true }
-      }
-      return data
-    }
-    const owner = {},
-      board = new Board({}, v)
-    const { rows } = await board.read(owner, { action, area }, signal)
-    const p = await board.prepare(owner, { operation: op, items: [{ ref: rows[0].ref }] }, signal)
-    assert.equal(args.length, 1)
-    assert.ok(!args[0].includes('--yes'))
-    if (op === 'revoke') assert.match(p.preview, /撤销申请并删除草稿/)
-    const result = await Promise.allSettled([
-      board.confirm(owner, p.ticket, signal),
-      board.confirm(owner, p.ticket, signal),
-    ])
-    assert.equal(result.filter((r) => r.status === 'fulfilled').length, 1)
-    assert.equal(args.length, 2)
-    assert.deepEqual(args[1], [...args[0], '--yes'])
-  }
-})
 test('all four availability payloads become distinct actions', () => {
   const date = beijing()
   const cases = [
@@ -203,7 +155,7 @@ test('all four availability payloads become distinct actions', () => {
       { rooms: [{ devId: 9, devName: '北馆 1', kindName: '单人间', available: ['09:00–12:00'] }] },
       ['reserve'],
     ],
-    ['room', { rooms: [{ name: 'C200', free: { [date]: [['09:00', '12:00']] } }] }, ['reserve']],
+    ['room', { rooms: [{ id: 'C200', name: 'C200', free: { [date]: [['09:00', '12:00']] } }] }, ['reserve']],
   ]
   for (const [area, data, expected] of cases) {
     data.token = 'synthetic'
@@ -214,43 +166,4 @@ test('all four availability payloads become distinct actions', () => {
     )
     assert.ok(!JSON.stringify(result).includes('synthetic'))
   }
-})
-test('no arbitrary diagnostic leaks, preserve partial result identifiers', () => {
-  assert.throws(
-    () => decode('sport', 'orders', 1, '{"message":"secret-value"}', 'secret-value'),
-    (e) => !e.message.includes('secret-value'),
-  )
-  assert.throws(() => decode('room', 'apply', 1, '{"ok":false,"ticket_id":"R_123"}', ''), /R_123/)
-  assert.throws(
-    () => decode('room', 'cancel', 1, '{"ok":false,"ticket_id":"R_123","revoked":true}', ''),
-    /已撤销/,
-  )
-  assert.throws(() => decode('seat', 'cancel', 0, 'unknown', ''))
-  assert.throws(() => decode('space', 'orders', 2, '', ''), /登录/)
-})
-test('room window and member validation happen before helper writes', async () => {
-  const v = new Reservations({})
-  let calls = 0
-  v.run = async () => {
-    calls++
-    return { dryRun: true, dev: '一间', memberCount: 2 }
-  }
-  const o = {
-    row: { actions: ['reserve'], title: '一间', start: '09:00', end: '12:00' },
-    id: '23',
-    kind: '双人间',
-  }
-  const act = (opts) =>
-    v.change(
-      { area: 'space', date: beijing() },
-      o,
-      { operation: 'reserve', start: '09:00', end: '11:00', ...opts },
-      false,
-      signal,
-    )
-  await assert.rejects(act({ end: '13:00' }))
-  await assert.rejects(act({ members: ['12345', '12345'] }))
-  assert.equal(calls, 0)
-  await act({ members: ['12345'] })
-  assert.equal(calls, 1)
 })

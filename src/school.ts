@@ -1,0 +1,320 @@
+import { load } from 'cheerio/slim'
+import { z } from 'zod'
+import { check, Notice } from './input.ts'
+import { encodeSchool } from './courses.ts'
+import type { Portal } from './portal.ts'
+import type { Read } from './campus.ts'
+
+const rows = z.array(z.record(z.string(), z.any()))
+const part = (x: unknown) =>
+  encodeURIComponent(
+    z
+      .string()
+      .regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,100}$/)
+      .parse(String(x ?? '')),
+  )
+const name = (x: unknown) =>
+  load(String(x ?? ''))
+    .root()
+    .text()
+    .trim()
+const toLocal = (source: unknown) => {
+  const raw = String(source ?? '').trim()
+  if (!raw) return ''
+  if (/^\d{10}(\d{3})?$/.test(raw) || /(Z|[+-]\d\d:\d\d)$/.test(raw)) {
+    const ts = /^\d+$/.test(raw) ? Number(raw) * (raw.length === 10 ? 1000 : 1) : Date.parse(raw)
+    if (Number.isFinite(ts)) return new Date(ts + 28800000).toISOString().slice(0, 16).replace('T', ' ')
+  }
+  return raw.replaceAll('/', '-').replace('T', ' ').slice(0, 16)
+}
+const pageRows = (data: any) => {
+  const list = Array.isArray(data) ? data : (data?.object ?? data?.resultList)
+  return rows.parse(list?.aaData ?? list?.resultsList ?? list)
+}
+async function learning(p: Portal, op: string, id: unknown, signal: AbortSignal) {
+  const get = (path: string, form?: Record<string, string>) =>
+    p.json('learn', '/b/' + path, signal, { csrf: true, form })
+  if (op === 'courses') {
+    const term = (await get('kc/zhjw_v_code_xnxq/getCurrentAndNextSemester')).result
+    const current = part(term?.id ?? term?.xnxq ?? term)
+    const result = await get(
+      'wlxt/kc/v_wlkc_xs_xkb_kcb_extend/student/loadCourseBySemesterId/' + current + '/zh',
+    )
+    return {
+      rows: pageRows(result).map((r) => ({
+        id: part(r.wlkcid),
+        name: name(r.kcm || r.zywkcm),
+        teacherName: name(r.jsm),
+        courseNumber: r.kch,
+        timeAndLocation: [name(r.sjddb)],
+        summary: { pendingHomework: /^\d+$/.test(String(r.wjzys)) ? Number(r.wjzys) : undefined },
+      })),
+    }
+  }
+  const course = part(id)
+  if (op === 'files') {
+    const raw = await get(
+      'wlxt/kj/wlkc_kjxxb/student/kjxxbByWlkcidAndSizeForStudent?wlkcid=' + course + '&size=200',
+    )
+    const items = pageRows(raw)
+    return {
+      complete: items.length < 200,
+      rows: items.map((f) => ({
+        title: name(f.bt || f.kjbt),
+        uploadTime: toLocal(f.scsj || f.fxsj),
+        fileType: f.wjlx,
+        size: f.fileSize,
+      })),
+    }
+  }
+  const request = (path: string, more: Record<string, number> = {}) => {
+    const criteria = Object.entries({ wlkcid: course, ...more }).map(([name, value]) => ({ name, value }))
+    return get(path, { aoData: JSON.stringify(criteria) }).then(pageRows)
+  }
+  const items = []
+  if (op === 'notices') {
+    for (const bucket of ['Wgq', 'Ygq']) {
+      for (let offset = 0; offset < 500; offset += 100) {
+        const group = await request('wlxt/kcgg/wlkc_ggb/student/pageListXsby' + bucket, {
+          iDisplayStart: offset,
+          iDisplayLength: 100,
+        })
+        for (const r of group)
+          items.push({
+            title: name(r.bt || r.ggbt),
+            publisher: r.fbrxm,
+            publishTime: toLocal(r.fbsjStr || r.fbsj),
+            important: Number(r.sfqd) === 1,
+          })
+        if (group.length < 100) break
+        if (offset === 400) return { rows: items, complete: false }
+      }
+    }
+    return { rows: items }
+  }
+  const ids = new Set<string>()
+  for (const state of op === 'pending' ? ['Wj'] : ['Ypg', 'Yjwg', 'Wj']) {
+    const group = await request('wlxt/kczy/zy/student/zyList' + state)
+    for (const hw of group) {
+      const id = String(hw.xszyid || hw.zyid || '')
+      if (id && ids.has(id)) continue
+      ids.add(id)
+      items.push({
+        title: name(hw.bt),
+        deadline: toLocal(hw.jzsjStr || hw.jzsj),
+        submitted: state !== 'Wj',
+        graded: state === 'Ypg',
+      })
+    }
+  }
+  return { complete: false, rows: items }
+}
+
+async function auxiliary(p: Portal, rain: boolean, s: AbortSignal) {
+  const items = []
+  let partial = false
+  if (rain) {
+    const courses = rows.parse((await p.json('rain', '/v2/api/web/courses/list?identity=2', s)).data?.list)
+    partial = courses.length > 20
+    for (const course of courses.slice(0, 20)) {
+      const data = await p.json(
+        'rain',
+        '/v2/api/web/logs/learn/' + part(course.classroom_id) + '?page=0&offset=200&sort=0&actype=-1',
+        s,
+      )
+      const events = rows.parse(data.data?.activities)
+      partial ||= events.length === 200
+      for (const r of events) {
+        if (![19, 20].includes(Number(r.type))) continue
+        const content = r.content || {}
+        items.push({
+          title: name(r.title || content.title || content.name || '作业'),
+          courseName: name(course.name),
+          deadline: toLocal(content.score_d),
+          submitted: content.submitted === true,
+        })
+      }
+    }
+  } else {
+    const courses = await p.json('oj', '/api/course/list', s)
+    for (const course of rows.parse(courses.courses ?? courses.data?.courses)) {
+      const base = '/api/course/' + part(course._id)
+      const ranked = await p.json('oj', base + '/rank', s)
+      const contests = rows.parse((ranked.courseRank ?? ranked.data?.courseRank)?.contests)
+      for (const r of contests) {
+        if (items.length >= 40) {
+          partial = true
+          break
+        }
+        const result = await p.json('oj', base + '/contest/' + part(r._id) + '/context', s)
+        const contest = result.context ?? result.data?.context
+        check(contest?.schedule, 'OJ 未返回作业时间。')
+        items.push({
+          title: name(r.title || contest.metadata?.title),
+          courseName: name(course.title),
+          deadline: toLocal(contest.schedule.effectiveEndAt ?? contest.schedule.endAt),
+          submitted: contest.status?.submitted === true,
+        })
+      }
+      if (partial) break
+    }
+  }
+  return { rows: items, partial }
+}
+
+export function schoolSchedule(raw: string) {
+  const json = raw.trim().replace(/^m\s*\(([\s\S]+)\)\s*;?$/, '$1')
+  return rows.parse(JSON.parse(json)).map((r) => {
+    const category = String(r.fl || r.FL || '课程')
+    return {
+      category,
+      courseName: name(r.nr || r.NR || r.kcm || r.KCM),
+      teacher: r.jsxm ?? r.JSXM,
+      date: String(r.nq || r.NQ || r.PXRQ || '').replace(/^(\d{4})(\d\d)(\d\d)$/, '$1-$2-$3'),
+      startTime: String(r.kssj || r.KSSJ || '')
+        .replace('：', ':')
+        .slice(0, 5),
+      endTime: String(r.jssj || r.JSSJ || '')
+        .replace('：', ':')
+        .slice(0, 5),
+      location: r.dd ?? r.DD ?? r.JSMC,
+      weekText: r.zc ?? r.ZC,
+      startSection: String(r.jc || r.JC || '').split('-')[0],
+    }
+  })
+}
+export function buildings(html: string) {
+  const $ = load(html)
+  const result = []
+  for (const link of $('a[href*="classroom="]').toArray()) {
+    const href = $(link).attr('href')!
+    const searchName = href.match(/[?&]classroom=([^&]+)/)?.[1]
+    const weekNumber = Number(href.match(/[?&]weeknumber=(\d+)/)?.[1])
+    const label = $(link).text().trim()
+    if (label && searchName && weekNumber)
+      result.push({ name: label, searchName: searchName.includes('%') ? label : searchName, weekNumber })
+  }
+  check(result.length, '未能读取教学楼列表，请检查校园网和访问权限。')
+  return result
+}
+export function roomTable(html: string) {
+  const $ = load(html)
+  const week = Number(
+    $('#weeknumber option[selected]').attr('value') ?? $('input[name=weeknumber]').attr('value'),
+  )
+  const dates = $('td[colspan="6"],th[colspan="6"]')
+    .slice(0, 7)
+    .toArray()
+    .map(
+      (t) =>
+        $(t)
+          .text()
+          .match(/\d{1,4}[-/.月]\d{1,2}(?:[-/.]\d{1,2})?/)?.[0] || '',
+    )
+  const rooms = []
+  for (const tr of $('#scrollContent tr').toArray()) {
+    const cells = $(tr).children('td').toArray()
+    if (cells.length !== 43) continue
+    const status = cells
+      .slice(1)
+      .map((cell) => ($(cell).attr('class')?.trim() || $(cell).text().trim() ? 0 : 5))
+    rooms.push({ name: $(cells[0]).text().trim(), status })
+  }
+  check(week && rooms.length, '无法确认教学周或教室空闲状态。')
+  return { currentWeekNumber: week, classroomStates: rooms, datesOfCurrentWeek: dates }
+}
+
+export function cardSummary(text: string) {
+  const amount = text.match(
+    /(?:校园卡余额|卡余额|账户余额|可用余额|余额)\s*[：:]?\s*[￥¥]?\s*(-?\d+(?:\.\d{1,2})?)(?![\d.])\s*元?/,
+  )
+  check(amount, '校园卡网页没有显示可核对的余额，请检查校园窗口。')
+  return { balance: Number(amount[1]) }
+}
+
+export function schoolReader(p: Portal): Read {
+  return async (topic, args, s) => {
+    const [arg, second] = args
+    switch (topic) {
+      case 'courses':
+      case 'files':
+      case 'notices':
+      case 'homework':
+      case 'pending':
+        return learning(p, topic, arg, s)
+      case 'rain':
+      case 'oj':
+        return auxiliary(p, topic === 'rain', s)
+      case 'schedule': {
+        const compact = (d: unknown) => String(d).replaceAll('-', '')
+        const route =
+          '/jxmh_out.do?m=bks_jxrl_all&jsoncallback=m&p_start_date=' +
+          compact(arg) +
+          '&p_end_date=' +
+          compact(second)
+        return schoolSchedule(await p.text('academic', route, s, { gbk: true }))
+      }
+      case 'buildings':
+        return buildings(
+          await p.text('academic', '/portal3rd.do?url=/portal3rd.do&m=jasJy_Xs_Js_index', s, { gbk: true }),
+        )
+      case 'classrooms':
+        return roomTable(
+          await p.text(
+            'academic',
+            '/pk.classroomctrl.do?m=qyClassroomState&classroom=' +
+              encodeSchool(String(arg)) +
+              '&weeknumber=' +
+              second,
+            s,
+            { gbk: true },
+          ),
+        )
+      case 'card':
+        return cardSummary(await p.visible('card', s))
+      case 'electricity': {
+        const $ = load(
+          await p.text('dorm', '/Netweb_List/Netweb_Home_electricity_Detail.aspx', s, { gbk: true }),
+        )
+        const amount = $('[id$="DetailCtrl1_lblele"]').first().text().trim()
+        check(amount && Number.isFinite(Number(amount)), '电费页面未显示剩余电量。')
+        return {
+          remainder: Number(amount),
+          updateTime: $('[id$="DetailCtrl1_lbltime"]').first().text().trim(),
+        }
+      }
+      case 'network': {
+        const $ = load(await p.text('network', '/home', s))
+        const first = $('#w3-container tbody tr').first()
+        const field = (seq: number) =>
+          first
+            .find('[data-col-seq="' + seq + '"]')
+            .text()
+            .trim()
+        return {
+          productName: field(1),
+          usedBytes: field(3),
+          usedSeconds: field(4),
+          accountBalance: field(7),
+          settlementDate: field(10),
+        }
+      }
+      case 'news': {
+        const result = await p.json(
+          'home',
+          '/b/info/xxfb_fg/xnzx/template/more?oType=xs&lydw=&lmid=all&length=20&currentPage=' + arg,
+          s,
+          { csrf: true },
+        )
+        return rows.parse(result.object?.dataList).map((r) => ({
+          name: name(r.bt),
+          source: r.dwmc_show,
+          date: r.time,
+          topped: String(r.yxzd).startsWith('1-'),
+        }))
+      }
+      default:
+        throw new Notice('暂不支持这项查询。')
+    }
+  }
+}

@@ -3,7 +3,19 @@ import { mkdir } from 'node:fs/promises'
 await mkdir('.smoke', { recursive: true })
 await build({
   stdin: {
-    contents: ['shared', 'input', 'board', 'index', 'reservations', 'courses', 'campus', 'week']
+    contents: [
+      'shared',
+      'input',
+      'board',
+      'index',
+      'reservations',
+      'courses',
+      'campus',
+      'week',
+      'portal',
+      'school',
+      'venues',
+    ]
       .map((n) => "export * from './src/" + n + ".ts'")
       .join('\n'),
     resolveDir: process.cwd(),

@@ -81,11 +81,11 @@ type ModalState = { op: Op; row?: Row; plan?: Result }
 type Draft = { row: Row; flag: Flag; rank: number }
 type Mode = 'search' | 'mine' | 'drafts' | 'lotteries' | 'timetable'
 const tips = {
-  course: '在新窗口完成统一认证，进入选课系统后保留窗口。选课前可核对课序号、志愿和时间冲突。',
+  course: '点击上方「校园登录」完成统一认证并保留窗口。选课前可核对课序号、志愿和时间冲突。',
   sport: '按运动或场馆名称搜索。普通预约在学校网页核对场地、验证和付款，抽签报名可在这里提交。',
   seat: '查看今天或明天的空座，选择阅览区后在学校座位图上本人选座。',
   space: '按房间类型查找空闲时段，留空可查全部。提交时请填写除本人以外的成员学号。',
-  room: '需先在本机用活动室助手导入本人会话。没有可信导入来源时，请到「学生清华」小程序办理。',
+  room: '按名称查询活动室，选好时段后填写申请。仅在学校为本人开放网页授权时可用。',
 }
 const examples = {
   course: ['微积分', '线性代数', '程序设计', '大学英语'],
@@ -147,7 +147,6 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
   const [by, setBy] = useState<Query['by']>('kcm')
   const [key, setKey] = useState('')
   const [available, setAvailable] = useState(false)
-  const [connected, setConnected] = useState<boolean>()
   const [results, setResults] = useState<Result>()
   const [page, setPage] = useState(1)
   const [loading, setLoading] = useState('')
@@ -159,8 +158,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
   const [fields, setFields] = useState<Record<string, string>>({})
   const [receipt, setReceipt] = useState<Result>()
   const lock = useRef(false)
-  const search = mode === 'search',
-    ready = connected === true
+  const search = mode === 'search'
   const dates = Array.from({ length: area === 'seat' ? 2 : 7 }, (_, i) => beijing(i))
   const danger = modal && ['cancel', 'remove', 'revoke', 'drop'].includes(modal.op)
   const tabs: Mode[] = course
@@ -193,25 +191,16 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
       await fn()
     } catch (e) {
       const msg = (e as Error).message
-      if (/登录|连接教务/.test(msg)) setConnected(false)
       setError(msg)
     } finally {
       setLoading('')
       lock.current = false
     }
   }
-  function read(action: Query['action'], p = 1) {
-    const login = action === 'login',
-      auth = login || action === 'status'
-    if (login) {
-      empty()
-      setDraft([])
-    }
-    if (!auth) {
-      empty()
-      setMode(action as Mode)
-    }
-    void act(login ? '请在学校窗口完成登录…' : auth ? '正在检查连接…' : '正在查询…', async () => {
+  function read(action: Mode, p = 1) {
+    empty()
+    setMode(action)
+    void act('正在查询…', async () => {
       const params: Query = {
         action,
         area,
@@ -225,11 +214,8 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
           : {}),
       }
       const data = await call('query', params)
-      if (data.connected !== undefined) setConnected(data.connected)
-      if (!auth) {
-        setResults(data)
-        setPage(p)
-      }
+      setResults(data)
+      setPage(p)
       setFeedback(data.message ?? '')
     })
   }
@@ -299,7 +285,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
     setFields({})
     void act(
       op === 'sport' || op === 'open'
-        ? '请在学校页面完成操作，关闭该窗口后返回。'
+        ? '请在校园窗口中核对信息，完成后保留窗口。'
         : '正在执行，请勿重复提交…',
       async () => {
         setResults(undefined)
@@ -334,24 +320,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
   return (
     <section hidden={!active}>
       <div className="ot-row ot-head">
-        <div className="ot-row">
-          <h2>{titles[area]}</h2>
-          <button
-            className="ot-text"
-            disabled={!!loading}
-            onClick={() => read('status')}
-            title="检查连接"
-            aria-label="检查连接"
-          >
-            <i className={ready ? 'ot-online' : ''} />
-            {ready ? '已连接' : connected === false ? '未连接' : '检查连接'}
-            <Icon name="refresh" size={13} />
-          </button>
-        </div>
-        <button disabled={!!loading} onClick={() => read('login')}>
-          <Icon name="login" />
-          {area === 'room' ? '连接说明' : course ? '登录教务' : ready ? '重新连接' : '登录预约系统'}
-        </button>
+        <h2>{titles[area]}</h2>
       </div>
       <fieldset disabled={!!loading}>
         <div className="ot-row ot-modes">
@@ -558,7 +527,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
             )}
             {!results && !loading && !receipt && (
               <div className="ot-note">
-                <b>{area === 'room' ? '活动室登录' : course ? '选课前准备' : '预约提示'}</b>
+                <b>{course ? '选课前准备' : '预约提示'}</b>
                 <p>{tips[area]}</p>
                 <small>
                   也可以在对话中说「
@@ -832,6 +801,48 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
 
 function Panel({ t }: { t: (key: string) => string }) {
   const [area, setArea] = useState<Area | 'study' | 'life'>('course')
+  const [auth, setAuth] = useState<Result>()
+  const [pending, setPending] = useState(false)
+  const [reset, setReset] = useState(0)
+  const [exit, setExit] = useState(false)
+  const version = useRef(0)
+  // Sync a login started in chat without opening a browser or disturbing a pending confirmation.
+  useEffect(() => {
+    let enabled = true
+    const sync = async () => {
+      if (!enabled || pending || document.hidden) return
+      const request = ++version.current
+      try {
+        const r = await call('query', { area: 'course', action: 'status' })
+        if (!enabled || request !== version.current) return
+        if (auth?.opened && !r.opened) setReset((i) => i + 1)
+        if (r.opened || auth?.opened) setAuth(r)
+      } catch {}
+    }
+    if (!version.current) void sync()
+    window.addEventListener('focus', sync)
+    return () => {
+      enabled = false
+      window.removeEventListener('focus', sync)
+    }
+  }, [pending, auth?.opened])
+  async function connect(action: 'login' | 'status' | 'close') {
+    version.current++
+    setPending(true)
+    try {
+      const r =
+        action === 'close'
+          ? await call('close', { confirmed: true })
+          : await call('query', { area: 'course', action })
+      setAuth(r)
+      if (action === 'close' || (auth?.opened && !r.opened)) setReset((i) => i + 1)
+    } catch (e) {
+      setAuth({ ...auth, message: (e as Error).message })
+    } finally {
+      setPending(false)
+      setExit(false)
+    }
+  }
   const sections = { ...titles, study: '学习日程', life: '校园生活' }
   return (
     <div className="ot-panel">
@@ -847,7 +858,47 @@ function Panel({ t }: { t: (key: string) => string }) {
             </span>
           </div>
           <Gate />
+          <div className="ot-row ot-account">
+            <button
+              className="ot-text"
+              title="检查连接"
+              aria-label="检查连接"
+              disabled={pending}
+              onClick={() => connect('status')}
+            >
+              <Icon name="refresh" size={14} />
+              {auth?.connected ? '门户已连接' : '检查连接'}
+            </button>
+            <button className="ot-primary" disabled={pending} onClick={() => connect('login')}>
+              <Icon name="login" />
+              {auth?.opened ? '校园窗口' : '校园登录'}
+            </button>
+            {auth?.opened && (
+              <button disabled={pending} onClick={() => setExit(true)}>
+                退出
+              </button>
+            )}
+          </div>
         </header>
+        {exit && (
+          <Dialog close={() => setExit(false)}>
+            <h2 id="ot-title">退出校园登录</h2>
+            <p>
+              将关闭插件打开的校园窗口，清空当前面板结果、选课清单和未执行的确认单。已提交的申请和订单不会改变。
+            </p>
+            <div className="ot-row ot-buttons">
+              <button onClick={() => setExit(false)}>返回</button>
+              <button className="ot-danger" disabled={pending} onClick={() => connect('close')}>
+                确认退出
+              </button>
+            </div>
+          </Dialog>
+        )}
+        {(pending || auth?.message) && (
+          <p className="ot-status" role="status">
+            {pending ? '正在连接校园服务…' : auth?.message}
+          </p>
+        )}
         <nav aria-label="校园服务">
           {(Object.keys(sections) as (keyof typeof sections)[]).map((k) => (
             <button key={k} aria-pressed={area === k} onClick={() => setArea(k)}>
@@ -858,14 +909,14 @@ function Panel({ t }: { t: (key: string) => string }) {
         </nav>
         {(['study', 'life'] as const).map((k) => (
           <Services
-            key={k}
+            key={k + reset}
             mode={k}
             active={area === k}
             load={(params) => call<CampusResult>('campus', params)}
           />
         ))}
         {(Object.keys(titles) as Area[]).map((k) => (
-          <Workspace area={k} key={k} active={area === k} />
+          <Workspace area={k} key={k + reset} active={area === k} />
         ))}
       </div>
     </div>
@@ -875,7 +926,7 @@ function Panel({ t }: { t: (key: string) => string }) {
 export const inject = ['slots', 'locale']
 export function apply(ctx: any) {
   const id = 'one-thu',
-    locale = 'oneThu'
+    locale = 'thuCampus'
   ctx.effect(() =>
     ctx.locale.register(locale, { zh: { title: zh.meta.title }, en: { title: en.meta.title } }),
   )

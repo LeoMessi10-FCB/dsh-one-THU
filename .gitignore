@@ -5,5 +5,3 @@ dist/
 .smoke/
 .local/
 *.tsbuildinfo
-__pycache__/
-*.pyc

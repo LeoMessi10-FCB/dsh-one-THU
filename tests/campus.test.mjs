@@ -53,30 +53,24 @@ test('a weekly selection view informs booking previews, never crosses owners', a
 })
 test('seven day agenda combines independent sources, handles partial responses and strips private fields', async () => {
   const responses = {
-    'info.schedule': [{ courseName: '体育', date, startTime: '10:00', raw: 'private' }],
-    'cal.agenda': [{ title: '讨论', date, start: '09:00', note: 'private' }],
-    'learn.courses': {
+    schedule: [
+      { courseName: '体育', date, startTime: '10:00', raw: 'private' },
+      { category: '个人日历', courseName: '讨论', date, startTime: '09:00', note: 'private' },
+    ],
+    courses: {
       rows: [
         { id: 'a', name: '数学' },
         { id: 'b', summary: { pendingHomework: 0 } },
       ],
     },
-    'learn.homework': {
+    pending: {
       rows: [
         { title: '已交', submitted: true, deadline: date },
         { title: '作业', deadline: date + ' 21:00', submitted: false, content: 'private' },
         { title: '下周', deadline: '2026-12-21' },
       ],
     },
-    'exthw.snapshot': {
-      configured: true,
-      lastAt: 1234567890000,
-      complete: false,
-      items: [
-        { title: '竞赛', source: 'tuoj', deadline: date + ' 22:00' },
-        { title: '重复', source: 'yuketang', deadline: date },
-      ],
-    },
+    oj: { partial: true, rows: [{ title: '竞赛', deadline: date + ' 22:00' }] },
   }
   const calls = []
   const c = new Campus(async (op, args) => {
@@ -85,17 +79,17 @@ test('seven day agenda combines independent sources, handles partial responses a
     return responses[op]
   })
   const result = await c.query({ topic: 'agenda', date, oj: true, rain: true }, signal)
-  assert.deepEqual(calls[0], ['info.schedule', [date, '2026-12-20']])
+  assert.deepEqual(calls[0], ['schedule', [date, '2026-12-20']])
   assert.deepEqual(
-    calls.filter(([op]) => op === 'learn.homework'),
-    [['learn.homework', ['a']]],
+    calls.filter(([op]) => op === 'pending'),
+    [['pending', ['a']]],
   )
   assert.deepEqual(
     result.entries.map((e) => e.title),
     ['讨论', '体育', '作业', '竞赛'],
   )
   assert.match(result.notes.join(), /雨课堂未完整加载/)
-  assert.match(result.notes.join(), /过期/)
+  assert.match(result.notes.join(), /部分作业/)
   assert.doesNotMatch(JSON.stringify(result), /private/)
 })
 test('card balance recovery, classroom day index, explicit query allowlist and field projection', async () => {
@@ -105,17 +99,17 @@ test('card balance recovery, classroom day index, explicit query allowlist and f
   const c = new Campus(
     async (op) =>
       ({
-        'card.info': { balance, cardId: 'private', departmentName: 'private' },
-        'info.classroomState': {
+        card: { balance, cardId: 'private', departmentName: 'private' },
+        classrooms: {
           currentWeekNumber: 2,
           datesOfCurrentWeek: Array(7).fill(date),
           classroomStates: [{ name: 'A', status }],
         },
-        'network.balance': { accountBalance: '30 元', username: 'private' },
-        'dorm.eleRemainder': { remainder: 0 },
-        'learn.files': { rows: [{ title: '讲义', resource: 'private' }] },
-        'learn.notifications': { rows: [{ title: '通知', content: 'private' }] },
-        'info.news': [{ name: '新闻', url: 'private' }],
+        network: { accountBalance: '30 元', username: 'private' },
+        electricity: { remainder: 0 },
+        files: { rows: [{ title: '讲义', resource: 'private' }] },
+        notices: { rows: [{ title: '通知', content: 'private' }] },
+        news: [{ name: '新闻', url: 'private' }],
       })[op],
   )
   const ask = (topic, params = {}) => c.query({ topic, ...params }, signal)

@@ -97,7 +97,7 @@ export function Services({ mode, active, load }: Props) {
     <section hidden={!active}>
       <div className="ot-head ot-row">
         <h2>{academic ? '学习与日程' : '校园生活'}</h2>
-        <small>OneTHU · 只读</small>
+        <small>校园服务 · 只读</small>
       </div>
       <fieldset disabled={busy}>
         <div className="ot-row ot-seg ot-flex">
@@ -270,12 +270,10 @@ export function Services({ mode, active, load }: Props) {
           <b>{academic ? '学习安排' : '校园服务'}</b>
           <p>
             {academic
-              ? '查看一周的课表、作业截止和个人安排。点击「网络学堂」按课程看作业、公告、课件。雨课堂和 OJ 需要另行接入。'
+              ? '查看一周的课表、作业截止和个人安排。点击「网络学堂」按课程看作业、公告、课件。可按需加入雨课堂与 OJ 作业。'
               : '校园卡页首次查询后，在页面可见时每五分钟更新一次余额。也可以按教学楼查空教室。'}
           </p>
-          <small>
-            首次使用请在本机插件目录运行 npm run login:onethu 完成登录。请勿在对话里输入账号密码或登录凭证。
-          </small>
+          <small>使用顶部「校园登录」统一连接。涉及额外验证时，请在该窗口内完成学校要求的步骤。</small>
         </div>
       )}
       {result && (
@@ -308,7 +306,7 @@ export function Services({ mode, active, load }: Props) {
                       ? '以上为截止时间，请在课程平台核对提交状态。'
                       : r.kind === '课程'
                         ? '来源 · 教务课表'
-                        : '来源 · OneTHU 个人日历'}
+                        : '来源 · 校园个人日程'}
                   </small>
                 )}
               </div>

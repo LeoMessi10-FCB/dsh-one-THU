@@ -1,0 +1,209 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { lib } from './runtime.mjs'
+const { Board, Reservations, beijing, vacancy } = lib
+const date = beijing(1)
+const signal = new AbortController().signal
+const owner = {}
+const success = (data) => ({ code: 0, data })
+const timestamp = (t) => Date.parse(date + 'T' + t + ':00+08:00')
+const plan = (board, ref, operation, extra = {}) =>
+  board.prepare(owner, { operation, items: [{ ref }], ...extra }, signal)
+const confirm = (board, p) => board.confirm(owner, p.ticket, signal)
+const read = async (board, area, action, opts = {}) =>
+  (await board.read(owner, { area, action, date, ...opts }, signal)).rows
+const boardFor = (portal) => new Board({}, new Reservations(portal))
+test('availability subtracts adjacent or overlapping occupied slots, preserving separate windows', () => {
+  const ranges = vacancy(
+    date,
+    [
+      ['08:00', '12:00'],
+      ['14:00', '18:00'],
+    ],
+    [
+      { start: timestamp('10:00'), end: timestamp('11:00') },
+      { start: timestamp('09:00'), end: timestamp('10:30') },
+      { start: timestamp('15:00'), end: timestamp('17:50') },
+    ],
+  )
+  assert.deepEqual(ranges, [
+    ['08:00', '09:00'],
+    ['11:00', '12:00'],
+    ['14:00', '15:00'],
+  ])
+  assert.throws(() => vacancy(date, [['09:00', '11:00']], [{ start: '?', end: 0 }]))
+})
+test('library room rechecks availability and exact members before a single submission', async () => {
+  const writes = []
+  const room = {
+    devId: 42,
+    devName: 'A',
+    openTimes: [{ openStartTime: '08:00', openEndTime: '20:00' }],
+    minUser: 2,
+    maxUser: 3,
+    resvInfo: [],
+  }
+  const board = boardFor({
+    async json(site, path, s, options) {
+      assert.equal(site, 'space')
+      if (path.endsWith('roomMenu')) return success([{ kindId: 1, kindName: '研讨间', kindClass: 4 }])
+      if (path.includes('/reserve?')) return success([room])
+      if (path.includes('/auth/userInfo')) return success({ accNo: 12 })
+      if (path.includes('/account/getMembers')) return success([{ studentId: '12345', accNo: 34 }])
+      writes.push(options.body)
+      return success(1)
+    },
+  })
+  const [r] = await read(board, 'space', 'search')
+  const change = { start: '09:00', end: '10:00', members: ['12345'] }
+  await assert.rejects(plan(board, r.ref, 'reserve', { ...change, end: '22:00' }))
+  await assert.rejects(plan(board, r.ref, 'reserve', { ...change, members: ['54321'] }))
+  const p = await plan(board, r.ref, 'reserve', change)
+  assert.deepEqual(writes, [])
+  assert.equal((await confirm(board, p)).completed.length, 1)
+  assert.deepEqual(writes[0].resvMember, ['12', '34'])
+  assert.equal(writes[0].sysKind, 4)
+  const [next] = await read(board, 'space', 'search')
+  const p2 = await plan(board, next.ref, 'reserve', change)
+  room.resvInfo.push({ startTime: timestamp('09:30'), endTime: timestamp('10:00') })
+  assert.ok((await confirm(board, p2)).uncertain)
+  assert.equal(writes.length, 1)
+})
+test('activity application does not remove a draft if the second step was not confirmed', async () => {
+  const steps = []
+  const board = boardFor({
+    async json(site, path, s, options) {
+      if (path.endsWith('/rooms'))
+        return { value: [{ name: '讨论厅', id: 'r1', capacity: 10, location: 'C楼' }] }
+      if (path.endsWith('semesters')) return [{ start: '2020-01-01', end: '2099-01-01', id: 'term' }]
+      if (!options.body) return { value: [] }
+      steps.push(path)
+      if (path.endsWith('/apply')) throw Error('private server response')
+      return { id: 'a1' }
+    },
+  })
+  const [room] = await read(board, 'room', 'search')
+  const p = await plan(board, room.ref, 'reserve', {
+    start: '11:00',
+    end: '12:00',
+    participants: 4,
+    subject: '组会',
+    usage: '讨论',
+    organizer: '社团',
+    type: '社团活动',
+  })
+  assert.equal(steps.length, 0)
+  const result = await confirm(board, p)
+  assert.deepEqual(steps, ['/v2/api/activity/room-tickets', '/v2/api/activity/room-tickets/a1/apply'])
+  assert.match(result.lines[0], /a1.*未确认/)
+  assert.doesNotMatch(JSON.stringify(result), /private/)
+})
+test('draft deletion and revoke bind the verified ID and reject concurrent replay', async () => {
+  for (const op of ['remove', 'revoke']) {
+    const actions = []
+    const board = boardFor({
+      async json(site, path, s, opts) {
+        if (opts.body) {
+          actions.push(path.split('/').slice(-2).join('/'))
+          return { empty: true }
+        }
+        if (path.includes('rejected')) return { value: [] }
+        return { value: [{ id: 'myTicket', subject: '演讲', created: '2026-11-10', records: [] }] }
+      },
+    })
+    const [r] = await read(board, 'room', op === 'remove' ? 'drafts' : 'mine')
+    const p = await plan(board, r.ref, op)
+    assert.match(p.lines.join(' '), /无法恢复/)
+    assert.deepEqual(actions, [])
+    const done = await Promise.allSettled([confirm(board, p), confirm(board, p)])
+    assert.equal(done.filter((r) => r.status === 'fulfilled').length, 1)
+    assert.deepEqual(actions, op === 'remove' ? ['myTicket/remove'] : ['myTicket/revoke', 'myTicket/remove'])
+  }
+})
+test('an ambiguous revoke response stops before removing a draft', async () => {
+  const writes = []
+  const b = boardFor({
+    async json(site, path, s, opts) {
+      if (!opts.body)
+        return { value: path.includes('pending') ? [{ id: 'a1', subject: '讨论', created: date }] : [] }
+      writes.push(path)
+      return { message: 'unknown' }
+    },
+  })
+  const [entry] = await read(b, 'room', 'mine')
+  const result = await confirm(b, await plan(b, entry.ref, 'revoke'))
+  assert.equal(result.uncertain, true)
+  assert.deepEqual(writes, ['/v2/api/activity/room-tickets/a1/revoke'])
+})
+test('sports draws are bound to one date, cancellation needs a fresh matching record', async () => {
+  const submitted = []
+  let instance = 'lot1',
+    title = '羽毛球'
+  const b = boardFor({
+    async json(site, path, s, opts) {
+      if (path.includes('/scene/list')) return success([{ sceneName: '羽毛球', uuid: 'scene' }])
+      if (path.includes('/scene/detail')) return success({ sceneUseType: 2 })
+      if (path.includes('/lottery/scene')) return success(true)
+      if (path.includes('/lottery/plans')) return success([{ lotteryUuid: 'p' }])
+      if (path.includes('/plan/detail'))
+        return success({
+          lotteryTitle: '午场',
+          instanceDetailVos: [
+            {
+              lotteryDevDate: date,
+              instanceUuid: instance,
+              unAvailableStatus: 0,
+              paymentTime: '17:00',
+              lotteryTime: '10:00',
+            },
+          ],
+        })
+      if (path.endsWith('/reserveRecord'))
+        return success([{ resvUuid: 'uuid', sceneName: title, resvTime: date }])
+      if (path.endsWith('/instance') || path.endsWith('/cancelReserve')) submitted.push(opts.body)
+      return success([])
+    },
+  })
+  const signup = async () =>
+    plan(b, (await read(b, 'sport', 'search', { keyword: '羽毛' }))[0].ref, 'lottery')
+  const p = await signup()
+  instance = 'lot2'
+  assert.ok((await confirm(b, p)).uncertain)
+  assert.deepEqual(submitted, [])
+  assert.equal((await confirm(b, await signup())).completed.length, 1)
+  assert.deepEqual(submitted, [{ instanceUuids: ['lot2'] }])
+  const order = await plan(b, (await read(b, 'sport', 'mine'))[0].ref, 'cancel')
+  title = '网球'
+  await assert.rejects(confirm(b, order), /相同记录/)
+  assert.equal(submitted.length, 1)
+})
+test('seat map is scoped to the selected segment, no automatic seat selection', async () => {
+  const opened = []
+  const b = boardFor({
+    async json(site, path) {
+      const childArea = path.endsWith('/35')
+        ? [{ id: 1, isValid: 1, type: 0, name: '一层' }]
+        : [
+            {
+              id: 2,
+              isValid: 1,
+              type: 1,
+              TotalCount: 80,
+              UnavailableSpace: 22,
+              name: '自习室',
+              area_times: { data: { list: [{ id: 45 }] } },
+            },
+          ]
+      return { status: 1, data: { list: { childArea } } }
+    },
+    async show(site, path) {
+      opened.push([site, path])
+    },
+  })
+  const [r] = await read(b, 'seat', 'search', { library: '35' })
+  assert.match(r.info, /58/)
+  const p = await plan(b, r.ref, 'open')
+  assert.equal(opened.length, 0)
+  await confirm(b, p)
+  assert.match(opened[0][1], /^\/web\/seat3\?area=2&segment=45/)
+})

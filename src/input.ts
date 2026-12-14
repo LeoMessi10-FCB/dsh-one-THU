@@ -74,7 +74,6 @@ export type Query = z.infer<typeof query>
 export type Change = z.infer<typeof mutation>
 export type Choice = Change['items'][number]
 export const config = z.strictObject({
-  python: z.string().trim().min(1).default('python'),
   browser: z.enum(['chrome', 'msedge', 'chromium', 'auto']).default('auto'),
   queryTimeoutMs: z.int().min(5000).max(300000).default(90000),
 })

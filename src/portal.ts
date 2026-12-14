@@ -1,0 +1,342 @@
+import { chromium, type BrowserContext, type Browser, type Page } from 'playwright'
+import { check, Notice, type Settings } from './input.ts'
+
+// Links and endpoints are fixed by the host. Tools never take URLs or session data.
+export const sites = {
+  home: 'https://info.tsinghua.edu.cn/',
+  course: 'https://zhjwxk.cic.tsinghua.edu.cn/xklogin.do',
+  learn: 'https://learn.tsinghua.edu.cn/f/wlxt/index/course/student/',
+  sport: 'https://www.sports.tsinghua.edu.cn/venue/#/home',
+  seat: 'https://seat.lib.tsinghua.edu.cn/home/web/f_second',
+  space: 'https://cab.lib.tsinghua.edu.cn/',
+  room: 'https://student.tsinghua.edu.cn/',
+  academic: 'http://zhjw.cic.tsinghua.edu.cn/portal3rd.do?url=/portal3rd.do&m=jasJy_Xs_Js_index',
+  card: 'https://card.tsinghua.edu.cn/',
+  dorm: 'http://myhome.tsinghua.edu.cn/Netweb_List/Netweb_Home_electricity_Detail.aspx',
+  network: 'https://usereg.tsinghua.edu.cn/home',
+  rain: 'https://pro.yuketang.cn/',
+  oj: 'https://ai.tuoj.thusaac.com/',
+}
+export type Site = keyof typeof sites
+// Some campus servers still publish HTTP links. Permit a same-host HTTPS upgrade only.
+function matches(site: Site, actual: URL) {
+  const expected = new URL(sites[site])
+  if (actual.username || actual.password) return false
+  if (expected.protocol === 'http:' && actual.protocol === 'https:') expected.protocol = 'https:'
+  return expected.origin === actual.origin
+}
+type Options = {
+  form?: Record<string, string>
+  body?: object
+  csrf?: boolean
+  gbk?: boolean
+  client?: boolean
+}
+const reminder = '请先点击「校园登录」，在学校统一认证窗口完成验证。'
+const roomAccess = '活动室未向当前校园会话开放网页访问，无法查询或提交。'
+const rejected = '学校尚未授权该服务，请在同一校园窗口核对访问权限。'
+export const loggedOut = '校园尚未连接，请先点击「校园登录」。'
+
+export class Portal {
+  private browser?: Browser
+  private context?: BrowserContext
+  private opening?: Promise<void>
+  private readonly tabs = new Map<Site, Promise<Page>>()
+  private generation = 0
+  onReset?: () => void
+  constructor(private readonly config: Settings) {}
+  get active() {
+    return !!this.browser?.isConnected() && !!this.context?.pages().length
+  }
+  private reset() {
+    this.generation++
+    this.tabs.clear()
+    this.context = undefined
+    this.browser = undefined
+    this.onReset?.()
+  }
+  async close() {
+    const old = this.browser
+    this.reset()
+    await old?.close().catch(() => {})
+  }
+  private async launch(signal: AbortSignal) {
+    await this.close()
+    const version = this.generation
+    const channels = this.config.browser === 'auto' ? ['chrome', 'msedge', 'chromium'] : [this.config.browser]
+    for (const channel of channels) {
+      signal.throwIfAborted()
+      let browser: Browser | undefined
+      try {
+        browser = await chromium.launch({
+          channel: channel === 'chromium' ? undefined : channel,
+          headless: false,
+        })
+        const context = await browser.newContext({
+          acceptDownloads: false,
+          serviceWorkers: 'block',
+          timezoneId: 'Asia/Shanghai',
+          locale: 'zh-CN',
+        })
+        if (version !== this.generation || signal.aborted) {
+          await browser.close()
+          throw new Notice('登录已取消。')
+        }
+        this.context = context
+        this.browser = browser
+        browser.on('disconnected', () => {
+          if (this.browser === browser) this.reset()
+        })
+        return
+      } catch (e) {
+        await browser?.close().catch(() => {})
+        if (e instanceof Notice) throw e
+      }
+    }
+    throw new Notice('找不到浏览器，请检查本机的 Chrome 或 Edge。')
+  }
+  async login(signal: AbortSignal) {
+    if (!this.active) {
+      this.opening ??= this.launch(signal).finally(() => {
+        this.opening = undefined
+      })
+      await this.opening
+    }
+    const page = await this.tab('home', signal, true)
+    await page.bringToFront()
+    return { opened: true, message: '已打开校园窗口。请完成统一认证并保留窗口，回到这里检查连接。' }
+  }
+  async status(signal: AbortSignal) {
+    if (!this.active) return { connected: false, message: loggedOut }
+    const page = await this.tab('home', signal, true)
+    const current = new URL(page.url())
+    const verified =
+      matches('home', current) &&
+      (await page.locator('input[type=password]:visible').count()) === 0 &&
+      (current.pathname.startsWith('/f/info/') ||
+        (await page
+          .locator(
+            'a[href*="logout"],a[href*="/b/info/"],a:has-text("退出"),a:has-text("注销"),button:has-text("退出"),[aria-label="退出登录"]',
+          )
+          .count()) > 0)
+    return {
+      opened: true,
+      connected: verified,
+      message: verified ? '校园门户已连接。' : '校园窗口已打开，请完成学校认证后重试。',
+    }
+  }
+  // Use only the university's own handoffs in the current browser context.
+  private async landing(site: Site, signal: AbortSignal) {
+    switch (site) {
+      case 'seat':
+        return new URL('/cas/index.php?callback=' + encodeURIComponent(sites.seat), sites.seat).href
+      case 'learn':
+        return new URL('/f/login', sites.learn).href
+      case 'dorm':
+        return 'https://id.tsinghua.edu.cn/do/off/ui/auth/login/form/0a993de7e533cd43a594459abdcab27d/1'
+      case 'academic': {
+        const route =
+          '/b/yyfw/vyyfwxx/info/portal_fg/common/onlineAppRedirect?machine=p&yyfwid=287C0C6D90ABB364CD5FDF1495199962'
+        const result = await this.json('home', route, signal, { csrf: true })
+        const link = result?.object?.roamingurl
+        check(typeof link === 'string' && link, rejected)
+        const url = new URL(link.replaceAll('&amp;', '&'), sites.home)
+        check(
+          matches('academic', url) || matches('home', url) || url.origin === 'https://id.tsinghua.edu.cn',
+          rejected,
+        )
+        return url.href
+      }
+      default:
+        return sites[site]
+    }
+  }
+  private async tab(site: Site, signal: AbortSignal, auth = false): Promise<Page> {
+    signal.throwIfAborted()
+    const context = this.context
+    check(context, reminder)
+    if (!auth && site !== 'home') check((await this.status(signal)).connected, reminder)
+    const existing = this.tabs.get(site)
+    let page = existing ? await existing : undefined
+    if (!page || page.isClosed()) {
+      const pending = (async () => {
+        const destination = await this.landing(site, signal)
+        signal.throwIfAborted()
+        const p = await context.newPage()
+        try {
+          await p.goto(destination, {
+            waitUntil: 'domcontentloaded',
+            timeout: Math.min(30000, this.config.queryTimeoutMs),
+          })
+          return p
+        } catch {
+          await p.close().catch(() => {})
+          throw new Notice('学校页面未能打开，请检查校园网和系统开放时间。')
+        }
+      })()
+      this.tabs.set(site, pending)
+      try {
+        page = await pending
+      } catch (e) {
+        if (this.tabs.get(site) === pending) this.tabs.delete(site)
+        throw e
+      }
+    }
+    signal.throwIfAborted()
+    check(context === this.context, reminder)
+    if (!auth && !matches(site, new URL(page.url()))) {
+      await page.bringToFront()
+      throw new Notice(site === 'room' ? roomAccess : rejected)
+    }
+    return page
+  }
+  async show(site: Site, path: string, signal: AbortSignal) {
+    const url = new URL(path, sites[site])
+    check(url.origin === new URL(sites[site]).origin, '无效的校园地址。')
+    const p = await this.tab(site, signal)
+    await p.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 30000 })
+    await p.bringToFront()
+  }
+  async cancelSeat(id: string, signal: AbortSignal) {
+    check(/^\d+$/.test(id), '无法核对座位编号。')
+    await this.show('seat', '/user/index/book', signal)
+    const page = await this.tab('seat', signal)
+    const cancel = page.locator('#list_' + id).getByText(/^取消(预约)?$/)
+    check((await cancel.count()) === 1, '校方未提供唯一的取消入口。')
+    signal.throwIfAborted()
+    const handle = (d: import('playwright').Dialog) => {
+      void (/取消/.test(d.message()) && d.type() === 'confirm' ? d.accept() : d.dismiss()).catch(() => {})
+    }
+    page.on('dialog', handle)
+    try {
+      await cancel.click({ timeout: 5000 })
+      const modal = page
+        .locator('[role=dialog]:visible,.modal:visible,.layui-layer:visible')
+        .filter({ hasText: '取消' })
+      if ((await modal.count()) === 1)
+        await modal.getByText(/^(确认|确定|确认取消)$/).click({ timeout: 3000 })
+      await page
+        .getByText(/取消成功|已成功取消/)
+        .first()
+        .waitFor({ timeout: 6000 })
+    } finally {
+      page.off('dialog', handle)
+    }
+  }
+  async visible(site: Site, signal: AbortSignal) {
+    const p = await this.tab(site, signal)
+    await p.reload({ waitUntil: 'domcontentloaded', timeout: 20000 })
+    check(new URL(p.url()).origin === new URL(sites[site]).origin, rejected)
+    await p
+      .getByText(/余额/)
+      .first()
+      .waitFor({ timeout: 8000 })
+      .catch(() => {})
+    return p.locator('body').innerText({ timeout: 5000 })
+  }
+  async text(site: Site, path: string, signal: AbortSignal, opts: Options = {}) {
+    check(path.startsWith('/') && !path.startsWith('//') && !path.includes('\\'), '无效的校园地址。')
+    const p = await this.tab(site, signal)
+    const current = new URL(p.url())
+    const origin = current.origin
+    check(matches(site, current) && new URL(path, origin).origin === origin, '无效的校园地址。')
+    const timeout = this.config.queryTimeoutMs
+    const stop = () => {
+      void p.close().catch(() => {})
+    }
+    signal.addEventListener('abort', stop, { once: true })
+    try {
+      signal.throwIfAborted()
+      const result = await p.evaluate(
+        async ({ path, origin, opts, timeout }) => {
+          if (location.origin !== origin) throw Error()
+          const target = new URL(path, origin)
+          const headers: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest' }
+          if (opts.csrf) {
+            const el = document.querySelector<HTMLInputElement>('input[name="_csrf"]')
+            const meta = document.querySelector<HTMLMetaElement>('meta[name="_csrf"]')
+            const anchor = document.querySelector<HTMLAnchorElement>('a[href*="_csrf="]')
+            const csrf =
+              el?.value || meta?.content || (anchor ? new URL(anchor.href).searchParams.get('_csrf') : null)
+            if (!csrf) return { code: 401, text: '' }
+            target.searchParams.set('_csrf', csrf)
+          }
+          const method = opts.body || opts.form ? 'POST' : 'GET'
+          if (opts.client) {
+            // When a site provides its own request client, let the site's code handle its session.
+            await Promise.race([
+              new Promise((resolve) => {
+                if (document.readyState === 'complete') resolve(true)
+                else window.addEventListener('load', resolve, { once: true })
+              }),
+              new Promise((resolve) => setTimeout(resolve, 2500)),
+            ])
+            const app = (document.querySelector('#app') as any)?.__vue__
+            const http = app?.$http ?? app?.$axios
+            if (typeof http?.request === 'function') {
+              const response = await http.request({ url: target.href, method, data: opts.body, timeout })
+              const value = response?.config && response?.status ? response.data : response
+              return { code: 200, text: JSON.stringify(value) ?? '' }
+            }
+          }
+          if (opts.body) headers['Content-Type'] = 'application/json'
+          const resp = await fetch(target, {
+            method,
+            headers,
+            credentials: 'same-origin',
+            mode: 'same-origin',
+            redirect: 'error',
+            signal: AbortSignal.timeout(timeout),
+            body: opts.form
+              ? new URLSearchParams(opts.form)
+              : opts.body
+                ? JSON.stringify(opts.body)
+                : undefined,
+          })
+          if (
+            target.pathname === '/v2/api/activity/room-tickets' &&
+            [200, 201].includes(resp.status) &&
+            method === 'POST'
+          ) {
+            const id = resp.headers.get('location')?.split('/').at(-1)
+            if (id) return { code: 201, text: JSON.stringify({ id }) }
+          }
+          if (resp.status === 204)
+            return { code: 204, text: method === 'POST' && opts.body ? '{"empty":true}' : '' }
+          const contentType = resp.headers.get('content-type') || ''
+          const data = await resp.arrayBuffer()
+          if (data.byteLength > 8 * 1024 * 1024) throw Error()
+          const encoding =
+            /gbk|gb2312|gb18030/i.test(contentType) || (opts.gbk && !/utf-?8/i.test(contentType))
+              ? 'gb18030'
+              : 'utf-8'
+          return { code: resp.status, text: new TextDecoder(encoding).decode(data) }
+        },
+        { origin, path, opts, timeout },
+      )
+      signal.throwIfAborted()
+      if (
+        [401, 403].includes(result.code) ||
+        /电子身份服务系统|id\.tsinghua\.edu\.cn\/f\/login|type\s*=\s*["']password["']/i.test(
+          result.text.slice(0, 12000),
+        )
+      ) {
+        if (site === 'room') throw new Notice(roomAccess)
+        throw new Notice(rejected)
+      }
+      check(result.code >= 200 && result.code < 300, '学校未确认请求，请检查服务权限和开放时间。')
+      return result.text
+    } finally {
+      signal.removeEventListener('abort', stop)
+    }
+  }
+  async json(site: Site, path: string, signal: AbortSignal, opts: Options = {}): Promise<any> {
+    const raw = await this.text(site, path, signal, opts)
+    if (!raw && opts.body) throw new Notice('学校没有返回操作回执，请核对记录。')
+    try {
+      return JSON.parse(raw)
+    } catch {
+      throw new Notice(site === 'room' ? roomAccess : '学校未返回可读取的数据，请检查校园窗口中的授权状态。')
+    }
+  }
+}

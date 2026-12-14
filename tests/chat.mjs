@@ -1,20 +1,20 @@
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { writeFile } from 'node:fs/promises'
+import { appendFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
 
 /** Deterministic Messages-compatible loopback model for a real Web chat turn. */
 export async function chatFixture(bundle) {
-  // Replace only the isolated profile's room adapter. No campus or account access.
-  await writeFile(
-    join(bundle, 'dist/adapters/wechat-room-api.py'),
-    [
-      'import json, sys',
-      'assert "--yes" not in sys.argv',
-      'assert sys.argv[1] in ("drafts","remove")',
-      'print(json.dumps({"items":[{"id":"mock123","库":"draft","subject":"离线演示草稿","records":[],"created":"2026-11-30"}]} if sys.argv[1]=="drafts" else {"ok":True,"dry_run":True}))',
-    ].join('\n'),
+  // Only the extracted copy uses an offline room response. Never touch the workstation's login.
+  await appendFile(
+    join(bundle, 'dist/index.js'),
+    `
+Portal.prototype.json=async function(site,path,signal,options={}){
+  if(site!=='room'||options.body||!path.startsWith('/v2/api/activity/room-tickets?state=draft'))throw Error('Unexpected operation')
+  return {value:[{id:'mock123',subject:'离线演示草稿',records:[],created:'2026-11-30'}]}
+}
+`,
   )
   let calls = 0,
     denied = false

@@ -1,7 +1,7 @@
 {
   "name": "dsh-one-thu",
-  "version": "0.1.0",
-  "description": "清华校园选课与场馆预约工作台",
+  "version": "0.2.0",
+  "description": "在 DeepSeek Harness 对话和侧栏中统一办理清华选课、场馆预约，查询学习日程与校园生活服务。",
   "type": "module",
   "main": "./dist/index.js",
   "exports": {
@@ -14,18 +14,6 @@
   "files": [
     "dist/index.js",
     "dist/client.js",
-    "dist/adapters/LICENSE",
-    "dist/adapters/package.json",
-    "dist/adapters/courses.js",
-    "dist/adapters/venue-helper.js",
-    "dist/adapters/seat-helper.js",
-    "dist/adapters/space-helper.js",
-    "dist/adapters/wechat-room-api.py",
-    "dist/adapters/lib/session.js",
-    "dist/adapters/lib/beijing.js",
-    "dist/adapters/lib/crypto.js",
-    "dist/adapters/lib/crypto.py",
-    "dist/adapters/lib/dpapi.ps1",
     "locale/*.json",
     "icon.svg",
     "cordis.patch.yml",
@@ -60,8 +48,6 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "setup:onethu": "node scripts/prepare-onethu.mjs",
-    "login:onethu": "node .local/onethu/packages/cli/bin/onethu.mjs auth login",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node --test --test-concurrency=1 tests/*.test.mjs",
     "smoke": "node tests/smoke.mjs",
@@ -69,6 +55,8 @@
     "prepack": "npm run build"
   },
   "dependencies": {
+    "cheerio": "^1.2.0",
+    "iconv-lite": "^0.7.3",
     "playwright": "1.62.1",
     "zod": "^4.1.12"
   },

@@ -1,8 +1,3 @@
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
-import { fileURLToPath } from 'node:url'
-import { existsSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
 import { z } from 'zod'
 import { beijing, type CampusEntry, type CampusResult } from './shared.ts'
 import { check, day, Notice, message } from './input.ts'
@@ -30,7 +25,7 @@ export const campusQuery = z.strictObject({
     .optional()
     .describe('courses 返回的课程 ID，查作业、公告、课件时必填'),
   rain: z.boolean().optional().describe('日程加上雨课堂作业'),
-  oj: z.boolean().optional().describe('日程加上已同步 OJ 作业'),
+  oj: z.boolean().optional().describe('日程加上 OJ 作业'),
   building: z
     .string()
     .min(1)
@@ -45,60 +40,8 @@ export const campusQuery = z.strictObject({
   page: z.int().min(1).max(100).optional(),
 })
 export type CampusQuery = z.infer<typeof campusQuery>
-const ops = [
-  'learn.courses',
-  'learn.homework',
-  'learn.files',
-  'learn.notifications',
-  'cal.agenda',
-  'info.schedule',
-  'card.info',
-  'dorm.eleRemainder',
-  'network.balance',
-  'info.news',
-  'info.classroomList',
-  'info.classroomState',
-  'exthw.snapshot',
-  'yuketang.homework',
-] as const
-type Op = (typeof ops)[number]
-type Read = (op: Op, args: unknown[], s: AbortSignal) => Promise<any>
-const run = promisify(execFile)
-export const cliRead: Read = async (op, args, signal) => {
-  const path =
-    process.env.ONE_THU_CLI ||
-    fileURLToPath(new URL('../.local/onethu/packages/cli/bin/onethu.mjs', import.meta.url))
-  check(
-    isAbsolute(path) && existsSync(path),
-    '请在插件项目中运行 npm run setup:onethu，或设置 ONE_THU_CLI 指向本机 OneTHU CLI 的 onethu.mjs。',
-  )
-  check(ops.includes(op), '不支持该查询。')
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([k]) => !/TOKEN|SECRET|PASSWORD|API_KEY|^DSH_|^NODE_OPTIONS|^ONETHU_ENDPOINT/i.test(k),
-    ),
-  )
-  try {
-    const { stdout } = await run(process.execPath, [path, ...op.split('.'), '--args', JSON.stringify(args)], {
-      signal,
-      env,
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 90000,
-      maxBuffer: 8 * 1024 * 1024,
-    })
-    return JSON.parse(stdout)
-  } catch (e: any) {
-    const why = String(e.stderr)
-    if (/YUKETANG_/.test(why)) throw new Notice('请在 OneTHU 中检查雨课堂账号和授权。')
-    if (/SCHOOL_SESSION_REQUIRED|AUTH_REQUIRED|SESSION_EXPIRED/.test(why))
-      throw new Notice('请在本机插件目录运行 npm run login:onethu 完成本人登录，再刷新。')
-    if (/AUTH_STORAGE/.test(why))
-      throw new Notice('OneTHU 无法打开私有目录，请检查本机 OneTHU 的存储和访问权限。')
-    throw new Notice('OneTHU 查询未完成，请检查连接、登录状态与 CLI 配置。')
-  }
-}
-
+type Op = Exclude<CampusQuery['topic'], 'agenda'> | 'schedule' | 'pending'
+export type Read = (op: Op, args: unknown[], s: AbortSignal) => Promise<any>
 const text = (x: unknown) =>
   typeof x === 'string' || typeof x === 'number'
     ? String(x)
@@ -123,15 +66,20 @@ const validId = (id: unknown) => campusQuery.shape.courseId.unwrap().parse(Strin
 
 export class Campus {
   private readonly abort = new AbortController()
+  private session = new AbortController()
+  invalidate() {
+    this.session.abort()
+    this.session = new AbortController()
+  }
   private busy = false
-  constructor(private readonly read: Read = cliRead) {}
+  constructor(private readonly read: Read) {}
   close() {
     this.abort.abort()
   }
   async query(input: unknown, signal: AbortSignal): Promise<CampusResult> {
     const q = campusQuery.parse(input)
     check(!this.busy, '学习与生活查询进行中，请稍候。')
-    const s = AbortSignal.any([signal, this.abort.signal, AbortSignal.timeout(180000)])
+    const s = AbortSignal.any([signal, this.abort.signal, this.session.signal, AbortSignal.timeout(180000)])
     const call = (op: Op, ...args: unknown[]) => {
       s.throwIfAborted()
       return this.read(op, args, s)
@@ -142,19 +90,10 @@ export class Campus {
         entries: CampusEntry[] = []
       const result: CampusResult = { notes, entries }
       const external = async (source: 'rain' | 'oj') => {
-        if (source === 'rain') return due(rows(await call('yuketang.homework')), '雨课堂')
-        const data = await call('exthw.snapshot')
-        if (!data.configured || !data.lastAt) notes.push('请先在 OneTHU 中接入 OJ 并同步作业。')
-        else
-          notes.push(
-            'OJ 缓存更新于 ' +
-              new Date(data.lastAt + 28800000).toISOString().slice(0, 16).replace('T', ' ') +
-              (data.complete ? '' : '，部分来源可能已过期。'),
-          )
-        return due(
-          list.parse(data.items).filter((r) => ['tuoj', 'tuojClassic', 'dsa', 'tyche'].includes(r.source)),
-          'OJ',
-        )
+        const data = await call(source)
+        if (data.partial) notes.push('当前仅显示部分作业。')
+        notes.push('未明确标记已交的作业会显示为待核对，请在课程页面确认。')
+        return due(rows(data), source === 'rain' ? '雨课堂' : 'OJ')
       }
       switch (q.topic) {
         case 'agenda': {
@@ -165,13 +104,17 @@ export class Campus {
               entries.push(...(await load()))
             } catch (e) {
               s.throwIfAborted()
-              if (e instanceof Notice && /login:onethu|setup:onethu|私有目录/.test(e.message)) throw e
+              if (e instanceof Notice && e.message.includes('请先点击')) throw e
               notes.push(label + '未完整加载。' + message(e))
             }
           }
           await part('课程', async () =>
-            list.parse(await call('info.schedule', from, to)).map((r) => ({
-              kind: '课程',
+            list.parse(await call('schedule', from, to)).map((r) => ({
+              kind: /个人|日程|自定义/.test(String(r.category))
+                ? '日程'
+                : /考试/.test(String(r.category))
+                  ? '考试'
+                  : '课程',
               title: text(r.courseName),
               time: [text(r.date), text(r.startTime)].filter(Boolean).join(' '),
               detail: join(
@@ -186,20 +129,12 @@ export class Campus {
               ),
             })),
           )
-          await part('个人日程', async () =>
-            list.parse(await call('cal.agenda', from, to)).map((r) => ({
-              kind: '日程',
-              title: text(r.title),
-              time: join(r.date) + (r.allDay ? ' 全天' : ' ' + text(r.start)),
-              detail: join(r.allDay ? '' : '至 ' + text(r.end), r.location),
-            })),
-          )
           await part('网络学堂', async () => {
-            const all = rows(await call('learn.courses')).filter((r) => r.summary?.pendingHomework !== 0)
+            const all = rows(await call('courses')).filter((r) => r.summary?.pendingHomework !== 0)
             if (all.length > 20) notes.push('待查课程过多，本次仅核对前 20 门。')
             for (const r of all.slice(0, 20)) {
               await part('课程「' + text(r.name) + '」的作业', async () =>
-                due(rows(await call('learn.homework', validId(r.id))), text(r.name)),
+                due(rows(await call('pending', validId(r.id))), text(r.name)),
               )
             }
             notes.push('网络学堂按课程待交数筛选，作业列表可能不完整。')
@@ -217,7 +152,7 @@ export class Campus {
           break
         }
         case 'courses':
-          for (const r of rows(await call('learn.courses')))
+          for (const r of rows(await call('courses')))
             entries.push({
               kind: '学堂',
               title: text(r.name),
@@ -235,12 +170,7 @@ export class Campus {
         case 'notices':
         case 'files': {
           check(q.courseId, '请先选择网络学堂课程。')
-          const data = await call(
-            ({ homework: 'learn.homework', notices: 'learn.notifications', files: 'learn.files' } as const)[
-              q.topic
-            ],
-            q.courseId,
-          )
+          const data = await call(q.topic, q.courseId)
           if (data.complete === false) notes.push('来源未保证列表完整，请在网络学堂核对。')
           if (q.topic === 'homework') entries.push(...due(rows(data), '学堂'))
           else
@@ -267,7 +197,7 @@ export class Campus {
           entries.push(...(await external(q.topic)))
           break
         case 'card': {
-          const r = await call('card.info')
+          const r = await call('card')
           const balance = z.number().parse(r.balance)
           result.balance = balance
           const threshold = q.threshold ?? 20
@@ -281,7 +211,7 @@ export class Campus {
           break
         }
         case 'electricity': {
-          const r = await call('dorm.eleRemainder')
+          const r = await call('electricity')
           entries.push({
             kind: '宿舍电费',
             time: text(r.updateTime),
@@ -291,7 +221,7 @@ export class Campus {
           break
         }
         case 'network': {
-          const r = await call('network.balance')
+          const r = await call('network')
           check(text(r.accountBalance), '未找到校园网余额。')
           entries.push({
             kind: '校园网',
@@ -302,7 +232,7 @@ export class Campus {
           break
         }
         case 'news':
-          for (const r of list.parse(await call('info.news', q.page ?? 1)))
+          for (const r of list.parse(await call('news', q.page ?? 1)))
             entries.push({
               kind: '新闻',
               title: text(r.name),
@@ -311,7 +241,7 @@ export class Campus {
             })
           break
         case 'buildings':
-          for (const r of list.parse(await call('info.classroomList')))
+          for (const r of list.parse(await call('buildings')))
             entries.push({
               kind: '教学楼',
               title: text(r.name),
@@ -323,7 +253,7 @@ export class Campus {
           break
         case 'classrooms': {
           check(q.building && q.week, '请先选择教学楼和教学周。')
-          const r = await call('info.classroomState', q.building, q.week)
+          const r = await call('classrooms', q.building, q.week)
           check(+r.currentWeekNumber === q.week, '教学周不符，请刷新后确认。')
           for (const room of list.parse(r.classroomStates)) {
             check(room.status?.length === 42, '无法识别教室占用状态。')

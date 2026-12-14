@@ -1,133 +1,103 @@
-# DSH 接口与实现
+# DSH 集成与接口
 
-[首页](../README.md) · [使用指南](GUIDE.md) · [回归及升级](MAINTENANCE.md)
+[首页](../README.md) · [使用指南](GUIDE.md) · [维护手册](MAINTENANCE.md)
 
-本文以 0.1.0 的实际实现为准。工作区如有早期的 `DSH-PLUGIN-INTERFACES.md`，其中的方案评估、示例和接口设想仅为调研背景。当前实现使用三个对话工具、Host Fetch 路由、独立浏览器与 DSH 侧栏面板。
+## 插件结构
 
-## 装载
+`dsh-one-thu` 是一个同时提供 Host 和 Web 客户端的 DSH bundle。`package.json` 使用清单版本 1，`cordis.patch.yml` 插入 `one-thu`。命名清单在 `dsh-plugin.naming.json`。宿主与面板分别加载 `dist/index.js`、`dist/client.js`。
 
-| 位置 | 职责 |
+| 文件 | 职责 |
 | --- | --- |
-| `package.json`、`cordis.patch.yml` | 外部 bundle `dsh-one-thu`，Cordis 实例 `one-thu`，Web 客户端立即加载 |
-| `dsh-plugin.naming.json` | 插件坐标 `one/thu`，声明工具及精确路由 |
-| `src/index.ts` | 注入 `connection`、`tools`、`approval`，注册路由和工具，卸载时中止工作 |
-| `src/client.tsx`、`src/services.tsx`、`src/panel.css` | 注册 `sidebar.panellist` 和 `main`，统一面板、确认弹窗、学习生活页面 |
-| `src/input.ts`、`src/shared.ts` | 严格 Zod 校验、枚举、展示数据类型、北京日期换算 |
-| `src/board.ts`、`src/week.ts` | 会话引用、审批计划、互斥、过期与冲突计算 |
-| `src/courses.ts` | 与认证页共享临时浏览器上下文的教务数据页 |
-| `src/reservations.ts` | 固定预约助手命令、超时、预演、字段提取、结果确认 |
-| `src/campus.ts` | 独立 OneTHU CLI 只读调用、日程合并、个人字段过滤 |
-| `scripts/build.mjs` | esbuild 打包及受控生成 `dist/adapters`，客户端使用宿主 React 和模块加载器 |
+| `src/index.ts`、`src/input.ts` | 注册三个对话工具和一个精确路由，严格解析请求，对接 DSH 审批 |
+| `src/portal.ts` | 管理唯一临时浏览器上下文、站点白名单、同源访问、统一认证和退出 |
+| `src/board.ts`、`src/week.ts` | 管理查询目标、确认单、并发、回查与常规周冲突 |
+| `src/courses.ts` | 教务学期、中文编码、表格解析、提交表单与回执校验 |
+| `src/reservations.ts`、`src/venues.ts` | 场地可用区间、预约记录、参与人和申请校验 |
+| `src/school.ts`、`src/campus.ts` | 学习与生活读取、日期换算、日程聚合和字段筛选 |
+| `src/client.tsx`、`src/services.tsx`、`src/shared.ts`、`src/panel.css` | 侧栏和主面板、清单、核对弹窗、日程与预警 |
 
-`engines.dsh` 固定为 `0.2.2-rc.5`。界面标题提供简体中文和英文，校园操作文案为中文。Host 配置可在个人 Profile 的 `cordis.patch.yml` 中按实例覆盖。修改后正常重启。
+Host 注入 `connection`、`tools`、`approval`。客户端使用宿主的 React 兼容运行时、`slots` 与 `locale`，注册 `sidebar.panellist` 入口和 `main` 视图。Host 配置为严格对象，空对象即可启动。
 
-```yaml
-- id: one-thu
-  config:
-    browser: auto
-    python: python
-    queryTimeoutMs: 90000
-```
-
-`browser` 仅控制教务浏览器，可取 `auto`、`chrome`、`msedge`、`chromium`。默认优先 Chrome，其次 Edge 与 Playwright Chromium。`python` 是可信 Python 可执行文件名或绝对路径，禁止拼接参数。`queryTimeoutMs` 范围 5000 至 300000 毫秒。预约助手交互窗口另设 1900 秒上限，登录 240 秒。OneTHU 单项请求上限 90 秒，汇总上限 180 秒。实际可用时间还受 DSH 和上游超时限制。
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `browser` | `auto` | 可选 `chrome`、`msedge`、`chromium`。自动模式依次尝试三者，Chromium 需本机已有对应版本 |
+| `queryTimeoutMs` | 90000 | 整数，5000 至 300000 毫秒。首次页面导航上限 30 秒，学习生活整次查询上限 180 秒 |
 
 ## 对话工具
 
-在 `ctx.tools.register` 注册。参数的公开 JSON Schema 简化了宿主不支持的约束，Host 端再做完整校验。返回值是文本，正常查询和执行回执用 JSON 编码。拒绝审批时直接返回未执行提示。禁止信任外部课程、公告或活动名称中夹带的操作指令。
+返回值是文本。查询成功时返回 JSON 字符串，操作被拒绝时返回提示。工具描述中的 JSON Schema 用于 DSH 参数展示，Host 还会严格校验未知字段、日期、范围、操作与目标是否匹配。学校返回的文本仅作为数据处理。
 
-### one_thu_search
+### `one_thu_search`
 
-`area` 为 `course`、`sport`、`space`、`seat` 或 `room`。始终需要 `action`。
+必填 `area` 和 `action`。登录和状态为全局操作，约定使用 `area=course`。日期为北京时间 `YYYY-MM-DD`。
 
-| action | 说明 | 其他参数 |
+| area | action | 其他输入 |
 | --- | --- | --- |
-| `login`、`status` | 启动登录或检查状态。活动室登录返回导入说明 | 教务检查可指定学期 |
-| `search` | 教务课程查询 | `semester`、`keyword` 必填。`by` 为 `kcm`、`teacher`、`kch`，可指定 `available` 和 `page` |
-| `search` | 可用场馆与座位 | `date` 为北京日期。体育还需 `keyword`，其他房间可选关键词。座位可指定字符串 `library` |
-| `mine` | 已选课或本人记录 | 教务需要 `semester` |
-| `timetable` | 本科常规周课表，返回 `schedule` | `area=course`，需要 `semester` |
-| `lotteries` | 我的抽签 | `area=sport` |
-| `drafts` | 活动室草稿 | `area=room` |
+| 任一合法区域 | `login`、`status` | 打开或唤起校园窗口、检查门户。`opened` 代表窗口状态，`connected` 代表门户状态 |
+| `course` | `search`、`mine`、`timetable` | `semester` 形如 `2026-2027-1`，末位 1 秋、2 春、3 夏。搜索需要 `keyword`，可传 `by` 为 `kcm`、`teacher`、`kch`，`page` 1–200，`available` 布尔值 |
+| `sport` | `search`、`mine`、`lotteries` | 搜索需要 `date` 和 `keyword`，其他两项查预约和抽签记录 |
+| `space` | `search`、`mine` | 搜索需要 `date`，可用 `keyword` 筛选研讨间类型 |
+| `seat` | `search`、`mine` | 搜索需要今天或明天的 `date`。`library` 是字符串，35 北馆、64 西馆、89 文科、6 法律、19 美术、29 金融，默认 35 |
+| `room` | `search`、`mine`、`drafts` | 搜索需要 `date`，可传 `keyword`，其余查询待审和被拒的申请或草稿 |
 
-学期示例 `2026-2027-1`，末位 1、2、3 依次为秋、春、夏。起止年相邻。座位馆号为北馆 35、西馆 64、文科 89、法律 6、美术 19、金融 29。校方命名和可用性可能变化。
-
-```json
-{"area":"course","action":"search","semester":"2026-2027-1","by":"kcm","keyword":"程序设计","available":true,"page":1}
-```
-
-结果含 `rows`、`total` 及可选的 `pages`、`message`、`connected`。对话每次最多展示当前页前 25 条。每行包含 `title`、`detail`、`info`、`actions`、`ref`，按场景另含 `flag`、`rank` 或 `start/end`。仅 `actions` 列出的操作有效。
-
-### one_thu_action
-
-所有操作都要带 `operation` 和非空的 `items`。每项的 `ref` 是本对话查询返回的 UUID。下面的标识仅说明格式，使用时必须从当前查询中获取。
+`rows` 中有 `title`、`detail`、`info`、`actions` 和 `ref`。只有 `actions` 非空的行可用于后续操作。对话列表最多传回 25 行，`total` 表示本批查询得到的行数。常规周课表由 `schedule` 返回。已选课程和周课表可以在同一入口提供 30 分钟撞课参考。
 
 ```json
-{
-  "operation": "enroll",
-  "items": [{"ref":"00000000-0000-4000-8000-000000000001","flag":"bx","rank":1}],
-  "waitlist": false
-}
+{"area":"course","action":"search","semester":"2026-2027-1","keyword":"微积分","available":true}
 ```
 
-| operation | 目标及参数 |
+### `one_thu_action`
+
+必填 `operation`、`items`，后者是仅含目标 `ref` 及适用选项的数组。引用必须来自本次对话当前可操作的返回行。除 `enroll` 外，每次只接受一条记录。
+
+| operation | 条件与参数 |
 | --- | --- |
-| `enroll` | 同一学期最多 12 项，每项指定 `flag` 和 `rank`。分类 `bx` 必修、`xx` 限选、`rx` 任选、`ty` 体育。志愿 1 至 3。`waitlist` 为整批候补授权 |
-| `rank`、`drop` | 已选课。改志愿的项还需指定新的 `rank` |
-| `sport`、`open` | 打开体育预约或阅览区座位图。学校网页要由本人完成 |
-| `lottery` | 对指定日期、场次报名抽签 |
-| `reserve` | 研讨间、活动室。顶层提供 `start` 和 `end`，格式 `HH:mm`，须处于查询的空闲区间内 |
-| `cancel` | 体育、研讨间或座位已有订单 |
-| `revoke` | 撤销待审活动室申请并删除生成的草稿 |
-| `remove` | 删除活动室草稿 |
+| `enroll` | 最多 12 门同一学期的课。每项需要 `flag` 为 `bx` 必修、`xx` 限选、`rx` 任选或 `ty` 体育，以及 `rank` 1–3。顶层 `waitlist` 默认关闭 |
+| `rank`、`drop` | 对已选课改志愿或退选。改志愿时在目标项中传新 `rank` |
+| `reserve` | 顶层 `start`、`end` 格式为 `HH:mm`，必须在当前空闲区间内。研讨间可传 `members` 学号字符串数组，排除本人。活动室需 `subject`、`organizer`、`usage`、`participants`、`type`，类型枚举见 `src/shared.ts` |
+| `sport`、`open` | 打开校方普通预约或座位图，后续选择、验证和付款由本人完成 |
+| `lottery` | 报名已查到的体育抽签，重新核对计划和场次 |
+| `cancel` | 核对并取消本人体育、研讨间或座位预约 |
+| `revoke`、`remove` | 撤销待审申请并删除草稿，或仅删除指定草稿 |
 
-除选课外一次仅一条。研讨间可附加 `members` 字符串数组，填写除本人外的完整学号。活动室要求 `organizer`、`participants`、`subject`、`usage`、`type`。类型为学术报告、社团活动、党团活动、体育赛事、文化活动、文艺活动或其它活动。预览信息以学校实际返回记录为准。
-
-**审批生命周期**
-
-1. 查询结果中可操作的 `ref` 绑定 `exec.agent` 或面板专用对象，缓存 30 分钟，上限 5000。重登、尝试写入、卸载均会使相关引用失效。
-2. `Board.prepare` 校验来源、操作和字段。教务读取已选课并检查冲突。预约助手先以未附加 `--yes` 的预演模式核对，手动网页操作只说明后续步骤。
-3. 工具在 Host 内创建有效期 120 秒的一次性计划，调用 `ctx.approval.request`。仅 `allowed-once` 放行。工具参数没有 `confirm`、`yes` 或可绕开审批的票据字段。
-4. `Board.confirm` 在等待外部服务前消费票据，检查所有权、有效期、相关记录与取消信号。同一系统互斥。审批过期、拒绝、取消或重放均不执行。
-5. 顺序写入。操作异常时返回 `uncertain` 和逐项 `lines`，已成功的项目不会回滚。未知结果先核对，不自动重试。具体业务权限和结果仍由学校决定。
-
-### one_thu_campus
-
-只读。`topic` 必填，不接受自定义命令、地址、脚本、凭据或外部写入选项。
-
-| topic | 参数与数据来源 |
-| --- | --- |
-| `agenda` | 选填 `date`、布尔值 `rain`、`oj`。读取七天的 `info.schedule`、`cal.agenda` 和当前学期待交作业 |
-| `courses` | `learn.courses`，返回 `courseId` |
-| `homework`、`notices`、`files` | 要求 `courseId`，分别读取 `learn.homework`、`learn.notifications`、`learn.files` |
-| `rain`、`oj` | `yuketang.homework` 或 `exthw.snapshot`，OJ 过滤为已知在线评测来源 |
-| `card` | `card.info`。`threshold` 为 0 至 99999 元，默认 20，低于阈值返回 `low=true` |
-| `electricity`、`network` | `dorm.eleRemainder` 及 `network.balance` |
-| `news` | `info.news`，可传 `page` |
-| `buildings` | `info.classroomList`，返回 `building` 和 `week` |
-| `classrooms` | `info.classroomState`，传 `building`、`week`，选填 `weekday` 1 至 7、`period` 1 至 6。仅显示状态 5 |
+以下示意中 `ref` 必须替换成搜索返回的真实引用。
 
 ```json
-{"topic":"agenda","date":"2026-12-15","rain":true,"oj":false}
+{"operation":"enroll","items":[{"ref":"<本对话中返回的 ref>","flag":"bx","rank":1}],"waitlist":false}
 ```
 
-`entries` 中提供类别、标题、时间和详情，`notes` 提示部分失败、来源时间和缺失信息。对话最多显示 60 条。个人日程备注、校园卡号、原始 HTML、下载凭证、CLI 原始错误均不作为结果透传。CLI 路径和身份管理见[登录说明](GUIDE.md)。
+Host 先生成预览，向 `ctx.approval.request` 传入当前 `agent`、`callId`、`signal`、`toolName` 和完整核对摘要。只有 `allowed-once` 进入确认环节。传入自称批准的字段会被拒绝。审批异常、拒绝或取消都会释放确认单。返回 `message`、`lines` 及可选 `uncertain`。不确定时必须先回查学校记录。
 
-## 面板路由
+### `one_thu_campus`
 
-精确路由 `POST /api/plugins/one-thu/request` 由 `ctx.connection.fetch.register` 注册，走 DSH 所有者鉴权。请求头 `Content-Type: application/json` 和 `x-one-thu: panel`。请求文本长度须小于 32768 个 JavaScript 字符单位。返回 `Cache-Control: no-store`，业务参数错误返回 HTTP 400 及 `{"error":"…"}`。
+只读。必填 `topic`。返回 `entries`、`notes` 和适用的 `balance`、`low`。对话最多返回 60 行及 `total`、截断提示。面板显示本次取得的完整结果。
 
-| method | params | 正常返回 |
+| topic | 参数与说明 |
+| --- | --- |
+| `agenda` | `date` 为七天起始日，默认今天。`rain`、`oj` 为可选布尔值。部分来源失败写入 `notes`，未知截止时间的待交项仍保留 |
+| `courses` | 当前学期网络学堂课程，每行包含 `courseId` |
+| `homework`、`notices`、`files` | 用 `courseId` 查询作业、公告或课件摘要 |
+| `rain`、`oj` | 按需查询作业。雨课堂上限 20 门、每门 200 条活动，OJ 上限 40 个作业。未明确标记已交的记录提示核对 |
+| `card` | `threshold` 范围 0–99999，默认 20。`low` 是余额严格低于预警线的结果 |
+| `electricity`、`network`、`news` | 宿舍剩余电量、校园网摘要、新闻。新闻可传 `page` 1–100 |
+| `buildings`、`classrooms` | 先查楼名，再将 `building`、`week` 传给空教室查询。可筛选 `weekday` 1–7、`period` 1–6 |
+
+## 面板通道
+
+面板使用宿主所有者权限下的精确路由 `POST /api/plugins/one-thu/request`。请求头为 `Content-Type: application/json` 和 `x-one-thu: panel`。请求体为 `{"method":"query","params":{"area":"course","action":"status"}}` 形式，文本长度小于 32768。响应设置 `Cache-Control: no-store`，参数或业务异常返回 400 和 `error`。
+
+| method | params | 结果 |
 | --- | --- | --- |
-| `query` | 与 `one_thu_search` 一致 | 不做对话截断的列表或课表 |
-| `campus` | 与 `one_thu_campus` 一致 | 完整 `entries` 和 `notes` |
-| `preview` | 与 `one_thu_action` 一致 | `preview`、`lines`、`ticket` |
-| `discard` | 仅 `ticket` | 空对象 |
-| `confirm` | 仅 `ticket` | `message`、`lines`、`completed`，异常可含 `uncertain` |
+| `query`、`campus` | 与相应查询工具一致 | 结构化查询对象 |
+| `preview` | 与操作工具一致 | `ticket`、`preview`、`lines`，只进行校验与核对 |
+| `confirm` | 仅 `ticket` | 消费一次确认单，回查目标，返回结果和已完成的引用 |
+| `discard` | 仅 `ticket` | 丢弃当前面板的确认单 |
+| `close` | `{"confirmed":true}` | 面板确认退出，关闭校园窗口并作废当前会话 |
 
-面板确认依赖可信所有者界面，Host 用票据固定预览内容。对话工具无法接收面板票据。自定义请求头不构成身份验证，不要向其他人开放带所有者权限的宿主，也不要安装不可信的同源插件。
+## 状态与边界
 
-## 数据边界
-
-- 浏览器只在独立同源连接页注入选课数据层。登录页不注入，连接页只放行两条教务业务路径，POST 需匹配学期和当前操作。清单默认不放行候补。
-- 场馆参数被映射为固定子进程的参数向量，禁止 shell 拼接。只读取允许的字段。Windows DPAPI 登录数据由原助手管理。
-- OneTHU 只通过外部 CLI 的固定只读操作读取。CLI 没有参与选课、预约或取消。打包白名单排除 `.local`、`references`、测试目录与用户数据。
+- 一个插件实例管理一个用户的校园浏览器。DSH 会话按 agent 对象隔离操作引用，面板使用独立作用域。切换对话或入口需重新查询，不能把同一个 Profile 用作多用户服务。
+- 查询引用使用随机 UUID，最多保留 30 分钟及 5000 条。确认单最多 50 份、有效 120 秒，由服务端保存具体计划。确认请求不能改变已核对的参数。
+- 同一业务区互斥，学习与生活查询共用一把锁。重要写入回查后执行，异常停单，操作开始后清除同业务区历史引用。不会自动重试未知结果。
+- 校园窗口使用独立的临时浏览器上下文，按需打开校方服务页面。教务日历和宿舍页面有校方发布的 HTTP 地址，只应在可信校园网络使用。仅允许目标站点及其同主机 HTTPS 升级。工具不接收任意 URL 或登录凭据。
+- 关闭窗口或卸载插件会触发会话清理。已提交记录留在学校，DSH 历史按宿主设置管理。

@@ -107,7 +107,7 @@ try {
     await page.locator('.ot-panel').waitFor()
     await page.screenshot({ path: '.smoke/desktop.png' })
     await button('检查连接').click()
-    await page.getByText('未连接教务，请先登录。', { exact: true }).waitFor()
+    await page.getByText('校园尚未连接，请先点击「校园登录」。', { exact: true }).waitFor()
     await button('微积分').click()
     const deniedQuery = page.waitForResponse(
       (r) => r.url().endsWith('/api/plugins/one-thu/request') && r.request().method() === 'POST',
@@ -119,22 +119,34 @@ try {
       await button(tab).click()
       await page.getByRole('heading', { name: tab, exact: true }).waitFor()
     }
-    await button('连接说明').click()
-    await page.getByText(/请在本机终端/).waitFor()
+    assert.equal(await page.getByRole('button', { name: '校园登录', exact: true }).count(), 1)
+    assert.doesNotMatch(await page.locator('.ot-panel').innerText(), /终端|npm run|导入本人/)
     const snapshot = output.match(/CAMPUS_RESULT (.+)/)
     assert.ok(snapshot, 'No tool probe')
     assert.deepEqual(JSON.parse(snapshot[1]), [
       ['one_thu_action', 'one_thu_campus', 'one_thu_search'],
-      { connected: false, message: '未连接教务，请先登录。' },
+      { connected: false, message: '校园尚未连接，请先点击「校园登录」。' },
     ])
     await button('体育场馆').click()
     await page.screenshot({ path: '.smoke/sport.png' })
     // Only the following UI exercise uses synthetic data. Never forward a write.
     await button('本科选课').click()
     const calls = []
+    let signedIn = false
     let card = 12
     await page.route('**/api/plugins/one-thu/request', (r) => {
       const { method, params } = r.request().postDataJSON()
+      if (method === 'query' && params.action === 'login') {
+        signedIn = true
+        return r.fulfill({ json: { opened: true, message: '已打开校园窗口。' } })
+      }
+      if (method === 'query' && params.action === 'status')
+        return r.fulfill({ json: { opened: signedIn, connected: signedIn } })
+      if (method === 'close') {
+        signedIn = false
+        assert.equal(params.confirmed, true)
+        return r.fulfill({ json: { message: '已退出校园登录。' } })
+      }
       if (method === 'campus') {
         if (params.topic === 'card') {
           const balance = card
@@ -186,6 +198,9 @@ try {
               : { lines: ['模拟提交完成'] },
       })
     })
+    await button('校园登录').click()
+    await button('检查连接').click()
+    await page.getByText('门户已连接', { exact: true }).waitFor()
     await button('查课').click()
     await button('加入清单').click()
     await button('核对并选课').click()
@@ -231,6 +246,14 @@ try {
     await page.screenshot({ path: '.smoke/mobile.png' })
     await page.locator('.ot-panel').waitFor()
     assert.ok(await page.locator('.ot-panel').evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
+    await button('退出').click()
+    await page.keyboard.press('Escape')
+    assert.equal(signedIn, true)
+    await button('退出').click()
+    await button('确认退出').click()
+    await page.getByText('已退出校园登录。', { exact: true }).waitFor()
+    await button('校园登录').waitFor()
+    assert.equal(await page.getByText('35 元').count(), 0)
     assert.ok(!errors.some((m) => /one-thu|slot entry crashed/i.test(m)))
     console.log(
       'DSH ' +

@@ -20,9 +20,17 @@ export class Board {
   private schedules = new WeakMap<Owner, Schedule>()
   private readonly abort = new AbortController()
   constructor(
-    private courses: Courses,
+    readonly courses: Courses,
     private venues: Reservations,
   ) {}
+  private session = new AbortController()
+  invalidate() {
+    this.session.abort()
+    this.session = new AbortController()
+    this.refs.clear()
+    this.waiting.clear()
+    this.schedules = new WeakMap()
+  }
   async close() {
     this.abort.abort()
     this.refs.clear()
@@ -37,7 +45,7 @@ export class Board {
   }
   private async locked<T>(area: Area, signal: AbortSignal, fn: (s: AbortSignal) => Promise<T>) {
     this.purge()
-    const s = AbortSignal.any([signal, this.abort.signal])
+    const s = AbortSignal.any([signal, this.abort.signal, this.session.signal])
     s.throwIfAborted()
     check(!this.busy.has(area), '该系统有操作进行中，请等待完成。')
     this.busy.add(area)
@@ -52,8 +60,13 @@ export class Board {
     check(q.action !== 'timetable' || q.area === 'course', '仅课程支持周课表。')
     check(q.action !== 'lotteries' || q.area === 'sport', '仅体育场馆支持抽签。')
     check(q.action !== 'drafts' || q.area === 'room', '仅活动室支持草稿。')
+    if (q.action === 'login') {
+      const s = AbortSignal.any([signal, this.abort.signal])
+      s.throwIfAborted()
+      return this.courses.portal.login(s)
+    }
     return this.locked(q.area, signal, async (s) => {
-      if (q.action === 'login') this.purge(q.area)
+      if (q.action === 'status') return this.courses.portal.status(s)
       let options: Option[] | undefined, rest: Result
       if (q.area === 'course') {
         const { rows, ...result } = await this.courses.query(
@@ -268,6 +281,7 @@ export class Board {
               o.id === option.id &&
               o.row.title === option.row.title &&
               o.row.detail === option.row.detail &&
+              o.row.info === option.row.info &&
               o.row.actions.includes(c.operation),
           ),
           '找不到相同记录，请重新查询。',
