@@ -1,0 +1,455 @@
+.ot-panel {
+  --ink: var(--dsw-alias-label-primary);
+  --sub: var(--dsw-alias-label-secondary);
+  --line: var(--dsw-alias-border-l3);
+  --paper: var(--dsw-alias-bg-base);
+  --tint: var(--dsw-alias-interactive-bg-hover);
+  --error: var(--dsw-alias-state-error-primary);
+  --accent: var(--dsw-alias-state-business-primary);
+  color: var(--ink);
+  background: var(--paper);
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  container: campus/inline-size;
+  font-size: 14px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.ot-panel * {
+  box-sizing: border-box;
+}
+.ot-panel [hidden] {
+  display: none;
+}
+.ot-wrap {
+  max-width: 1100px;
+  margin: auto;
+  padding: 28px clamp(16px, 4cqw, 48px) 60px;
+}
+.ot-panel :is(h1, h2, b) {
+  margin: 0;
+  font-weight: 600;
+  color: var(--ink);
+}
+.ot-panel h1 {
+  font-size: 28px;
+  letter-spacing: 0.02em;
+  margin-bottom: 4px;
+}
+.ot-panel h2 {
+  font-size: 20px;
+}
+.ot-panel p {
+  font-size: 13px;
+  color: var(--sub);
+  margin: 5px 0;
+  line-height: 1.7;
+}
+.ot-panel small,
+.ot-panel label {
+  font-size: 13px;
+  color: var(--sub);
+}
+.ot-panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--sub);
+  font-size: 13px;
+  margin-bottom: 20px;
+}
+.ot-gate {
+  width: min(33%, 285px);
+  color: #9662b5;
+}
+.ot-panel fieldset {
+  border: 0;
+  min-inline-size: 0;
+  padding: 0;
+  margin: 0;
+}
+.ot-panel :is(button, input, select) {
+  border: 1px solid var(--line);
+  color: var(--ink);
+  background: var(--paper);
+  font: inherit;
+  font-size: 13px;
+  border-radius: 9px;
+  min-width: 0;
+  padding: 0 11px;
+  height: 36px;
+}
+.ot-panel :is(button, select, label, input[type='checkbox']) {
+  cursor: pointer;
+}
+.ot-panel input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  margin: 0;
+  padding: 0;
+}
+.ot-panel button {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.ot-panel button:enabled:hover {
+  background: var(--tint);
+}
+.ot-panel :is(button, input, select):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.ot-panel button:disabled {
+  cursor: default;
+  opacity: 0.48;
+}
+.ot-panel .ot-primary,
+.ot-panel .ot-danger {
+  background: var(--ink);
+  color: var(--paper);
+  border: 0;
+  padding-inline: 17px;
+}
+.ot-panel .ot-danger {
+  background: var(--error);
+  color: var(--dsw-alias-label-primary-foreground);
+}
+.ot-panel :is(.ot-primary, .ot-danger):enabled:hover {
+  background: var(--ink);
+  opacity: 0.83;
+}
+.ot-panel .ot-text {
+  color: var(--sub);
+  background: none;
+  height: 30px;
+  padding: 0 7px;
+  border: 0;
+}
+.ot-panel nav {
+  display: flex;
+  gap: clamp(10px, 2.8cqw, 32px);
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+}
+.ot-panel nav button {
+  background: none;
+  color: var(--sub);
+  height: 49px;
+  gap: 8px;
+  padding: 0 3px;
+  border-radius: 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  font-size: 14px;
+}
+.ot-panel nav button[aria-pressed='true'] {
+  color: var(--ink);
+  border-color: currentColor;
+  font-weight: 600;
+}
+.ot-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.ot-panel :is(.ot-head, .ot-modes, .ot-count, article, .ot-item > .ot-row) {
+  justify-content: space-between;
+}
+.ot-head {
+  margin: 30px 0 22px;
+}
+.ot-head i {
+  width: 7px;
+  height: 7px;
+  border-radius: 100%;
+  background: var(--dsw-alias-label-tertiary);
+}
+.ot-head .ot-online {
+  background: var(--dsw-alias-state-success-primary, #38975a);
+}
+.ot-modes {
+  margin-bottom: 20px;
+  flex-wrap: wrap;
+}
+.ot-seg {
+  gap: 2px;
+  background: var(--tint);
+  border-radius: 11px;
+  padding: 3px;
+}
+.ot-seg button {
+  border: 1px solid transparent;
+  height: 31px;
+  color: var(--sub);
+  background: none;
+}
+.ot-seg button[aria-pressed='true'] {
+  background: var(--paper);
+  color: var(--ink);
+  border-color: var(--line);
+}
+.ot-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(275px, 32%);
+  gap: 28px;
+  align-items: start;
+}
+.ot-main {
+  min-width: 0;
+}
+.ot-search {
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  gap: 4px;
+}
+.ot-search:focus-within {
+  border-color: var(--accent);
+}
+.ot-search input,
+.ot-search select:only-of-type:first-child:nth-last-child(2) {
+  flex: 1;
+}
+.ot-search :is(input, select) {
+  border: none;
+  font-size: 14px;
+}
+.ot-search input:focus-visible {
+  outline: none;
+}
+.ot-search select:first-child:nth-last-child(3) {
+  border-radius: 0;
+  border-right: 1px solid var(--line);
+}
+.ot-quick {
+  gap: 2px;
+  flex-wrap: wrap;
+  margin: 11px 0 21px;
+}
+.ot-quick label {
+  margin-right: 12px;
+}
+.ot-days {
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+.ot-days button {
+  flex-direction: column;
+  gap: 1px;
+  height: 61px;
+  min-width: 52px;
+  flex: 1 0 54px;
+  max-width: 118px;
+}
+.ot-days button[aria-pressed='true'] {
+  background: var(--tint);
+  border-color: var(--ink);
+}
+.ot-note,
+.ot-panel aside {
+  border-radius: 15px;
+  padding: 20px;
+  border: 1px solid var(--line);
+}
+.ot-note {
+  background: color-mix(in srgb, var(--ink) 3%, var(--paper));
+  border: none;
+}
+.ot-note p {
+  margin: 9px 0;
+}
+.ot-note small {
+  display: block;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  margin-top: 15px;
+}
+.ot-panel aside {
+  position: sticky;
+  top: 16px;
+}
+.ot-panel aside > .ot-primary {
+  width: 100%;
+  margin-top: 14px;
+}
+.ot-panel aside > label {
+  margin-top: 14px;
+}
+.ot-empty {
+  padding: 32px 5px 21px;
+  text-align: center;
+  color: var(--sub);
+  border-bottom: 1px solid var(--line);
+}
+.ot-empty svg {
+  display: block;
+  margin: 0 auto 14px;
+}
+.ot-empty p {
+  max-width: 192px;
+  margin: 6px auto;
+}
+.ot-item,
+.ot-panel article {
+  padding: 15px 0;
+  border-bottom: 1px solid var(--line);
+}
+.ot-panel article {
+  flex-wrap: wrap;
+}
+.ot-panel article > div:first-child {
+  flex: 1 1 220px;
+}
+.ot-panel article small {
+  color: var(--accent);
+}
+.ot-item select {
+  flex: 1;
+}
+.ot-panel .ot-pages {
+  justify-content: center;
+  margin-top: 18px;
+}
+.ot-panel :is(.ot-status, .ot-error) {
+  padding: 10px 14px;
+  background: var(--tint);
+  border-radius: 10px;
+  margin: 12px 0;
+  display: block;
+}
+.ot-panel .ot-error {
+  color: var(--error);
+}
+.ot-panel dialog {
+  margin: auto;
+  width: min(465px, 92vw);
+  max-height: 85vh;
+  background: var(--paper);
+  color: var(--ink);
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  padding: 24px;
+  overflow: auto;
+}
+.ot-panel dialog::backdrop {
+  background: #15131f60;
+}
+.ot-panel dialog h2 {
+  margin-bottom: 15px;
+}
+.ot-panel dialog p {
+  margin: 10px 0;
+}
+.ot-fields label {
+  display: grid;
+  flex: 1;
+  gap: 6px;
+  margin-top: 13px;
+}
+.ot-buttons {
+  justify-content: flex-end;
+  margin-top: 23px;
+}
+.ot-panel .ot-flex,
+.ot-modes {
+  flex-wrap: wrap;
+}
+.ot-panel .ot-seg.ot-flex {
+  width: fit-content;
+}
+.ot-panel .ot-filters {
+  margin: 22px 0;
+}
+.ot-line {
+  min-width: 0;
+  flex: 1 1 180px;
+}
+.ot-line small,
+.ot-slot small {
+  display: block;
+  margin: 4px 0;
+}
+.ot-slot {
+  width: 100px;
+}
+.ot-panel .ot-due {
+  color: var(--error);
+}
+.ot-panel .ot-filters input[type='number'] {
+  width: 88px;
+}
+.ot-panel .ot-filters button[aria-pressed='true'] {
+  font-weight: 600;
+}
+@container campus (max-width:840px) {
+  .ot-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+  .ot-panel aside {
+    position: static;
+  }
+  .ot-wrap {
+    padding-top: 44px;
+  }
+  .ot-panel h1 {
+    font-size: 23px;
+  }
+  .ot-panel nav {
+    gap: 4px;
+  }
+  .ot-panel nav button {
+    flex: 1;
+    font-size: 12px;
+    height: 58px;
+    gap: 4px;
+    flex-direction: column;
+    padding: 0;
+  }
+  .ot-head {
+    flex-wrap: wrap;
+    margin: 20px 0 16px;
+  }
+  .ot-panel .ot-primary {
+    padding-inline: 12px;
+  }
+}
+@container campus (max-width:470px) {
+  .ot-gate {
+    width: 25%;
+  }
+  .ot-panel nav {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+  }
+  .ot-panel header {
+    font-size: 11px;
+  }
+  .ot-panel .ot-head h2 {
+    font-size: 17px;
+  }
+  .ot-panel .ot-head button {
+    padding-inline: 5px;
+  }
+  .ot-days {
+    gap: 5px;
+  }
+  .ot-days button {
+    min-width: 40px;
+    padding: 0 4px;
+    flex-basis: 42px;
+  }
+  .ot-modes select {
+    padding-inline: 4px;
+  }
+  .ot-panel .ot-seg button {
+    padding-inline: 7px;
+  }
+}

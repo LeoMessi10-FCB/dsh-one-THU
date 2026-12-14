@@ -1,0 +1,106 @@
+export const route = '/api/plugins/one-thu/request'
+export const titles = {
+  course: '本科选课',
+  sport: '体育场馆',
+  space: '研讨间',
+  seat: '自习座位',
+  room: '活动室',
+}
+export type Area = keyof typeof titles
+export type Venue = Exclude<Area, 'course'>
+export const flags = { bx: '必修', xx: '限选', rx: '任选', ty: '体育' }
+export const activities = [
+  '学术报告',
+  '社团活动',
+  '党团活动',
+  '体育赛事',
+  '文化活动',
+  '文艺活动',
+  '其它活动',
+] as const
+export const libraries = {
+  35: '北馆（李文正馆）',
+  64: '西馆（逸夫馆）',
+  89: '文科图书馆',
+  6: '法律图书馆',
+  19: '美术图书馆',
+  29: '金融图书馆',
+}
+export const operations = {
+  enroll: '提交选课',
+  drop: '退选课程',
+  rank: '修改志愿',
+  reserve: '提交预约',
+  lottery: '报名抽签',
+  open: '前往选座',
+  sport: '前往预约',
+  cancel: '取消预约',
+  revoke: '撤销申请并删除草稿',
+  remove: '删除草稿',
+}
+export type Op = keyof typeof operations
+export type Flag = keyof typeof flags
+export type Span = { day: number; begin: number; end: number }
+export type Course = {
+  code: string
+  seq: string
+  name: string
+  time: string
+  teacher: string
+  credits: number
+  flag: Flag
+  remaining?: number
+  capacity?: number
+  zy?: number | null
+  locked?: boolean
+  spans: Span[]
+}
+export type Row = {
+  ref: string
+  title: string
+  detail: string
+  info: string
+  actions: Op[]
+  course?: Course
+  start?: string
+  end?: string
+}
+export type CampusEntry = {
+  kind: string
+  title: string
+  time: string
+  detail: string
+  pending?: boolean
+  courseId?: string
+  building?: string
+  week?: number
+}
+export type CampusResult = { entries: CampusEntry[]; notes: string[]; balance?: number; low?: boolean }
+export type Lesson = { day: string; hours: string; title: string; detail: string }
+export type Result = {
+  rows?: Row[]
+  message?: string
+  pages?: number
+  connected?: boolean
+  schedule?: Lesson[]
+  preview?: string
+  lines?: string[]
+  ticket?: string
+  completed?: string[]
+  uncertain?: boolean
+}
+export function beijing(offset = 0) {
+  return new Date(Date.now() + 8 * 3600000 + offset * 86400000).toISOString().slice(0, 10)
+}
+export function semester(date = beijing()) {
+  const y = Number(date.slice(0, 4)),
+    m = Number(date.slice(5, 7)),
+    year = m >= 8 ? y : y - 1
+  return year + '-' + (year + 1) + '-' + (m >= 8 || m === 1 ? 1 : 2)
+}
+export function rankName(n?: number | null) {
+  return n === 0 ? '优先志愿' : n ? '第' + ' 一二三'[n] + '志愿' : '志愿待核对'
+}
+export function overlaps(x: Course, y: Course) {
+  return x.spans.some((a) => y.spans.some((b) => a.day === b.day && a.begin < b.end && b.begin < a.end))
+}

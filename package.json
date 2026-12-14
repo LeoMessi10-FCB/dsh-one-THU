@@ -1,0 +1,82 @@
+{
+  "name": "dsh-one-thu",
+  "version": "0.1.0",
+  "description": "清华校园选课与场馆预约工作台",
+  "type": "module",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": "./dist/index.js",
+    "./client": "./dist/client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "dist/index.js",
+    "dist/client.js",
+    "dist/adapters/LICENSE",
+    "dist/adapters/package.json",
+    "dist/adapters/courses.js",
+    "dist/adapters/venue-helper.js",
+    "dist/adapters/seat-helper.js",
+    "dist/adapters/space-helper.js",
+    "dist/adapters/wechat-room-api.py",
+    "dist/adapters/lib/session.js",
+    "dist/adapters/lib/beijing.js",
+    "dist/adapters/lib/crypto.js",
+    "dist/adapters/lib/crypto.py",
+    "dist/adapters/lib/dpapi.ps1",
+    "locale/*.json",
+    "icon.svg",
+    "cordis.patch.yml",
+    "dsh-plugin.naming.json",
+    "NOTICE.md",
+    "docs/GUIDE.md",
+    "docs/INTEGRATION.md",
+    "docs/MAINTENANCE.md",
+    "docs/CHANGELOG.md",
+    "docs/images/panel.png",
+    "docs/images/approval.png",
+    "docs/images/agenda.png"
+  ],
+  "engines": {
+    "node": ">=22.19.0",
+    "dsh": "0.2.2-rc.5"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "setup:onethu": "node scripts/prepare-onethu.mjs",
+    "login:onethu": "node .local/onethu/packages/cli/bin/onethu.mjs auth login",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test --test-concurrency=1 tests/*.test.mjs",
+    "smoke": "node tests/smoke.mjs",
+    "chat": "node tests/smoke.mjs --chat",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "playwright": "1.62.1",
+    "zod": "^4.1.12"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^18.3.12",
+    "esbuild": "^0.27.0",
+    "prettier": "^3.10.3",
+    "typescript": "^5.9.3"
+  }
+}

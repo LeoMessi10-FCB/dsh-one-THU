@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.tgz
+*.log
+.smoke/
+.local/
+*.tsbuildinfo
+__pycache__/
+*.pyc

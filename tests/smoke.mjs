@@ -1,0 +1,260 @@
+import { spawn, execFileSync } from 'node:child_process'
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { join, dirname, resolve } from 'node:path'
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright'
+import { once } from 'node:events'
+import { chatFixture } from './chat.mjs'
+import { setTimeout as delay } from 'node:timers/promises'
+
+const pkg = JSON.parse(await readFile('package.json', 'utf8'))
+const cli = process.env.DSH_BIN || join(dirname(process.execPath), 'node_modules/@deepseek-ai/dsh/lib/bin.js')
+const version = JSON.parse(await readFile(join(dirname(cli), '../package.json'), 'utf8')).version
+assert.equal(version, pkg.engines.dsh)
+await mkdir('.smoke', { recursive: true })
+const home = await mkdtemp(resolve('.smoke/dsh-'))
+const dir = join(home, 'profiles/web'),
+  bundle = join(dir, 'node_modules', pkg.name)
+await mkdir(bundle, { recursive: true })
+execFileSync('tar', ['-xzf', pkg.name + '-' + pkg.version + '.tgz', '--strip-components=1', '-C', bundle])
+await writeFile(
+  join(dir, 'package.json'),
+  JSON.stringify({
+    name: 'dsh-profile-web',
+    private: true,
+    dependencies: { [pkg.name]: pkg.version },
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', pkg.name] } },
+  }),
+)
+await writeFile(
+  join(dir, 'probe.mjs'),
+  `
+export const inject=['tools','appReady']
+export function apply(ctx) {
+  ctx.effect(()=>ctx.appReady.onReady(async ()=>{
+    const names = ctx.tools.schemas().filter(t=>t.name.startsWith('one_thu_')).map(t=>t.name).sort()
+    const value = await ctx.tools.get('one_thu_search').execute({area:'course',action:'status'}, {agent:{},signal:AbortSignal.timeout(3000)})
+    console.log('CAMPUS_RESULT '+JSON.stringify([names,JSON.parse(value)]))
+  }))
+}`,
+)
+const chat = process.argv.includes('--chat') ? await chatFixture(bundle) : undefined
+await writeFile(
+  join(dir, 'cordis.patch.yml'),
+  `${chat ? '- id: llm-deepseek\n  config: { baseURL: "' + chat.baseURL + '" }\n' : ''}- id: ui-settings-models
+  config: { credentialOnboarding: false }
+- insert:
+    - id: campus-probe
+      name: ./probe.mjs
+`,
+)
+const env = Object.fromEntries(
+  Object.entries(process.env).filter(([k]) => !/TOKEN|SECRET|PASSWORD|KEY|^DSH_/i.test(k)),
+)
+if (chat)
+  Object.assign(env, {
+    DEEPSEEK_BASE_URL: chat.baseURL,
+    DEEPSEEK_API_KEY: 'offline-fixture',
+    NO_PROXY: '127.0.0.1,localhost',
+  })
+const child = spawn(
+  process.execPath,
+  [cli, '--profile', 'web', '--host', '127.0.0.1', '--port', '0', '--no-open'],
+  {
+    cwd: home,
+    env: { ...env, DSH_HOME: home, DSH_TELEMETRY_DISABLED: '1', USERPROFILE: home, HOME: home },
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  },
+)
+let output = '',
+  browser,
+  page
+const redact = (s) => s.replace(/https?:\/\/\S+/g, '[URL]').replace(/[a-zA-Z0-9_-]{34,}/g, '[redacted]')
+child.stdout.on('data', (b) => (output += b))
+child.stderr.on('data', (b) => (output += b))
+try {
+  let url
+  for (let i = 0; i < 1200; i++) {
+    url = output.match(/dsh web: (http:\/\/(?:127\.0\.0\.1|localhost):\d+\S*)/)?.[1]
+    if (url || child.exitCode !== null) break
+    await delay(100)
+  }
+  assert.ok(url, 'DSH startup failed')
+  browser = await chromium.launch({ channel: 'chrome', headless: true })
+  page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1376, height: 840 } })
+  const errors = []
+  page.on('pageerror', (e) => errors.push(redact(e.message)))
+  page.on('console', (m) => {
+    if (m.type() === 'error' || /one-thu|slot entry crashed/.test(m.text()))
+      errors.push(redact(m.text().slice(0, 250)))
+  })
+  await page.route('**/*', (r) =>
+    new URL(r.request().url()).hostname === '127.0.0.1' || new URL(r.request().url()).hostname === 'localhost'
+      ? r.continue()
+      : r.abort(),
+  )
+  page.setDefaultTimeout(10000)
+  await page.goto(url, { waitUntil: 'domcontentloaded' })
+  const button = (name) => page.getByRole('button', { name, exact: true }).first()
+  try {
+    await button('清华校园').waitFor()
+    await button('继续')
+      .click({ timeout: 4500 })
+      .catch(() => {})
+    if (chat) await chat.exercise(page)
+    await button('清华校园').click()
+    await page.locator('.ot-panel').waitFor()
+    await page.screenshot({ path: '.smoke/desktop.png' })
+    await button('检查连接').click()
+    await page.getByText('未连接教务，请先登录。', { exact: true }).waitFor()
+    await button('微积分').click()
+    const deniedQuery = page.waitForResponse(
+      (r) => r.url().endsWith('/api/plugins/one-thu/request') && r.request().method() === 'POST',
+    )
+    await button('查课').click()
+    await page.getByRole('alert').filter({ hasText: '请先点击' }).waitFor()
+    assert.equal((await deniedQuery).status(), 400)
+    for (const tab of ['体育场馆', '研讨间', '自习座位', '活动室']) {
+      await button(tab).click()
+      await page.getByRole('heading', { name: tab, exact: true }).waitFor()
+    }
+    await button('连接说明').click()
+    await page.getByText(/请在本机终端/).waitFor()
+    const snapshot = output.match(/CAMPUS_RESULT (.+)/)
+    assert.ok(snapshot, 'No tool probe')
+    assert.deepEqual(JSON.parse(snapshot[1]), [
+      ['one_thu_action', 'one_thu_campus', 'one_thu_search'],
+      { connected: false, message: '未连接教务，请先登录。' },
+    ])
+    await button('体育场馆').click()
+    await page.screenshot({ path: '.smoke/sport.png' })
+    // Only the following UI exercise uses synthetic data. Never forward a write.
+    await button('本科选课').click()
+    const calls = []
+    let card = 12
+    await page.route('**/api/plugins/one-thu/request', (r) => {
+      const { method, params } = r.request().postDataJSON()
+      if (method === 'campus') {
+        if (params.topic === 'card') {
+          const balance = card
+          card = 35
+          return r.fulfill({
+            json: {
+              entries: [{ kind: '校园卡', title: balance + ' 元', time: '', detail: '正常' }],
+              notes: [],
+              balance,
+            },
+          })
+        }
+        return r.fulfill({
+          json: {
+            entries: [
+              { kind: '课程', title: '微积分', time: '周一 08:00', detail: '六教 · 示例教室' },
+              { kind: '日程', title: '小组讨论', time: '周一 15:00', detail: '图书馆研讨间' },
+              {
+                kind: '作业',
+                title: '程序设计 · 第四次作业',
+                pending: true,
+                time: '周二 23:59',
+                detail: '网络学堂',
+              },
+            ],
+            notes: ['离线示例数据'],
+          },
+        })
+      }
+      if (params.action === 'timetable')
+        return r.fulfill({
+          json: { schedule: [{ day: '周一', hours: '08:00–09:35', title: '微积分', detail: '测试数据' }] },
+        })
+      calls.push([method, params])
+      const row = {
+        title: '微积分',
+        ref: 'fixture',
+        detail: '12345673 / 01 · 示例教师',
+        info: '余量 6 / 30',
+        course: { code: '12345673', credits: 3, flag: 'bx', spans: [] },
+        actions: ['enroll'],
+      }
+      return r.fulfill({
+        json:
+          method === 'query'
+            ? { rows: [row] }
+            : method === 'preview'
+              ? { ticket: 'fixture-ticket', lines: ['微积分 · 第一志愿'], preview: '提交选课' }
+              : { lines: ['模拟提交完成'] },
+      })
+    })
+    await button('查课').click()
+    await button('加入清单').click()
+    await button('核对并选课').click()
+    await button('核对详情').click()
+    await button('确认提交选课').waitFor()
+    assert.deepEqual(
+      calls.map((c) => c[0]),
+      ['query', 'preview'],
+    )
+    await page.keyboard.press('Escape')
+    await button('核对并选课').click()
+    await button('核对详情').click()
+    await button('确认提交选课').click()
+    await page.getByText('模拟提交完成', { exact: true }).waitFor()
+    assert.deepEqual(
+      calls.map((c) => c[0]),
+      ['query', 'preview', 'discard', 'preview', 'confirm'],
+    )
+    assert.deepEqual(calls.at(-1)[1], { ticket: 'fixture-ticket' })
+    await button('周课表').click()
+    await page.getByText('08:00–09:35').waitFor()
+    await button('学习日程').click()
+    await button('查询七日日程').click()
+    for (const mode of ['极简', '完整', '实用']) {
+      await button(mode).click()
+      await page.getByText('程序设计 · 第四次作业').waitFor()
+      await page.getByText('七天内待交或待核对 1 项').waitFor()
+    }
+    await page.screenshot({ path: '.smoke/agenda.png' })
+    await button('校园生活').click()
+    await button('查询校园卡').click()
+    await page.getByText(/校园卡余额偏低/).waitFor()
+    await button('刷新').click()
+    await page.getByText('35 元').waitFor()
+    assert.equal(await page.getByText(/校园卡余额偏低/).count(), 0)
+    await button('体育场馆').click()
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await delay(450)
+    await page.screenshot({ path: '.smoke/dark.png' })
+    await page.emulateMedia({ colorScheme: 'light' })
+    await page.setViewportSize({ width: 390, height: 810 })
+    await delay(500)
+    await page.screenshot({ path: '.smoke/mobile.png' })
+    await page.locator('.ot-panel').waitFor()
+    assert.ok(await page.locator('.ot-panel').evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
+    assert.ok(!errors.some((m) => /one-thu|slot entry crashed/i.test(m)))
+    console.log(
+      'DSH ' +
+        version +
+        ' packed web profile OK, tools, 7 tabs, agenda, card alert, owner Fetch and simulated confirmation verified',
+    )
+  } finally {
+    const unexpected = errors.filter((m) => !m.includes('400 (Bad Request)'))
+    if (unexpected.length) console.log('Client diagnostics:', unexpected.slice(-5))
+  }
+} catch (e) {
+  console.error(redact(output).slice(-2300))
+  if (page) {
+    console.log(redact((await page.locator('body').innerText()).slice(0, 500)))
+    await page.screenshot({ path: '.smoke/failure.png' })
+  }
+  console.error(redact(String(e)).slice(0, 500))
+  process.exitCode = 1
+} finally {
+  chat?.close()
+  await browser?.close()
+  if (child.exitCode === null && child.signalCode === null) {
+    const done = once(child, 'exit')
+    child.kill()
+    await done
+  }
+}

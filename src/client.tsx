@@ -1,0 +1,890 @@
+import React, { useState, useRef, useEffect } from 'react'
+import css from './panel.css'
+import { Services } from './services.tsx'
+import type { CampusResult } from './shared.ts'
+import {
+  beijing,
+  flags,
+  operations,
+  titles,
+  semester,
+  activities,
+  libraries,
+  rankName,
+  route,
+  overlaps,
+  type Area,
+  type Row,
+  type Op,
+  type Flag,
+  type Result,
+} from './shared.ts'
+import type { Query, Change } from './input.ts'
+import zh from '../locale/zh.json'
+import en from '../locale/en.json'
+
+const paths = {
+  campus: 'M2 9h20M4 6l8-4 8 4H4zm1 3v11m14-11v11M9 20v-5a3 3 0 0 1 6 0v5M2 21h20',
+  course: 'M2 5q5-2 10 1 5-3 10-1v14q-5-2-10 1-5-3-10-1V5zm10 1v14',
+  sport: 'M20 5a10 10 0 1 1-16 0 10 10 0 0 1 16 0zM5 5l14 14M5 19 19 5M2 11q11 0 11 11M11 2q0 11 11 11',
+  space: 'M4 3h12v18H4zM2 21h20M16 7h4v14M12 12v1',
+  seat: 'M5 12V6q0-3 3-3h8q3 0 3 3v6M4 18v3m16-3v3M4 10a2 2 0 0 1 2 2v2h12v-2a2 2 0 0 1 4 0v4q0 2-2 2H4q-2 0-2-2v-4a2 2 0 0 1 2-2z',
+  room: 'M15 21v-2q0-5-6-5t-6 5v2M9 3a4 4 0 1 0 .01 8A4 4 0 0 0 9 3M16 4q5 3 0 6m1 4q5 1 4 7',
+  search: 'M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0zm-2 6 6 6',
+  list: 'M4 6l1 1 2-3m4 2h9M4 12l1 1 2-3m4 2h9M4 18l1 1 2-3m4 2h9',
+  arrow: 'M5 12h14m-6-6 6 6-6 6',
+  close: 'M6 6l12 12M18 6 6 18',
+  refresh: 'M20 11a8 8 0 1 0-2 7M20 5v6h-6',
+  date: 'M3 5h18v16H3zM7 3v4m10-4v4M3 10h18',
+  login: 'M10 4h10v16H10M3 12h12m-5-5 5 5-5 5',
+}
+function Icon({ name = 'campus', size = 17 }: { name?: keyof typeof paths; size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d={paths[name]} />
+    </svg>
+  )
+}
+function Gate() {
+  return (
+    <svg
+      className="ot-gate"
+      aria-hidden="true"
+      viewBox="0 0 310 100"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.45"
+      strokeLinejoin="round"
+    >
+      <path
+        opacity=".4"
+        d="M4 92h302M16 85h278M44 85V61m-16 0c-2-8 3-14 8-18C43 23 58 39 56 48c16 6 7 30-12 26-8 1-16-3-16-13ZM263 85V49m-18 11c-3-14 2-15 8-21 5-20 22-13 23 6 15 15 2 26-13 25-8 0-17-1-18-10ZM44 65l-8-8m8 4 7-9m212 6 9-10m-9 14-9-11"
+      />
+      <path d="M75 85V43h160v42m-154 0V48h148v37M68 43h174l-5-6H73l-5 6zm14-6 16-9 17 9m80 0 17-9 16 9M90 85V66a9 9 0 0 1 18 0v19m94 0V66a9 9 0 0 1 18 0v19" />
+      <path fill="var(--paper)" d="M116 85V32h78v53h-13V66a26 26 0 0 0-52 0v19h-13z" />
+      <path d="M120 85V35h70v50m-66 0V65a31 31 0 0 1 62 0v20M111 32h88l-4-6h-80zm5-6V16h78v10m-84-10 45-13 45 13h-90zm17-4h56m-38 8h20m-36 0h6m40 0h6M70 85h63m44 0h63m-130-4h21m48 0h20M90 52h18m94 0h18" />
+    </svg>
+  )
+}
+
+type ModalState = { op: Op; row?: Row; plan?: Result }
+type Draft = { row: Row; flag: Flag; rank: number }
+type Mode = 'search' | 'mine' | 'drafts' | 'lotteries' | 'timetable'
+const tips = {
+  course: '在新窗口完成统一认证，进入选课系统后保留窗口。选课前可核对课序号、志愿和时间冲突。',
+  sport: '按运动或场馆名称搜索。普通预约在学校网页核对场地、验证和付款，抽签报名可在这里提交。',
+  seat: '查看今天或明天的空座，选择阅览区后在学校座位图上本人选座。',
+  space: '按房间类型查找空闲时段，留空可查全部。提交时请填写除本人以外的成员学号。',
+  room: '需先在本机用活动室助手导入本人会话。没有可信导入来源时，请到「学生清华」小程序办理。',
+}
+const examples = {
+  course: ['微积分', '线性代数', '程序设计', '大学英语'],
+  sport: ['羽毛球', '游泳', '网球', '乒乓球'],
+  space: ['研讨间', '单人间', '双人舱'],
+  room: ['C200'],
+  seat: [],
+}
+const terms = Array.from({ length: 9 }, (_, i) => {
+  const y = Number(semester().slice(0, 4)) + 1 - Math.floor(i / 3)
+  return y + '-' + (y + 1) + '-' + (3 - (i % 3))
+})
+const Ranks = () => (
+  <>
+    {[1, 2, 3].map((n) => (
+      <option key={n} value={n}>
+        {rankName(n)}
+      </option>
+    ))}
+  </>
+)
+async function call<T = Result>(method: string, params: unknown): Promise<T> {
+  const res = await fetch(route, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-one-thu': 'panel' },
+    body: JSON.stringify({ method, params }),
+  })
+  const result = await res.json().catch(() => null)
+  if (!res.ok || !result || result.error)
+    throw Error(result?.error || '无法连接清华校园插件，请检查 DSH 连接。')
+  return result
+}
+function Dialog({ children, close }: { children: React.ReactNode; close: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const d = ref.current!
+    d.showModal()
+    return () => d.close()
+  }, [])
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby="ot-title"
+      onCancel={(e) => {
+        e.preventDefault()
+        close()
+      }}
+    >
+      {children}
+    </dialog>
+  )
+}
+function Workspace({ area, active }: { area: Area; active: boolean }) {
+  const course = area === 'course'
+  const [mode, setMode] = useState<Mode>('search')
+  const [sem, setSem] = useState(semester())
+  const [date, setDate] = useState(beijing())
+  const [lib, setLib] = useState('35')
+  const [by, setBy] = useState<Query['by']>('kcm')
+  const [key, setKey] = useState('')
+  const [available, setAvailable] = useState(false)
+  const [connected, setConnected] = useState<boolean>()
+  const [results, setResults] = useState<Result>()
+  const [page, setPage] = useState(1)
+  const [loading, setLoading] = useState('')
+  const [feedback, setFeedback] = useState('')
+  const [error, setError] = useState('')
+  const [draft, setDraft] = useState<Draft[]>([])
+  const [waitlist, setWaitlist] = useState(false)
+  const [modal, setModal] = useState<ModalState>()
+  const [fields, setFields] = useState<Record<string, string>>({})
+  const [receipt, setReceipt] = useState<Result>()
+  const lock = useRef(false)
+  const search = mode === 'search',
+    ready = connected === true
+  const dates = Array.from({ length: area === 'seat' ? 2 : 7 }, (_, i) => beijing(i))
+  const danger = modal && ['cancel', 'remove', 'revoke', 'drop'].includes(modal.op)
+  const tabs: Mode[] = course
+    ? ['search', 'mine', 'timetable']
+    : area === 'room'
+      ? ['search', 'mine', 'drafts']
+      : area === 'sport'
+        ? ['search', 'mine', 'lotteries']
+        : ['search', 'mine']
+  const empty = () => {
+    setResults(undefined)
+    setFeedback('')
+    setError('')
+    setReceipt(undefined)
+    setPage(1)
+  }
+  const field = (k: string) => ({
+    value: fields[k] ?? '',
+    onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
+      setFields({ ...fields, [k]: e.target.value }),
+  })
+  async function act(label: string, fn: () => Promise<void>) {
+    if (lock.current) return
+    lock.current = true
+    setLoading(label)
+    setFeedback('')
+    setError('')
+    setReceipt(undefined)
+    try {
+      await fn()
+    } catch (e) {
+      const msg = (e as Error).message
+      if (/登录|连接教务/.test(msg)) setConnected(false)
+      setError(msg)
+    } finally {
+      setLoading('')
+      lock.current = false
+    }
+  }
+  function read(action: Query['action'], p = 1) {
+    const login = action === 'login',
+      auth = login || action === 'status'
+    if (login) {
+      empty()
+      setDraft([])
+    }
+    if (!auth) {
+      empty()
+      setMode(action as Mode)
+    }
+    void act(login ? '请在学校窗口完成登录…' : auth ? '正在检查连接…' : '正在查询…', async () => {
+      const params: Query = {
+        action,
+        area,
+        ...(course ? { semester: sem } : { date }),
+        ...(action === 'search'
+          ? {
+              ...(key.trim() ? { keyword: key.trim() } : {}),
+              ...(course ? { by, page: p, available } : {}),
+              ...(area === 'seat' ? { library: lib } : {}),
+            }
+          : {}),
+      }
+      const data = await call('query', params)
+      if (data.connected !== undefined) setConnected(data.connected)
+      if (!auth) {
+        setResults(data)
+        setPage(p)
+      }
+      setFeedback(data.message ?? '')
+    })
+  }
+  function add(row: Row) {
+    const flag = row.course!.flag
+    const rank = !draft.some((d) => d.flag === flag && d.rank === 1)
+      ? 1
+      : draft.filter((d) => d.flag === flag && d.rank === 2).length < (flag === 'ty' ? 1 : 2)
+        ? 2
+        : 3
+    setDraft([...draft, { row, flag, rank }])
+  }
+  function edit(index: number, patch: Partial<Draft>) {
+    setDraft(draft.map((d, i) => (i === index ? { ...d, ...patch } : d)))
+  }
+  function open(op: Op, row?: Row) {
+    setError('')
+    const initial: Record<string, string> = {
+      rank: row?.course?.zy === 1 ? '2' : '1',
+      type: activities[0],
+      participants: '2',
+    }
+    if (row?.start && row.end) {
+      initial.start = row.start
+      const hour = Number(row.start.slice(0, 2)) + 1
+      initial.end = [String(hour).padStart(2, '0') + row.start.slice(2), row.end].sort()[0]
+    }
+    setFields(initial)
+    setModal({ op, row })
+  }
+  function close() {
+    if (lock.current) return
+    if (modal?.plan) void call('discard', { ticket: modal.plan.ticket }).catch(() => {})
+    setError('')
+    setModal(undefined)
+    setFields({})
+  }
+  function preview() {
+    const { op, row } = modal!
+    const change: Change = {
+      operation: op,
+      items: row
+        ? [{ ref: row.ref, ...(op === 'rank' ? { rank: Number(fields.rank) } : {}) }]
+        : draft.map(({ row, flag, rank }) => ({ ref: row.ref, flag, rank })),
+    }
+    if (op === 'enroll') change.waitlist = waitlist
+    if (op === 'reserve') {
+      Object.assign(change, { start: fields.start, end: fields.end })
+      if (area === 'space') change.members = (fields.members || '').split(/[,，\s]+/).filter(Boolean)
+      else
+        Object.assign(change, {
+          type: fields.type,
+          participants: Number(fields.participants),
+          organizer: fields.organizer,
+          usage: fields.usage,
+          subject: fields.subject,
+        })
+    }
+    void act('核对中…', async () => {
+      const plan = await call('preview', change)
+      setModal({ op, row, plan })
+    })
+  }
+  function confirm() {
+    const { op, plan } = modal!
+    setModal(undefined)
+    setFields({})
+    void act(
+      op === 'sport' || op === 'open'
+        ? '请在学校页面完成操作，关闭该窗口后返回。'
+        : '正在执行，请勿重复提交…',
+      async () => {
+        setResults(undefined)
+        try {
+          const r = await call('confirm', { ticket: plan!.ticket })
+          setReceipt(r)
+          if (op === 'lottery') setMode('lotteries')
+          if (r.uncertain) setError(r.message!)
+        } catch (e) {
+          throw Error((e as Error).message + ' 请先核对学校记录。')
+        } finally {
+          setDraft([])
+          setWaitlist(false)
+        }
+      },
+    )
+  }
+  const notice = (
+    <>
+      {loading && (
+        <p role="status" className="ot-status">
+          {loading}
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="ot-error">
+          {error}
+        </p>
+      )}
+    </>
+  )
+  return (
+    <section hidden={!active}>
+      <div className="ot-row ot-head">
+        <div className="ot-row">
+          <h2>{titles[area]}</h2>
+          <button
+            className="ot-text"
+            disabled={!!loading}
+            onClick={() => read('status')}
+            title="检查连接"
+            aria-label="检查连接"
+          >
+            <i className={ready ? 'ot-online' : ''} />
+            {ready ? '已连接' : connected === false ? '未连接' : '检查连接'}
+            <Icon name="refresh" size={13} />
+          </button>
+        </div>
+        <button disabled={!!loading} onClick={() => read('login')}>
+          <Icon name="login" />
+          {area === 'room' ? '连接说明' : course ? '登录教务' : ready ? '重新连接' : '登录预约系统'}
+        </button>
+      </div>
+      <fieldset disabled={!!loading}>
+        <div className="ot-row ot-modes">
+          <div className="ot-row ot-seg">
+            {tabs.map((t) => (
+              <button
+                key={t}
+                aria-pressed={t === mode}
+                onClick={() => {
+                  if (t === 'search') {
+                    empty()
+                    setMode(t)
+                  } else read(t)
+                }}
+              >
+                {t === 'search'
+                  ? course
+                    ? '查找课程'
+                    : '查空闲'
+                  : t === 'mine'
+                    ? course
+                      ? '已选课程'
+                      : '我的预约'
+                    : t === 'timetable'
+                      ? '周课表'
+                      : t === 'lotteries'
+                        ? '抽签记录'
+                        : '草稿箱'}
+              </button>
+            ))}
+          </div>
+          {course && (
+            <select
+              aria-label="学期"
+              value={sem}
+              onChange={(e) => {
+                empty()
+                setDraft([])
+                setSem(e.target.value)
+                setMode('search')
+              }}
+            >
+              {terms.map((t) => (
+                <option key={t} value={t}>
+                  {t.slice(0, 9)} {['', '秋季', '春季', '夏季'][Number(t.at(-1))]}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+        <div className={course ? 'ot-grid' : ''}>
+          <div className="ot-main">
+            {search && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  read('search')
+                }}
+              >
+                {!course && (
+                  <div className="ot-row ot-days">
+                    {dates.map((d, i) => (
+                      <button
+                        key={d}
+                        type="button"
+                        aria-pressed={d === date}
+                        onClick={() => {
+                          empty()
+                          setDate(d)
+                        }}
+                      >
+                        <small>
+                          {i === 0
+                            ? '今天'
+                            : i === 1
+                              ? '明天'
+                              : '周' + '日一二三四五六'[new Date(d).getUTCDay()]}
+                        </small>
+                        {d.slice(5).replace('-', '/')}
+                      </button>
+                    ))}
+                    <input
+                      aria-label="预约日期"
+                      type="date"
+                      min={beijing()}
+                      max={area === 'seat' ? beijing(1) : undefined}
+                      value={date}
+                      onChange={(e) => {
+                        empty()
+                        setDate(e.target.value)
+                      }}
+                      required
+                    />
+                  </div>
+                )}
+                <div className="ot-row ot-search">
+                  {course && (
+                    <select
+                      aria-label="检索类型"
+                      value={by}
+                      onChange={(e) => {
+                        empty()
+                        setBy(e.target.value as Query['by'])
+                      }}
+                    >
+                      <option value="kcm">课名</option>
+                      <option value="teacher">教师</option>
+                      <option value="kch">课号</option>
+                    </select>
+                  )}
+                  {area === 'seat' ? (
+                    <select
+                      aria-label="馆舍"
+                      value={lib}
+                      onChange={(e) => {
+                        empty()
+                        setLib(e.target.value)
+                      }}
+                    >
+                      {Object.entries(libraries).map(([id, title]) => (
+                        <option key={id} value={id}>
+                          {title}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      aria-label="关键词"
+                      value={key}
+                      onChange={(e) => {
+                        empty()
+                        setKey(e.target.value)
+                      }}
+                      maxLength={100}
+                      required={course || area === 'sport'}
+                      placeholder={
+                        course
+                          ? by === 'teacher'
+                            ? '输入教师姓名'
+                            : by === 'kch'
+                              ? '输入课程号'
+                              : '输入课程名称'
+                          : area === 'sport'
+                            ? '输入运动项目或场馆名称'
+                            : area === 'space'
+                              ? '房间类型，留空查全部'
+                              : '房间名称或位置，留空查全部'
+                      }
+                    />
+                  )}
+                  <button className="ot-primary">
+                    <Icon name="search" />
+                    {course ? '查课' : '查询空闲'}
+                  </button>
+                </div>
+                <div className="ot-row ot-quick">
+                  {course && (
+                    <label className="ot-row">
+                      <input
+                        type="checkbox"
+                        checked={available}
+                        onChange={(e) => {
+                          empty()
+                          setAvailable(e.target.checked)
+                        }}
+                      />
+                      仅看有余量
+                    </label>
+                  )}
+                  {(!course || by === 'kcm') &&
+                    examples[area].map((k) => (
+                      <button
+                        className="ot-text"
+                        type="button"
+                        key={k}
+                        onClick={() => {
+                          empty()
+                          setKey(k)
+                        }}
+                      >
+                        {k}
+                      </button>
+                    ))}
+                </div>
+              </form>
+            )}
+            {!modal && notice}
+            {feedback && (
+              <p className="ot-status" role="status">
+                {feedback}
+              </p>
+            )}
+            {receipt && (
+              <div className="ot-note">
+                <b>{receipt.uncertain ? '请核对处理结果' : '操作回执'}</b>
+                {receipt.lines?.map((l, i) => (
+                  <p key={i}>{l}</p>
+                ))}
+                <button onClick={() => read(mode === 'drafts' || mode === 'lotteries' ? mode : 'mine')}>
+                  查看最新记录
+                  <Icon name="arrow" />
+                </button>
+              </div>
+            )}
+            {!results && !loading && !receipt && (
+              <div className="ot-note">
+                <b>{area === 'room' ? '活动室登录' : course ? '选课前准备' : '预约提示'}</b>
+                <p>{tips[area]}</p>
+                <small>
+                  也可以在对话中说「
+                  {
+                    {
+                      course: '帮我查下学期的微积分，列出有余量的班',
+                      sport: '帮我查明天的羽毛球场',
+                      seat: '看看北馆今天还有多少空座',
+                      space: '查明天可以两个人用的研讨间',
+                      room: '列出我的活动室申请和草稿',
+                    }[area]
+                  }
+                  」
+                </small>
+              </div>
+            )}
+            {results?.schedule && (
+              <>
+                <div className="ot-row ot-count">
+                  <b>常规周课表</b>
+                  <button className="ot-text" onClick={() => read('timetable')}>
+                    <Icon name="refresh" />
+                    刷新
+                  </button>
+                </div>
+                {results.schedule.map((lesson, i) => (
+                  <article className="ot-row" key={i}>
+                    <div className="ot-slot">
+                      <b>{lesson.day}</b>
+                      <small>{lesson.hours}</small>
+                    </div>
+                    <div className="ot-line">
+                      <b>{lesson.title}</b>
+                      <p>{lesson.detail}</p>
+                    </div>
+                  </article>
+                ))}
+              </>
+            )}
+            {results?.rows && (
+              <>
+                <div className="ot-row ot-count">
+                  <span>{results.rows.length ? '共 ' + results.rows.length + ' 条' : '未查到匹配记录'}</span>
+                  <button className="ot-text" onClick={() => read(mode, page)}>
+                    <Icon name="refresh" size={14} />
+                    刷新
+                  </button>
+                </div>
+                {results.rows.map((row) => (
+                  <article key={row.ref} className="ot-row">
+                    <div>
+                      <b>{row.title}</b>
+                      <p>{row.detail}</p>
+                      <small>{row.info}</small>
+                    </div>
+                    <div className="ot-row">
+                      {row.actions.map((op) => {
+                        const added =
+                          op === 'enroll' && draft.some((d) => d.row.course!.code === row.course!.code)
+                        return (
+                          <button
+                            key={op}
+                            disabled={!!added || (op === 'enroll' && draft.length >= 12)}
+                            onClick={() => (op === 'enroll' ? add(row) : open(op, row))}
+                          >
+                            {added
+                              ? '已加入'
+                              : op === 'enroll'
+                                ? '加入清单'
+                                : op === 'reserve'
+                                  ? '预约'
+                                  : operations[op]}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </article>
+                ))}
+                {course && search && (results.pages ?? 0) > 1 && (
+                  <div className="ot-row ot-pages">
+                    <button disabled={page === 1} onClick={() => read('search', page - 1)}>
+                      上一页
+                    </button>
+                    {page} / {results.pages}
+                    <button disabled={page === results.pages} onClick={() => read('search', page + 1)}>
+                      下一页
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+          {course && (
+            <aside>
+              <div className="ot-row ot-count">
+                <b className="ot-row">
+                  <Icon name="list" />
+                  选课清单
+                </b>
+                <small>
+                  {draft.length} 门 · {draft.reduce((a, d) => a + d.row.course!.credits, 0)} 学分
+                </small>
+              </div>
+              {!draft.length && (
+                <div className="ot-empty">
+                  <Icon size={32} name="course" />
+                  <b>还没有待选课程</b>
+                  <p>从查询结果加入课程后，在这里设置类别和志愿。</p>
+                </div>
+              )}
+              {draft.map(({ row, flag, rank }, i) => (
+                <div key={row.ref} className="ot-item">
+                  <div className="ot-row">
+                    <b>{row.title}</b>
+                    <button
+                      className="ot-text"
+                      aria-label={'移除' + row.title}
+                      onClick={() => setDraft(draft.filter((d) => d.row !== row))}
+                    >
+                      <Icon name="close" />
+                    </button>
+                  </div>
+                  <p>{row.detail}</p>
+                  <div className="ot-row">
+                    <select
+                      aria-label="课程类别"
+                      value={flag}
+                      onChange={(e) => edit(i, { flag: e.target.value as Flag })}
+                    >
+                      {Object.entries(flags).map(([f, v]) => (
+                        <option key={f} value={f}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="志愿"
+                      value={rank}
+                      onChange={(e) => edit(i, { rank: Number(e.target.value) })}
+                    >
+                      <Ranks />
+                    </select>
+                  </div>
+                  {draft.slice(0, i).some((d) => overlaps(d.row.course!, row.course!)) && (
+                    <small className="ot-error">与清单内课程时间重叠</small>
+                  )}
+                </div>
+              ))}
+              <label className="ot-row">
+                <input type="checkbox" checked={waitlist} onChange={(e) => setWaitlist(e.target.checked)} />
+                满员时允许自动候补
+              </label>
+              <button className="ot-primary" disabled={!draft.length} onClick={() => open('enroll')}>
+                核对并选课
+                <Icon name="arrow" />
+              </button>
+            </aside>
+          )}
+        </div>
+      </fieldset>
+      {modal && (
+        <Dialog close={close}>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!loading) modal.plan ? confirm() : preview()
+            }}
+          >
+            <h2 id="ot-title">{modal.plan ? '确认操作' : operations[modal.op]}</h2>
+            {modal.plan ? (
+              <>
+                <b>{modal.plan.preview}</b>
+                {modal.plan.lines?.map((line, i) => (
+                  <p key={i}>{line}</p>
+                ))}
+                <small>本次确认单两分钟内有效，仅能使用一次。</small>
+              </>
+            ) : (
+              <fieldset disabled={!!loading} className="ot-fields">
+                {modal.row ? (
+                  <>
+                    <b>{modal.row.title}</b>
+                    <p>
+                      {modal.row.detail} · {modal.row.info}
+                    </p>
+                  </>
+                ) : (
+                  <p>将核对 {draft.length} 门课程及已选课的时间冲突。核对后仍需确认提交。</p>
+                )}
+                {modal.op === 'rank' && (
+                  <label>
+                    目标志愿
+                    <select {...field('rank')}>
+                      <Ranks />
+                    </select>
+                  </label>
+                )}
+                {modal.op === 'reserve' && (
+                  <>
+                    <div className="ot-row">
+                      {['start', 'end'].map((k, i) => (
+                        <label key={k}>
+                          {i ? '结束时间' : '开始时间'}
+                          <input
+                            type="time"
+                            required
+                            min={modal.row?.start}
+                            max={modal.row?.end}
+                            {...field(k)}
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    {area === 'space' ? (
+                      <label>
+                        其他成员学号
+                        <input placeholder="不含本人，多个学号用逗号隔开" {...field('members')} />
+                      </label>
+                    ) : (
+                      <>
+                        <label>
+                          活动类型
+                          <select {...field('type')}>
+                            {activities.map((a) => (
+                              <option key={a}>{a}</option>
+                            ))}
+                          </select>
+                        </label>
+                        {Object.entries({
+                          organizer: '主办方',
+                          participants: '参与人数',
+                          subject: '活动主题',
+                          usage: '活动内容',
+                        }).map(([k, title]) => (
+                          <label key={k}>
+                            {title}
+                            <input
+                              required
+                              maxLength={100}
+                              type={k === 'participants' ? 'number' : 'text'}
+                              min={1}
+                              {...field(k)}
+                            />
+                          </label>
+                        ))}
+                      </>
+                    )}
+                  </>
+                )}
+              </fieldset>
+            )}
+            {notice}
+            <div className="ot-row ot-buttons">
+              <button type="button" disabled={!!loading} onClick={close}>
+                返回
+              </button>
+              <button
+                key={modal.plan?.ticket || 'preview'}
+                disabled={!!loading}
+                className={danger ? 'ot-danger' : 'ot-primary'}
+              >
+                {modal.plan ? '确认' + operations[modal.op] : '核对详情'}
+              </button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+    </section>
+  )
+}
+
+function Panel({ t }: { t: (key: string) => string }) {
+  const [area, setArea] = useState<Area | 'study' | 'life'>('course')
+  const sections = { ...titles, study: '学习日程', life: '校园生活' }
+  return (
+    <div className="ot-panel">
+      <style>{css}</style>
+      <div className="ot-wrap">
+        <header>
+          <div>
+            <h1>{t('title')}</h1>
+            <span className="ot-row">
+              <Icon name="date" size={15} />
+              {beijing().replace(/-/g, ' / ')}　周{'日一二三四五六'[new Date(beijing()).getUTCDay()]} ·
+              北京时间
+            </span>
+          </div>
+          <Gate />
+        </header>
+        <nav aria-label="校园服务">
+          {(Object.keys(sections) as (keyof typeof sections)[]).map((k) => (
+            <button key={k} aria-pressed={area === k} onClick={() => setArea(k)}>
+              <Icon name={k === 'study' ? 'date' : k === 'life' ? 'campus' : k} size={18} />
+              {sections[k]}
+            </button>
+          ))}
+        </nav>
+        {(['study', 'life'] as const).map((k) => (
+          <Services
+            key={k}
+            mode={k}
+            active={area === k}
+            load={(params) => call<CampusResult>('campus', params)}
+          />
+        ))}
+        {(Object.keys(titles) as Area[]).map((k) => (
+          <Workspace area={k} key={k} active={area === k} />
+        ))}
+      </div>
+    </div>
+  )
+}
+
+export const inject = ['slots', 'locale']
+export function apply(ctx: any) {
+  const id = 'one-thu',
+    locale = 'oneThu'
+  ctx.effect(() =>
+    ctx.locale.register(locale, { zh: { title: zh.meta.title }, en: { title: en.meta.title } }),
+  )
+  const t = ctx.locale.bind(locale)
+  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: id, locale }, Panel))
+  ctx.slots.inject('sidebar.panellist', () =>
+    ctx.slots.register(
+      { name: 'sidebar.panellist', id, order: 15, locale, label: () => t('title') },
+      ({ size }: { size: number }) => <Icon size={size} />,
+    ),
+  )
+}

@@ -1,0 +1,300 @@
+import { randomUUID } from 'node:crypto'
+import { type Courses } from './courses.ts'
+import { type Reservations, type Option } from './reservations.ts'
+import { flags, operations, overlaps, rankName, titles, type Area, type Row, type Result } from './shared.ts'
+import { check, mutation, query, message, type Change, type Query } from './input.ts'
+
+import { week, clashes, type Schedule } from './week.ts'
+
+type Owner = object
+type Target = { owner: Owner; q: Query; option: Option; expires: number }
+type Plan = { targets: Target[]; change: Change; expires: number; preview: string; lines: string[] }
+const match = (a: Row, b: Row) =>
+  a.course!.code === b.course!.code && Number(a.course!.seq) === Number(b.course!.seq)
+const clean = (s: string) => s.replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 260)
+
+export class Board {
+  private readonly refs = new Map<string, Target>()
+  private readonly waiting = new Map<string, Plan>()
+  private readonly busy = new Set<Area>()
+  private schedules = new WeakMap<Owner, Schedule>()
+  private readonly abort = new AbortController()
+  constructor(
+    private courses: Courses,
+    private venues: Reservations,
+  ) {}
+  async close() {
+    this.abort.abort()
+    this.refs.clear()
+    this.waiting.clear()
+    await this.courses.close()
+  }
+  private purge(area?: Area) {
+    if (area === 'course') this.schedules = new WeakMap()
+    for (const [key, t] of this.refs) if (t.expires <= Date.now() || t.q.area === area) this.refs.delete(key)
+    for (const [key, p] of this.waiting)
+      if (p.expires <= Date.now() || p.targets[0].q.area === area) this.waiting.delete(key)
+  }
+  private async locked<T>(area: Area, signal: AbortSignal, fn: (s: AbortSignal) => Promise<T>) {
+    this.purge()
+    const s = AbortSignal.any([signal, this.abort.signal])
+    s.throwIfAborted()
+    check(!this.busy.has(area), '该系统有操作进行中，请等待完成。')
+    this.busy.add(area)
+    try {
+      return await fn(s)
+    } finally {
+      this.busy.delete(area)
+    }
+  }
+  async read(owner: Owner, input: unknown, signal: AbortSignal): Promise<Result> {
+    const q = query.parse(input)
+    check(q.action !== 'timetable' || q.area === 'course', '仅课程支持周课表。')
+    check(q.action !== 'lotteries' || q.area === 'sport', '仅体育场馆支持抽签。')
+    check(q.action !== 'drafts' || q.area === 'room', '仅活动室支持草稿。')
+    return this.locked(q.area, signal, async (s) => {
+      if (q.action === 'login') this.purge(q.area)
+      let options: Option[] | undefined, rest: Result
+      if (q.area === 'course') {
+        const { rows, ...result } = await this.courses.query(
+          q.action === 'timetable' ? { ...q, action: 'mine' } : q,
+          s,
+        )
+        if (rows && (q.action === 'timetable' || q.action === 'mine')) {
+          s.throwIfAborted()
+          this.schedules.set(owner, {
+            semester: q.semester!,
+            courses: rows.map((r) => r.course!),
+            expires: Date.now() + 1800000,
+          })
+          if (q.action === 'timetable')
+            return {
+              ...result,
+              schedule: week(rows),
+              message:
+                rows.length +
+                ' 门已选课 · ' +
+                rows.reduce((n, r) => n + r.course!.credits, 0) +
+                ' 学分。按常规周排列，仅供核对，未扣除单双周、假期和调课。',
+            }
+        }
+        options = rows?.map((row) => ({ row, id: row.course!.code + '-' + row.course!.seq }))
+        rest = result
+      } else {
+        const { options: found, ...result } = await this.venues.query(q, s)
+        options = found
+        rest = result
+      }
+      s.throwIfAborted()
+      if (!options) return rest
+      const rows = options.map((o) => {
+        const ref = randomUUID(),
+          row = { ...o.row, ref }
+        const original = { ...row }
+        if (q.area !== 'course' && q.action === 'search') {
+          const warning = clashes(this.schedules.get(owner), q.date, row.start, row.end)
+          if (warning) row.info += ' · ' + warning
+        }
+        if (row.actions.length)
+          this.refs.set(ref, { owner, q, option: { ...o, row: original }, expires: Date.now() + 30 * 60000 })
+        return row
+      })
+      while (this.refs.size > 5000) this.refs.delete(this.refs.keys().next().value!)
+      return { ...rest, rows }
+    })
+  }
+
+  private async verifyCourses(targets: Target[], c: Change, s: AbortSignal) {
+    const semester = targets[0].q.semester!
+    const { rows: mine } = await this.courses.query({ area: 'course', action: 'mine', semester }, s)
+    check(mine, '无法读取已选课程。')
+    const seen = new Set<string>(),
+      conflicts: string[] = []
+    const present = [...mine]
+    for (const [
+      i,
+      {
+        option: { row },
+        q,
+      },
+    ] of targets.entries()) {
+      const course = row.course!,
+        item = c.items[i]
+      check(q.semester === semester && course, '不可混合学期。')
+      if (c.operation === 'enroll') {
+        check(item.flag && item.rank, '请逐门指定课程类别和志愿。')
+        check(
+          !seen.has(course.code) && !mine.some((y) => y.course!.code === course.code),
+          '同一课号重复或已有选课，请核对 ' + course.code,
+        )
+        const rankCount =
+          c.items.slice(0, i + 1).filter((x) => x.flag === item.flag && x.rank === item.rank).length +
+          mine.filter((y) => y.course!.flag === item.flag && y.course!.zy === item.rank).length
+        if (item.rank < 3 && rankCount > (item.rank === 1 || item.flag === 'ty' ? 1 : 2))
+          conflicts.push(flags[item.flag] + rankName(item.rank) + ' 数量可能超限，请核对。')
+        seen.add(course.code)
+        for (const y of present)
+          if (overlaps(course, y.course!))
+            conflicts.push(clean(row.title) + ' 与 ' + clean(y.title) + ' 可能冲突')
+        if (!course.spans.length) conflicts.push(clean(row.title) + ' 的上课时间需手动核对')
+        present.push(row)
+      } else {
+        const live = mine.find((y) => match(row, y))
+        check(
+          live?.actions.includes(c.operation) && live.title === row.title && live.info === row.info,
+          '已选状态已变化，请重新查询。',
+        )
+        if (c.operation === 'rank') check(item.rank && item.rank !== course.zy, '请选择不同的普通志愿。')
+      }
+    }
+    return conflicts
+  }
+
+  async prepare(owner: Owner, input: unknown, signal: AbortSignal) {
+    this.purge()
+    const change = mutation.parse(input)
+    const { operation: op, items } = change
+    check(items.length === 1 || op === 'enroll', '除选课外每次只能处理一条记录。')
+    const targets = items.map(({ ref, flag, rank }) => {
+      const t = this.refs.get(ref)
+      check(t && t.owner === owner, '目标不存在或已过期，请在当前会话重新查询。')
+      check(t.option.row.actions.includes(op), '此记录不支持该操作。')
+      check(
+        (!flag || op === 'enroll') && (!rank || op === 'rank' || op === 'enroll'),
+        '类别或志愿与操作不匹配。',
+      )
+      return t
+    })
+    const { q, option } = targets[0]
+    const allowed = [
+      'operation',
+      'items',
+      ...(op === 'enroll'
+        ? ['waitlist']
+        : op === 'reserve'
+          ? [
+              'start',
+              'end',
+              ...(q.area === 'space'
+                ? ['members']
+                : ['subject', 'usage', 'organizer', 'type', 'participants']),
+            ]
+          : []),
+    ]
+    check(
+      Object.keys(change).every((k) => allowed.includes(k)),
+      '操作包含不适用的参数。',
+    )
+    return this.locked(q.area, signal, async (s) => {
+      const preview = [operations[op], titles[q.area], q.semester].filter(Boolean).join(' · ')
+      const lines = targets.map(({ option: o }, i) => {
+        const { flag, rank } = items[i]
+        return [
+          clean(o.row.title),
+          clean(o.row.detail),
+          clean(o.row.info),
+          o.row.course ? '' : '编号 ' + clean(o.id),
+          flag ? flags[flag] : '',
+          rank ? '目标 ' + rankName(rank) : '',
+        ]
+          .filter(Boolean)
+          .join(' / ')
+      })
+      if (q.area === 'course') {
+        lines.push(...(await this.verifyCourses(targets, change, s)))
+        if (op === 'enroll')
+          lines.push(
+            change.waitlist ? '满员时允许自动候补。' : '不自动加入候补。',
+            '按清单顺序提交，遇到异常即停止，已成功的课程保留。',
+          )
+        if (op === 'drop') lines.push('退选后可能无法恢复名额。')
+      } else {
+        if (op === 'sport' || op === 'reserve') {
+          const warning = clashes(
+            this.schedules.get(owner),
+            q.date,
+            change.start ?? option.row.start,
+            change.end ?? option.row.end,
+          )
+          if (warning) lines.push('所选时段 · ' + warning)
+        }
+        if (op === 'reserve') {
+          lines.push('预约 ' + q.date + ' ' + change.start + ' – ' + change.end)
+          lines.push(
+            q.area === 'space'
+              ? '本人及其他成员 ' + (change.members?.join('、') || '无')
+              : [
+                  change.subject,
+                  change.type,
+                  change.organizer,
+                  change.participants + ' 人',
+                  change.usage,
+                ].join(' / '),
+          )
+        }
+        if (op === 'cancel') lines.push('取消可能无法撤销，并可能影响预约额度。')
+        if (op === 'remove' || op === 'revoke') lines.push('删除草稿后将无法恢复。')
+        const note = await this.venues.change(q, option, change, false, s)
+        if (note) lines.push(note)
+      }
+      s.throwIfAborted()
+      check(this.waiting.size < 50, '待确认操作过多，请稍后再试。')
+      const ticket = randomUUID()
+      this.waiting.set(ticket, { targets, change, expires: Date.now() + 120000, preview, lines })
+      return { ticket, preview, lines }
+    })
+  }
+  discard(owner: Owner, ticket: string) {
+    if (this.waiting.get(ticket)?.targets[0].owner === owner) this.waiting.delete(ticket)
+  }
+  async confirm(owner: Owner, ticket: string, signal: AbortSignal): Promise<Result> {
+    this.purge()
+    const plan = this.waiting.get(ticket)
+    check(plan && plan.targets[0].owner === owner, '确认单已使用或过期，请重新预览。')
+    this.waiting.delete(ticket)
+    const { targets, change: c } = plan,
+      { q, option } = targets[0]
+    check(
+      targets.every((t) => this.refs.get(t.option.row.ref) === t),
+      '查询结果已过期。',
+    )
+    return this.locked(q.area, signal, async (s) => {
+      if (q.area === 'course') await this.verifyCourses(targets, c, s)
+      if (['cancel', 'remove', 'revoke'].includes(c.operation)) {
+        const current = await this.venues.query(q, s)
+        check(
+          current.options?.some(
+            (o) =>
+              o.id === option.id &&
+              o.row.title === option.row.title &&
+              o.row.detail === option.row.detail &&
+              o.row.actions.includes(c.operation),
+          ),
+          '找不到相同记录，请重新查询。',
+        )
+      }
+      check(plan.expires > Date.now(), '确认超时，请重新预览。')
+      s.throwIfAborted()
+      this.purge(q.area)
+      const completed: string[] = [],
+        lines: string[] = []
+      for (const [i, t] of targets.entries()) {
+        const { row } = t.option
+        try {
+          s.throwIfAborted()
+          const note =
+            q.area === 'course'
+              ? await this.courses.change(q.semester!, row.course!, c.operation, c.items[i], !!c.waitlist, s)
+              : await this.venues.change(q, option, c, true, s)
+          lines.push(row.title + ' · ' + note)
+          completed.push(row.ref)
+        } catch (e) {
+          lines.push(row.title + ' · ' + message(e))
+          if (i + 1 < targets.length) lines.push('其余 ' + (targets.length - i - 1) + ' 项未执行。')
+          return { completed, lines, uncertain: true, message: '操作已停止，请先核对学校记录，未自动重试。' }
+        }
+      }
+      return { completed, lines, message: lines.join('；') }
+    })
+  }
+}

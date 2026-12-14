@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "policy": "dsh-plugin-naming/v1",
+  "plugin": { "namespace": "one", "name": "thu", "coordinate": "one/thu", "packageName": "dsh-one-thu" },
+  "names": {
+    "pluginNames": ["one-thu"],
+    "loaderIds": ["one-thu"],
+    "tools": ["one_thu_search", "one_thu_action", "one_thu_campus"],
+    "services": [],
+    "skills": [],
+    "skillProviders": [],
+    "commands": [],
+    "events": [],
+    "settingsNamespaces": [],
+    "routes": [{ "kind": "exact", "path": "/api/plugins/one-thu/request" }]
+  }
+}
