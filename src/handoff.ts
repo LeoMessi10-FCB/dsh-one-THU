@@ -3,6 +3,7 @@ import { check, Notice } from './input.ts'
 import type { Site } from './portal.ts'
 
 export const prompts: Partial<Record<Site, string>> = {
+  dorm: '宿舍电费需要本人验证。请在校园窗口的宿舍服务页完成学校验证，再点击「查询宿舍电费」。',
   network: '校园网需要单独验证。请在校园窗口的校园网自助服务页完成登录和验证码，再刷新查询。',
   rain: '雨课堂需要单独验证。请在校园窗口的雨课堂页面扫码，再刷新查询。',
   room: '当前会话没有活动室网页授权。C 楼及南区活动室请按校方说明在「学生清华」小程序内申请或取消。',

@@ -122,7 +122,7 @@ async function call<T = Result>(method: string, params: unknown): Promise<T> {
   if (
     method === 'confirm' ||
     (method === 'campus' &&
-      ['rain', 'oj', 'network', 'agenda', 'courses', 'homework', 'notices', 'files'].includes(
+      ['rain', 'oj', 'network', 'electricity', 'agenda', 'courses', 'homework', 'notices', 'files'].includes(
         (params as { topic: string }).topic,
       ))
   )

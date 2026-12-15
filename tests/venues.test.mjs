@@ -120,6 +120,81 @@ test('draft deletion and revoke bind the verified ID and reject concurrent repla
     assert.deepEqual(actions, op === 'remove' ? ['myTicket/remove'] : ['myTicket/revoke', 'myTicket/remove'])
   }
 })
+
+test('seat searches batch floors, drain reads before one shared renewal, retry only expired floors and preserve order', async () => {
+  let active = 0,
+    peak = 0,
+    renewals = 0
+  const reads = []
+  const ok = (childArea) => ({ status: 1, data: { list: { childArea } } })
+  const board = boardFor({
+    async json(site, path) {
+      if (path.endsWith('/35'))
+        return ok([1, 2, 3, 4, 5, 6].map((id) => ({ id, type: 0, isValid: id !== 5, name: '楼层' + id })))
+      const floor = Number(path.split('/')[3])
+      reads.push(floor)
+      peak = Math.max(peak, ++active)
+      await new Promise((resolve) => setTimeout(resolve, floor === 2 ? 25 : 2))
+      active--
+      if (!renewals && [1, 3].includes(floor)) return { status: 0, msg: '登录已过期' }
+      return ok([
+        {
+          id: 10 + floor,
+          type: 1,
+          name: '区域' + floor,
+          isValid: 1,
+          TotalCount: 10,
+          UnavailableSpace: floor,
+          area_times: { data: { list: [{ id: floor + 80 }] } },
+        },
+      ])
+    },
+    async reconnectSeat() {
+      assert.equal(active, 0)
+      renewals++
+    },
+  })
+  const rows = await read(board, 'seat', 'search', { library: '35' })
+  assert.equal(peak, 3)
+  assert.equal(renewals, 1)
+  assert.deepEqual(reads, [1, 2, 3, 1, 3, 4, 6])
+  assert.deepEqual(
+    rows.map((r) => r.title),
+    ['区域1', '区域2', '区域3', '区域4', '区域6'],
+  )
+  assert.match(rows[1].info, /空座 8 \/ 10/)
+  assert.equal(active, 0)
+})
+test('a failed floor drains its batch before returning without renewing, issuing references or starting later floors', async () => {
+  const reads = []
+  let active = 0
+  const board = boardFor({
+    async json(site, path) {
+      if (path.endsWith('/35'))
+        return {
+          status: 1,
+          data: {
+            list: { childArea: [1, 2, 3, 4].map((id) => ({ id, type: 0, isValid: 1, name: '楼' + id })) },
+          },
+        }
+      const floor = Number(path.split('/')[3])
+      reads.push(floor)
+      if (floor === 1) return { status: 0, msg: '登录已过期' }
+      if (floor === 2) throw Error('service unavailable')
+      active++
+      await new Promise((resolve) => setTimeout(resolve, 15))
+      active--
+      return { status: 1, data: { list: { childArea: [] } } }
+    },
+    async reconnectSeat() {
+      assert.fail('unexpected renewal')
+    },
+  })
+  await assert.rejects(read(board, 'seat', 'search'), /service unavailable/)
+  assert.equal(active, 0)
+  assert.deepEqual(reads, [1, 2, 3])
+  assert.equal(board.refs.size, 0)
+})
 test('an ambiguous revoke response stops before removing a draft', async () => {
   const writes = []
   const b = boardFor({

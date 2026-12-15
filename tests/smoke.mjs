@@ -249,6 +249,18 @@ try {
             status: 400,
             json: { error: '请先点击「校园登录」，在学校统一认证窗口完成验证。', loginRequired: true },
           })
+        if (params.topic === 'electricity') {
+          if (background) {
+            background = false
+            return r.fulfill({ status: 400, json: { error: '宿舍电费需要本人验证。' } })
+          }
+          return r.fulfill({
+            json: {
+              entries: [{ kind: '宿舍电费', time: '', title: '剩余 42.5 度', detail: '上次抄表记录' }],
+              notes: [],
+            },
+          })
+        }
         if (params.topic === 'rain' || params.topic === 'oj') {
           background = false
           return r.fulfill({
@@ -428,6 +440,14 @@ try {
     await button('刷新').click()
     await page.getByText('35 元').waitFor()
     assert.equal(await page.getByText(/校园卡余额偏低/).count(), 0)
+    await button('转入后台').click()
+    await button('确认转入后台').click()
+    await page.getByText('后台已连接', { exact: true }).waitFor()
+    await button('宿舍电费').click()
+    await page.getByRole('alert').filter({ hasText: '宿舍电费需要本人验证' }).waitFor()
+    await page.getByText('门户已连接', { exact: true }).waitFor()
+    await button('查询宿舍电费').click()
+    await page.getByText('剩余 42.5 度').waitFor()
     await button('体育场馆').click()
     await button('羽毛球').click()
     await page.getByRole('button', { name: /明天/ }).first().click()

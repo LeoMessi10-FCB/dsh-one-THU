@@ -36,7 +36,8 @@ function trustedCookieDomain(domain: string) {
   return parent && [...serviceHosts].some((site) => site.endsWith('.' + host))
 }
 const dashboard = new URL('/f/info/gxfw_fg/common/index', sites.home).href
-const interactive = (site: Site) => site === 'learn' || site === 'rain' || site === 'oj' || site === 'network'
+const interactive = (site: Site) =>
+  site === 'learn' || site === 'rain' || site === 'oj' || site === 'network' || site === 'dorm'
 const reauth = '后台未能确认校园登录，请点击「校园窗口」或使用 login 完成认证。'
 async function onLoginForm(page: Page) {
   return (
@@ -626,7 +627,7 @@ export class Portal {
       signal.throwIfAborted()
       const request = () =>
         page.evaluate(
-          async ({ path, origin, opts, timeout, external }) => {
+          async ({ path, origin, opts, timeout, manualRedirect }) => {
             if (location.origin !== origin) throw Error()
             const target = new URL(path, origin)
             const headers: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest' }
@@ -669,7 +670,7 @@ export class Portal {
               headers,
               credentials: 'same-origin',
               mode: 'same-origin',
-              redirect: external ? 'manual' : 'error',
+              redirect: manualRedirect ? 'manual' : 'error',
               signal: AbortSignal.timeout(timeout),
               body: opts.form
                 ? new URLSearchParams(opts.form)
@@ -677,7 +678,7 @@ export class Portal {
                   ? JSON.stringify(opts.body)
                   : undefined,
             })
-            if (external && resp.type === 'opaqueredirect') return { code: 401, text: '' }
+            if (manualRedirect && resp.type === 'opaqueredirect') return { code: 401, text: '' }
             if (
               target.pathname === '/v2/api/activity/room-tickets' &&
               [200, 201].includes(resp.status) &&
@@ -702,7 +703,7 @@ export class Portal {
             path,
             opts,
             timeout,
-            external: (site === 'rain' || site === 'oj') && !opts.body && !opts.form,
+            manualRedirect: (site === 'rain' || site === 'oj' || site === 'dorm') && !opts.body && !opts.form,
           },
         )
       const first = await request().catch(async (error) => {

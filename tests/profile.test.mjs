@@ -269,6 +269,7 @@ async function externalFixture(t) {
     reads = 0
   let rainError = { errcode: 401000, data: { list: [] } },
     ojError = 401,
+    dorm = 'password',
     redirectOJ = false,
     ojReads = 0,
     sso = 0
@@ -335,7 +336,18 @@ async function externalFixture(t) {
           return route.fulfill({ status: ojError, json: ojError === 200 ? { courses: [] } : {} })
         }
       }
+      if (url.hostname === 'myhome.tsinghua.edu.cn') {
+        if (req.isNavigationRequest()) return html('宿舍服务')
+        if (dorm === 'redirect')
+          return route.fulfill({ status: 302, headers: { location: 'https://example.org/never' } })
+        if (dorm === 'error') return route.fulfill({ status: 503, body: '' })
+        return html('<span id="DetailCtrl1_lblele">42.5</span>')
+      }
       if (url.hostname === 'id.tsinghua.edu.cn') {
+        if (dorm === 'authorized' && url.pathname.endsWith('/1'))
+          return html(
+            '<input type="password"><script>setTimeout(()=>location.replace("https://myhome.tsinghua.edu.cn/"),120)</script>',
+          )
         if (redirectOJ && url.pathname.endsWith('/oj'))
           return html(
             '<input type="password"><script>setTimeout(()=>location.replace("https://ai.tuoj.thusaac.com/success"),120)</script>',
@@ -395,6 +407,9 @@ async function externalFixture(t) {
     rainReads: () => reads,
     expire: () => {
       expired = true
+    },
+    setDorm: (v) => {
+      dorm = v
     },
     setRain: (v) => {
       rainError = v
@@ -634,4 +649,42 @@ test('a failed switch discards pending operations and releases the managed profi
   await p.login(s)
   assert.equal((await p.status(s)).connected, true)
   await p.logout()
+})
+
+test('dorm electricity opens the visible university sign-in from the panel, then reuses SSO silently', async (t) => {
+  const { portal, s, starts, post, visit, setDorm } = await externalFixture(t)
+  const result = await post('electricity')
+  assert.equal(result.status, 400)
+  assert.deepEqual(starts, [false, true, false])
+  assert.match((await result.json()).error, /宿舍电费.*验证/)
+  assert.equal((await portal.status(s)).background, undefined)
+  const dorm = await portal.tabs.get('dorm')
+  assert.equal(new URL(dorm.url()).origin, 'https://id.tsinghua.edu.cn')
+  assert.ok(await dorm.locator('input[type=password]').isVisible())
+  assert.equal(await dorm.evaluate(() => document.visibilityState), 'visible')
+  setDorm('authorized')
+  await dorm.goto('https://myhome.tsinghua.edu.cn/')
+  assert.equal((await visit('electricity')).entries[0].title, '剩余 42.5 度')
+  await portal.hide(s)
+  assert.equal((await visit('electricity')).entries[0].title, '剩余 42.5 度')
+  assert.deepEqual(starts, [false, true, false, true])
+  setDorm('error')
+  await assert.rejects(visit('electricity'), /HTTP 503/)
+  assert.equal((await portal.status(s)).background, true)
+  setDorm('redirect')
+  await assert.rejects(visit('electricity'), /宿舍电费.*验证/)
+  assert.deepEqual(starts, [false, true, false, true, false])
+  assert.equal(new URL((await portal.tabs.get('dorm')).url()).origin, 'https://id.tsinghua.edu.cn')
+})
+test('dorm verification leaves a concurrent operation intact and remembers the correct manual tab', async (t) => {
+  const { portal, s, starts, visit } = await externalFixture(t)
+  const release = portal.hold()
+  try {
+    await assert.rejects(visit('electricity'), /校园窗口/)
+    assert.deepEqual(starts, [false, true])
+  } finally {
+    release()
+  }
+  await portal.login(s)
+  assert.equal(new URL((await portal.tabs.get('dorm')).url()).origin, 'https://id.tsinghua.edu.cn')
 })

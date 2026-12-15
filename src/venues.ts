@@ -202,37 +202,60 @@ export class VenueAccess {
   private async seats(request: Query, signal: AbortSignal) {
     const selected = request.library ?? '35'
     let refreshed = false
-    const areas = async (path: string) => {
-      const get = () => this.portal.json('seat', '/api.php/v3areas/' + path, signal)
-      let result = await get()
-      // Only repeat this read if the server explicitly expired the seat session.
-      if (!refreshed && result?.status === 0 && /登录.*(超时|过期|失效)/.test(result.msg)) {
-        refreshed = true
-        await this.portal.reconnectSeat(signal)
-        result = await get()
-      }
+    const get = async (path: string) => {
+      signal.throwIfAborted()
+      const result = await this.portal.json('seat', '/api.php/v3areas/' + path, signal)
+      if (!refreshed && result?.status === 0 && /登录.*(超时|过期|失效)/.test(result.msg)) return undefined
       check(result?.status === 1, '无法加载图书馆楼层。')
       return many.parse(result.data?.list?.childArea)
     }
-    const floors = []
-    for (const floor of await areas(selected)) {
-      if (floor.type !== 0 || !floor.isValid) continue
-      const sections = []
-      for (const seat of await areas(key(floor.id) + '/date/' + request.date)) {
-        if (seat.type !== 1) continue
-        const period = seat.area_times?.data?.list?.[0]
-        sections.push({
-          name: seat.name,
-          id: seat.id,
-          valid: seat.isValid === 1,
-          total: seat.TotalCount,
-          available: seat.TotalCount - seat.UnavailableSpace,
-          segment: period?.id,
-          from: period?.startTime,
-          to: period?.endTime,
-        })
+    // Every floor shares the same page. Drain outstanding reads before a CAS
+    // navigation or failure, then replay only explicitly expired GETs once.
+    const areas = async (paths: string[]) => {
+      const values: Data[][] = []
+      let pending = paths.map((_, index) => index)
+      while (pending.length) {
+        const results = await Promise.allSettled(pending.map((index) => get(paths[index])))
+        signal.throwIfAborted()
+        const expired: number[] = []
+        for (const [index, result] of results.entries()) {
+          if (result.status === 'rejected') throw result.reason
+          if (result.value === undefined) expired.push(pending[index])
+          else values[pending[index]] = result.value
+        }
+        if (expired.length) {
+          refreshed = true
+          await this.portal.reconnectSeat(signal)
+        }
+        pending = expired
       }
-      floors.push({ name: floor.name, sections })
+      return values
+    }
+    const [directory] = await areas([selected])
+    const enabled = directory.filter((floor) => floor.type === 0 && floor.isValid)
+    const floors = []
+    const batchSize = 3
+    for (let offset = 0; offset < enabled.length; offset += batchSize) {
+      const batch = enabled.slice(offset, offset + batchSize)
+      const listings = await areas(batch.map((floor) => key(floor.id) + '/date/' + request.date))
+      for (const [index, floor] of batch.entries()) {
+        const sections = []
+        for (const seat of listings[index]) {
+          if (seat.type !== 1) continue
+          const period = seat.area_times?.data?.list?.[0]
+          sections.push({
+            name: seat.name,
+            id: seat.id,
+            valid: seat.isValid === 1,
+            total: seat.TotalCount,
+            available: seat.TotalCount - seat.UnavailableSpace,
+            segment: period?.id,
+            from: period?.startTime,
+            to: period?.endTime,
+          })
+        }
+        floors.push({ name: floor.name, sections })
+      }
     }
     return { libraries: [{ name: libraries[Number(selected) as keyof typeof libraries], floors }] }
   }
