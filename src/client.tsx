@@ -19,6 +19,7 @@ import {
   type Op,
   type Flag,
   type Result,
+  type Ratings,
 } from './shared.ts'
 import type { Query, Change } from './input.ts'
 import zh from '../locale/zh.json'
@@ -82,7 +83,7 @@ type ModalState = { op: Op; row?: Row; plan?: Result }
 type Draft = { row: Row; flag: Flag; rank: number }
 type Mode = 'catalog' | 'search' | 'mine' | 'drafts' | 'lotteries' | 'timetable'
 const tips = {
-  course: '点击上方「校园登录」完成统一认证并保留窗口。选课前可核对课序号、志愿和时间冲突。',
+  course: '先完成校园登录。已保留登录时可直接查询。选课前可核对课序号、志愿和时间冲突。',
   sport:
     '在「场馆目录」选择分馆，或直接搜索。乒乓球等项目可按场地和时间查看。健身团课、体能训练和辅导课从目录前往校方办理。',
   seat: '查看今天或明天的空座，选择阅览区后在学校座位图上本人选座。',
@@ -116,6 +117,9 @@ async function call<T = Result>(method: string, params: unknown): Promise<T> {
     body: JSON.stringify({ method, params }),
   })
   const result = await res.json().catch(() => null)
+  if (method === 'campus' || (method === 'query' && !['status', 'login'].includes((params as Query).action)))
+    window.dispatchEvent(new Event('one-thu-read'))
+  if (method === 'confirm') window.dispatchEvent(new Event('one-thu-handoff'))
   if (!res.ok || !result || result.error)
     throw Error(result?.error || '无法连接清华校园插件，请检查 DSH 连接。')
   return result
@@ -140,6 +144,68 @@ function Dialog({ children, close }: { children: React.ReactNode; close: () => v
     </dialog>
   )
 }
+function CourseRatings({ data, teacher, close }: { data: Ratings; teacher: string; close: () => void }) {
+  const selected = (t: string) => teacher && t.replace(/\s/g, '') === teacher.replace(/\s/g, '')
+  return (
+    <Dialog close={close}>
+      <div className="ot-scores">
+        <div className="ot-row">
+          <h2 id="ot-title">{data.name} · 评分</h2>
+          <button onClick={close} aria-label="关闭评分">
+            <Icon name="close" />
+          </button>
+        </div>
+        <small>
+          {[data.code, data.section && '课序号 ' + data.section, data.semester, teacher]
+            .filter(Boolean)
+            .join(' · ')}
+        </small>
+        <h3>校方教评 · 历史推荐度</h3>
+        {data.official.map((r, i) => (
+          <details key={i} open={!!selected(r.teacher)}>
+            <summary>
+              <strong>{r.teacher}</strong>　{r.mean.toFixed(2)} / 7 · {r.count} 人
+            </summary>
+            <p>6–7 分占 {r.highPercent}%</p>
+            {r.counts.map((count, n) => (
+              <div className="ot-histogram" key={n}>
+                <span>{n + 1} 分</span>
+                <meter aria-label={n + 1 + ' 分人数'} min={0} max={r.count} value={count} />
+                <span>{count} 人</span>
+              </div>
+            ))}
+          </details>
+        ))}
+        {!data.official.length && <p>暂无可核对的教师分布</p>}
+        <h3>本班教师 · 课程社区评分</h3>
+        {data.community.map((g) => (
+          <div key={g.sqid} className="ot-department">
+            <b>
+              {g.teacher} · {g.department || '院系未标注'}
+            </b>
+            <p>
+              <strong>{g.mean.toFixed(2)} / 5</strong> · {g.count} 条点评
+            </p>
+            <small>社区条目 #{g.sqid}</small>
+          </div>
+        ))}
+        {data.notes.map((note) => (
+          <p key={note}>{note}</p>
+        ))}
+        <small>
+          社区按完整课名和教师匹配，可能包含其他学期同一教师的点评。来源为
+          <a href="https://thubook.help/thucourse/" target="_blank" rel="noreferrer">
+            THU选课社区
+          </a>
+          贡献者 ·{' '}
+          <a href="https://creativecommons.org/licenses/by-nc/4.0/deed.zh" target="_blank" rel="noreferrer">
+            CC BY-NC 4.0
+          </a>
+        </small>
+      </div>
+    </Dialog>
+  )
+}
 function Workspace({ area, active }: { area: Area; active: boolean }) {
   const course = area === 'course'
   const [mode, setMode] = useState<Mode>('search')
@@ -156,6 +222,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
   const [feedback, setFeedback] = useState('')
   const [error, setError] = useState('')
   const [draft, setDraft] = useState<Draft[]>([])
+  const [scores, setScores] = useState<{ data: Ratings; teacher: string }>()
   const [waitlist, setWaitlist] = useState(false)
   const [modal, setModal] = useState<ModalState>()
   const [fields, setFields] = useState<Record<string, string>>({})
@@ -225,6 +292,20 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
       setFeedback(data.message ?? '')
     })
   }
+  function compare(row: Row) {
+    void act('正在核对教师教评和课程社区评分…', async () => {
+      const result = await call('query', {
+        area: 'course',
+        action: 'ratings',
+        semester: sem,
+        keyword: row.title,
+        courseCode: row.course!.code,
+        section: row.course!.seq,
+      })
+      if (!result.ratings) throw Error('未取得评分，请稍后再查。')
+      setScores({ data: result.ratings, teacher: row.course!.teacher })
+    })
+  }
   function add(row: Row) {
     const flag = row.course!.flag
     const rank = !draft.some((d) => d.flag === flag && d.rank === 1)
@@ -291,7 +372,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
     setFields({})
     void act(
       op === 'sport' || op === 'open' || op === 'guide'
-        ? '请在校园窗口中核对信息，完成后保留窗口。'
+        ? '请在校园窗口核对信息，完成后可回到面板。'
         : '正在执行，请勿重复提交…',
       async () => {
         setResults(undefined)
@@ -325,6 +406,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
   )
   return (
     <section>
+      {scores && <CourseRatings {...scores} close={() => setScores(undefined)} />}
       <div className="ot-row ot-head">
         <h2>{titles[area]}</h2>
       </div>
@@ -641,6 +723,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
                         <small>{row.info}</small>
                       </div>
                       <div className="ot-row">
+                        {row.course && <button onClick={() => compare(row)}>查看评分</button>}
                         {row.actions.map((op) => {
                           const added =
                             op === 'enroll' && draft.some((d) => d.row.course!.code === row.course!.code)
@@ -862,6 +945,7 @@ function Panel({ t }: { t: (key: string) => string }) {
   const [pending, setPending] = useState(false)
   const [reset, setReset] = useState(0)
   const [exit, setExit] = useState(false)
+  const [hide, setHide] = useState(false)
   const [remember, setRemember] = useState(false)
   const version = useRef(0)
   // Sync a login started in chat without opening a browser or disturbing a pending confirmation.
@@ -884,13 +968,13 @@ function Panel({ t }: { t: (key: string) => string }) {
       window.removeEventListener('focus', sync)
     }
   }, [pending, auth?.opened, auth?.remembered])
-  async function connect(action: 'login' | 'status' | 'close') {
+  async function connect(action: 'login' | 'status' | 'close' | 'background') {
     version.current++
     setPending(true)
     try {
       const r =
-        action === 'close'
-          ? await call('close', { confirmed: true })
+        action === 'close' || action === 'background'
+          ? await call(action, { confirmed: true })
           : action === 'login' && !auth?.opened && !auth?.remembered && remember
             ? await call('remember', { confirmed: true })
             : await call('query', { area: 'course', action })
@@ -902,6 +986,7 @@ function Panel({ t }: { t: (key: string) => string }) {
     } finally {
       setPending(false)
       setExit(false)
+      setHide(false)
     }
   }
   const sections = { ...titles, study: '学习日程', life: '校园生活' }
@@ -928,12 +1013,17 @@ function Panel({ t }: { t: (key: string) => string }) {
               onClick={() => connect('status')}
             >
               <Icon name="refresh" size={14} />
-              {auth?.connected ? '门户已连接' : '检查连接'}
+              {auth?.connected ? (auth.background ? '后台已连接' : '门户已连接') : '检查连接'}
             </button>
             <button className="ot-primary" disabled={pending} onClick={() => connect('login')}>
               <Icon name="login" />
               {auth?.opened ? '校园窗口' : '校园登录'}
             </button>
+            {auth?.remembered && auth.connected && !auth.background && (
+              <button disabled={pending} onClick={() => setHide(true)}>
+                转入后台
+              </button>
+            )}
             {(auth?.opened || auth?.remembered) && (
               <button disabled={pending} onClick={() => setExit(true)}>
                 退出
@@ -950,11 +1040,31 @@ function Panel({ t }: { t: (key: string) => string }) {
                 在本机保留登录
               </label>
             )}
-            {auth?.remembered && <small className="ot-remember">已启用本机保留登录</small>}
+            {auth?.remembered && (
+              <small className="ot-remember">{auth.background ? '正在后台运行' : '已启用本机保留登录'}</small>
+            )}
           </div>
         </header>
         {remember && !auth?.opened && !auth?.remembered && (
-          <p className="ot-status">仅限个人设备。登录后将保留独立浏览器资料，退出校园登录时清除。</p>
+          <p className="ot-status">
+            仅限个人设备。将保留独立浏览器资料，查询时可在后台连接。确认退出后清除。
+          </p>
+        )}
+        {hide && (
+          <Dialog close={() => setHide(false)}>
+            <h2 id="ot-title">转入后台</h2>
+            <p>
+              将关闭当前校园窗口，请先完成验证并保存填写的内容。之后可以直接查询，需要本人操作时点「校园窗口」。
+            </p>
+            <div className="ot-row ot-buttons">
+              <button disabled={pending} onClick={() => setHide(false)}>
+                返回
+              </button>
+              <button className="ot-primary" disabled={pending} onClick={() => connect('background')}>
+                确认转入后台
+              </button>
+            </div>
+          </Dialog>
         )}
         {exit && (
           <Dialog close={() => setExit(false)}>

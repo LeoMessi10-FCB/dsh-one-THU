@@ -430,6 +430,52 @@
     padding-inline: 12px;
   }
 }
+
+.ot-scores > .ot-row {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.ot-scores h2 {
+  flex: 1;
+  margin: 0;
+}
+.ot-scores h3 {
+  font-size: 15px;
+  margin: 18px 0 8px;
+}
+.ot-scores details {
+  border-top: 1px solid var(--line);
+  padding: 9px 0;
+}
+.ot-scores summary {
+  cursor: pointer;
+}
+.ot-scores a,
+.ot-scores strong,
+.ot-scores [data-chosen='true'] {
+  color: var(--accent);
+  font-weight: 600;
+}
+.ot-scores .ot-histogram {
+  display: grid;
+  grid-template-columns: 36px 1fr 70px;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.ot-histogram meter {
+  width: 100%;
+}
+.ot-histogram span:last-child {
+  text-align: right;
+}
+.ot-department {
+  background: var(--tint);
+  padding: 12px;
+  border-radius: 10px;
+  margin-bottom: 12px;
+}
+
 @container campus (max-width:470px) {
   .ot-gate {
     width: 34%;

@@ -1,4 +1,4 @@
-import type { Page } from 'playwright'
+import type { BrowserContext, Page } from 'playwright'
 import { check, Notice } from './input.ts'
 import type { Site } from './portal.ts'
 
@@ -13,7 +13,14 @@ export const prompts: Partial<Record<Site, string>> = {
   learn: '网络学堂需要确认身份。请在当前窗口完成学校要求的验证，再刷新查询。',
   oj: 'OJ 需要课程平台授权。请在当前窗口完成清华身份验证后重查。',
 }
+// Only a known site key crosses the transition, never a page URL or its form.
+export const backgroundAuth = new WeakMap<BrowserContext, { site?: Site }>()
 export async function requireUser(page: Page, site: Site): Promise<never> {
+  const pending = backgroundAuth.get(page.context())
+  if (pending) {
+    pending.site = site
+    throw new Notice('该服务需要本人验证，请点击「校园窗口」或使用 login 打开校方页面，完成验证后重新查询。')
+  }
   if (site === 'room' && new URL(page.url()).origin === 'https://student.tsinghua.edu.cn') {
     // Use the official service guide (including the university's own QR code).
     // The signed-in web portal may still lack access to mobile reservations.

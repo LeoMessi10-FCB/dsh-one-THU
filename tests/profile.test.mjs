@@ -4,6 +4,7 @@ import { mkdtemp, access, mkdir, writeFile, readFile } from 'node:fs/promises'
 import { resolve, join } from 'node:path'
 import { chromium } from 'playwright'
 import { lib } from './runtime.mjs'
+import { pingpong } from './pingpong-fixture.mjs'
 
 async function isolated(t) {
   const home = await mkdtemp(resolve('.smoke/profile-'))
@@ -68,6 +69,8 @@ test('only a local opt-in persists a dedicated browser, normal shutdown keeps it
   assert.equal((await a.portal.status(s)).remembered, undefined)
   assert.equal((await a.post('remember', {})).status, 400)
   await assert.rejects(a.board.read({}, { area: 'course', action: 'login', remember: true }, s))
+  assert.equal((await a.post('background', {})).status, 400)
+  assert.equal((await a.post('background', { confirmed: true })).status, 400)
   assert.equal(starts, 0)
   assert.equal((await (await a.post('remember', { confirmed: true })).json()).remembered, true)
   assert.equal(starts, 1)
@@ -98,4 +101,161 @@ test('an unrelated directory is never launched or removed as a managed profile',
   await assert.rejects(portal.login(AbortSignal.timeout(5000), true), /安全访问/)
   await portal.logout()
   assert.equal(await readFile(unrelated, 'utf8'), 'preserve')
+})
+
+async function browserFixture(t, setup) {
+  await isolated(t)
+  const launch = chromium.launchPersistentContext.bind(chromium)
+  const starts = []
+  const portal = new lib.Portal({ browser: 'chrome', queryTimeoutMs: 8000 })
+  const s = AbortSignal.timeout(60000)
+  t.after(() => portal.close())
+  t.mock.method(chromium, 'launchPersistentContext', async (path, options) => {
+    starts.push(options.headless)
+    const ctx = await launch(path, {
+      ...options,
+      offline: true,
+      headless: process.env.ONE_THU_WINDOW_TEST === '1' ? options.headless : true,
+    })
+    if (setup) await setup(ctx)
+    else
+      await ctx.route('**/*', (route) => {
+        const u = new URL(route.request().url())
+        if (u.hostname === 'usereg.tsinghua.edu.cn' && u.pathname !== '/login')
+          return route.fulfill({
+            contentType: 'text/html',
+            body: '<script>history.replaceState(null,"","/login")</script>',
+          })
+        const html =
+          u.hostname === 'info.tsinghua.edu.cn'
+            ? '<script>if(localStorage.mock==="yes" || document.cookie.includes("demo=verified")) document.write(\'<a href="/logout">退出</a>\')</script>'
+            : '<body>test-service</body>'
+        return route.fulfill({ contentType: 'text/html;charset=utf-8', body: html })
+      })
+    return ctx
+  })
+  return { portal, s, starts }
+}
+
+test('mode switches carry only campus session cookies, protect interactive work and surface secondary sign-in', async (t) => {
+  const { portal: p, s, starts } = await browserFixture(t)
+  await assert.rejects(p.hide(s), /保留登录/)
+  await p.login(s, true)
+  await assert.rejects(p.hide(s), /统一认证/)
+  const home = await p.tabs.get('home')
+  await home.evaluate(() => {
+    document.cookie = 'demo=verified; Secure; Path=/'
+  })
+  await home.reload()
+  assert.equal((await p.status(s)).connected, true)
+  const other = await p.context.newPage()
+  await other.goto('https://unrelated.example.test/')
+  await other.evaluate(() => {
+    document.cookie = 'unrelated=ignore; Path=/'
+  })
+  await assert.rejects(p.hide(s), /标签页/)
+  await other.close()
+  const release = p.hold()
+  await assert.rejects(p.hide(s), /操作进行中/)
+  release()
+  const hidden = await p.hide(s)
+  assert.equal(hidden.connected, true)
+  assert.equal(hidden.background, true)
+  assert.equal(home.isClosed(), true)
+  assert.deepEqual(starts, [false, true])
+  assert.ok(!(await p.context.cookies()).some((c) => c.name === 'unrelated'))
+  assert.ok(!JSON.stringify(hidden).includes('demo='))
+  const peer = new lib.Portal({ browser: 'chrome', queryTimeoutMs: 5000 })
+  await assert.rejects(peer.login(s), /正在使用/)
+  await assert.rejects(p.network(s), /校园窗口/)
+  await p.login(s)
+  assert.equal((await p.status(s)).connected, true)
+  assert.match((await p.tabs.get('network')).url(), /usereg\.tsinghua\.edu\.cn\/login/)
+  assert.deepEqual(starts, [false, true, false])
+  await p.hide(s)
+  await p.show('seat', '/web/seat3', s)
+  assert.equal((await p.status(s)).background, undefined)
+  assert.deepEqual(starts, [false, true, false, true, false])
+  await assert.rejects(p.hide(s), /选座/)
+  await p.logout()
+  await assert.rejects(p.text('seat', '/test', s), /校园登录/)
+  assert.equal(starts.length, 5)
+})
+
+test('cold queries share one headless launch, status stays passive, expired portal fails closed', async (t) => {
+  const { portal: p, s, starts } = await browserFixture(t)
+  await p.login(s, true)
+  const home = await p.tabs.get('home')
+  await home.evaluate(() => {
+    localStorage.mock = 'yes'
+  })
+  await p.context.close()
+  assert.equal((await p.status(s)).remembered, true)
+  assert.deepEqual(starts, [false])
+  const read = () => p.text('seat', '/test', s)
+  const [a, b] = await Promise.all([read(), read()])
+  assert.match(a, /test-service/)
+  assert.equal(a, b)
+  assert.equal((await p.status(s)).background, true)
+  assert.deepEqual(starts, [false, true])
+  await (await p.tabs.get('home')).evaluate(() => localStorage.removeItem('mock'))
+  await p.close()
+  await assert.rejects(read(), /后台未能确认/)
+  assert.equal((await p.status(s)).connected, false)
+  assert.deepEqual(starts, [false, true, true])
+  await p.logout()
+})
+test('ping pong preview stays hidden and only the confirmed court opens visibly without submitting', async (t) => {
+  const date = lib.beijing(1)
+  const audits = []
+  const {
+    portal: p,
+    s,
+    starts,
+  } = await browserFixture(t, async (ctx) => {
+    audits.push(await pingpong(ctx, date, false, [date]))
+  })
+  const board = new lib.Board(new lib.Courses(p), new lib.Reservations(p))
+  p.onReset = () => board.invalidate()
+  const owner = {}
+  await p.login(s, true)
+  await p.hide(s)
+  const result = await board.read(
+    owner,
+    { area: 'sport', action: 'search', keyword: '乒乓球', date, court: '乒16', start: '19:00' },
+    s,
+    'chat',
+  )
+  const plan = await board.prepare(owner, { operation: 'sport', items: [{ ref: result.rows[0].ref }] }, s)
+  assert.deepEqual(starts, [false, true])
+  const opened = await board.confirm(owner, plan.ticket, s)
+  assert.match(opened.lines[0], /乒16/)
+  assert.equal(opened.completed.length, 1)
+  assert.deepEqual(starts, [false, true, false])
+  assert.ok(!audits.some((a) => a.calls.includes('/never')))
+  await assert.rejects(p.hide(s), /付款/)
+  await p.logout()
+})
+
+test('a failed switch discards pending operations and releases the managed profile for recovery', async (t) => {
+  const { portal: p, s } = await browserFixture(t)
+  await p.login(s, true)
+  const home = await p.tabs.get('home')
+  await home.evaluate(() => {
+    localStorage.mock = 'yes'
+  })
+  await home.reload()
+  let invalidated = 0
+  p.onReset = () => {
+    invalidated++
+  }
+  chromium.launchPersistentContext.mock.mockImplementationOnce(async () => {
+    throw Error('synthetic launch failure')
+  })
+  await assert.rejects(p.hide(s), /无法启动校园浏览器/)
+  assert.equal(invalidated, 1)
+  assert.equal(p.active, false)
+  await p.login(s)
+  assert.equal((await p.status(s)).connected, true)
+  await p.logout()
 })

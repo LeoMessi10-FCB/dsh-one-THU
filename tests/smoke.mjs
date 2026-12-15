@@ -176,7 +176,8 @@ try {
     // Only the following UI exercise uses synthetic data. Never forward a write.
     await button('本科选课').click()
     const calls = []
-    let signedIn = false
+    let signedIn = false,
+      background = false
     let card = 12
     const sportCalls = []
     await page.route('**/api/plugins/one-thu/request', (r) => {
@@ -186,8 +187,15 @@ try {
         signedIn = true
         return r.fulfill({ json: { opened: true, remembered: true, message: '已打开校园窗口。' } })
       }
-      if (method === 'query' && params.action === 'status')
-        return r.fulfill({ json: { opened: signedIn, connected: signedIn, remembered: signedIn } })
+      if (method === 'background') {
+        assert.deepEqual(params, { confirmed: true })
+        background = true
+      }
+      if (method === 'query' && params.action === 'login') background = false
+      if (method === 'background' || (method === 'query' && ['status', 'login'].includes(params.action)))
+        return r.fulfill({
+          json: { opened: signedIn, connected: signedIn, remembered: signedIn, background },
+        })
       if (params.area === 'sport') {
         sportCalls.push(params.action)
         if (params.action === 'mine')
@@ -260,6 +268,34 @@ try {
           },
         })
       }
+      if (params.action === 'ratings') {
+        assert.equal(params.courseCode, '12345673')
+        assert.equal(params.keyword, '微积分')
+        assert.equal(params.section, '01')
+        return r.fulfill({
+          json: {
+            ratings: {
+              name: '微积分',
+              code: params.courseCode,
+              section: params.section,
+              semester: params.semester,
+              notes: [],
+              official: [
+                { teacher: '示例教师', mean: 6.5, count: 2, highPercent: 100, counts: [0, 0, 0, 0, 0, 1, 1] },
+              ],
+              community: [
+                {
+                  department: '示例院系',
+                  mean: 4.5,
+                  count: 2,
+                  teacher: '示例教师',
+                  sqid: '722',
+                },
+              ],
+            },
+          },
+        })
+      }
       if (params.action === 'timetable')
         return r.fulfill({
           json: { schedule: [{ day: '周一', hours: '08:00–09:35', title: '微积分', detail: '测试数据' }] },
@@ -270,7 +306,7 @@ try {
         ref: 'fixture',
         detail: '12345673 / 01 · 示例教师',
         info: '余量 6 / 30',
-        course: { code: '12345673', credits: 3, flag: 'bx', spans: [] },
+        course: { code: '12345673', seq: '01', teacher: '示例教师', credits: 3, flag: 'bx', spans: [] },
         actions: ['enroll'],
       }
       return r.fulfill({
@@ -290,7 +326,32 @@ try {
     await page.getByText('已启用本机保留登录').waitFor()
     await button('检查连接').click()
     await page.getByText('门户已连接', { exact: true }).waitFor()
+    await button('转入后台').click()
+    await page.getByText(/保存填写的内容/).waitFor()
+    await page.keyboard.press('Escape')
+    assert.equal(background, false)
+    await button('转入后台').click()
+    await button('确认转入后台').click()
+    await page.getByText('后台已连接', { exact: true }).waitFor()
+    assert.equal(await button('转入后台').count(), 0)
+    await button('校园窗口').click()
+    await page.getByText('门户已连接', { exact: true }).waitFor()
+    assert.equal(background, false)
     await button('查课').click()
+    await button('查看评分').click()
+    const ratings = page.locator('dialog[open] .ot-scores')
+    await ratings.waitFor()
+    assert.match(await ratings.innerText(), /6.50 \/ 7/)
+    assert.match(await ratings.innerText(), /4.50 \/ 5/)
+    assert.equal(await ratings.locator('meter').count(), 7)
+    assert.match(await ratings.innerText(), /课序号 01/)
+    assert.match(await ratings.innerText(), /社区条目 #722/)
+    await page.setViewportSize({ width: 390, height: 810 })
+    await delay(350)
+    assert.ok(await ratings.evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
+    await page.locator('dialog[open]').screenshot({ path: '.smoke/ratings-mobile.png' })
+    await button('关闭评分').click()
+    await page.setViewportSize({ width: 1376, height: 840 })
     await button('加入清单').click()
     await button('核对并选课').click()
     await button('核对详情').click()

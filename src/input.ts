@@ -33,8 +33,28 @@ const semester = z
   .refine((s) => +s.slice(0, 4) + 1 === +s.slice(5, 9))
 export const query = z.strictObject({
   area: area.describe('course选课 sport体育 space研讨间 seat自习座位 room活动室'),
-  action: z.enum(['login', 'status', 'search', 'mine', 'drafts', 'lotteries', 'timetable', 'catalog']),
+  action: z.enum([
+    'login',
+    'status',
+    'search',
+    'mine',
+    'drafts',
+    'lotteries',
+    'timetable',
+    'catalog',
+    'ratings',
+  ]),
   semester: semester.optional().describe('选课学期如2026-2027-1'),
+  section: z
+    .string()
+    .regex(/^\d{1,5}$/)
+    .optional()
+    .describe('ratings用教务课序号，保留前导零'),
+  courseCode: z
+    .string()
+    .regex(/^[0-9a-zA-Z]{1,24}$/)
+    .optional()
+    .describe('ratings用课号'),
   by: z.enum(['kcm', 'teacher', 'kch']).optional().describe('课名/教师/课号'),
   keyword: field.optional().describe('课程或运动必填，也可筛房间'),
   court: field.optional().describe('官网场号如乒16'),

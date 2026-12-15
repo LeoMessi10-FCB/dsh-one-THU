@@ -14,6 +14,7 @@ import {
 } from './shared.ts'
 import { check, mutation, query, message, type Change, type Query } from './input.ts'
 
+import { RatingsReader } from './ratings.ts'
 import { week, clashes, type Schedule } from './week.ts'
 
 type Owner = object
@@ -90,6 +91,7 @@ function courtSummary(grid: SportGrid, options: Option[], date?: string, schedul
 }
 
 export class Board {
+  private ratings = new RatingsReader()
   private readonly refs = new Map<string, Target>()
   private readonly waiting = new Map<string, Plan>()
   private readonly busy = new Set<Area>()
@@ -101,6 +103,7 @@ export class Board {
   ) {}
   private session = new AbortController()
   invalidate() {
+    this.ratings = new RatingsReader()
     this.session.abort()
     this.session = new AbortController()
     this.refs.clear()
@@ -124,10 +127,12 @@ export class Board {
     const s = AbortSignal.any([signal, this.abort.signal, this.session.signal])
     s.throwIfAborted()
     check(!this.busy.has(area), '该系统有操作进行中，请等待完成。')
+    const release = this.courses.portal?.hold?.()
     this.busy.add(area)
     try {
       return await fn(s)
     } finally {
+      release?.()
       this.busy.delete(area)
     }
   }
@@ -138,6 +143,8 @@ export class Board {
     view: 'panel' | 'chat' = 'panel',
   ): Promise<Result> {
     const q = query.parse(input)
+    check((!q.courseCode && !q.section) || q.action === 'ratings', 'courseCode 与 section 仅适用于课程评分。')
+    check(q.action !== 'ratings' || q.area === 'course', '仅课程支持评分查询。')
     check(q.action !== 'catalog' || q.area === 'sport', '仅体育场馆支持场馆目录。')
     check(
       (!q.court && !q.start) || (q.area === 'sport' && q.action === 'search'),
@@ -167,6 +174,7 @@ export class Board {
       return status
     }
     return this.locked(q.area, signal, async (s) => {
+      if (q.action === 'ratings') return this.ratings.query(this.courses, q, s, owner)
       let options: Option[] | undefined, rest: Result
       if (q.area === 'course') {
         const { rows, ...result } = await this.courses.query(
@@ -191,6 +199,7 @@ export class Board {
                 ' 学分。按常规周排列，仅供核对，未扣除单双周、假期和调课。',
             }
         }
+        if (rows && q.semester) this.ratings.remember(owner, q.semester, rows)
         options = rows?.map((row) => ({ row, id: row.course!.code + '-' + row.course!.seq }))
         rest = result
       } else {

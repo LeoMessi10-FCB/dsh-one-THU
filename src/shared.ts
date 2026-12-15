@@ -90,7 +90,20 @@ export type CampusEntry = {
 }
 export type CampusResult = { entries: CampusEntry[]; notes: string[]; balance?: number; low?: boolean }
 export type Lesson = { day: string; hours: string; title: string; detail: string }
+type Score = { teacher: string; mean: number; count: number }
+export type Ratings = {
+  section?: string
+  teacher?: string
+  name: string
+  code?: string
+  semester?: string
+  official: (Score & { highPercent: number; counts: number[] })[]
+  community: (Score & { department: string; sqid: string })[]
+  notes: string[]
+  source: string
+}
 export type Result = {
+  ratings?: Ratings
   rows?: Row[]
   grids?: SportGrid[]
   catalog?: { category: string; venues: string[] }[]
@@ -98,6 +111,7 @@ export type Result = {
   pages?: number
   connected?: boolean
   remembered?: boolean
+  background?: boolean
   opened?: boolean
   schedule?: Lesson[]
   preview?: string

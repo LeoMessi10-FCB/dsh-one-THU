@@ -1,5 +1,5 @@
 import { chromium, type BrowserContext, type Browser, type Page } from 'playwright'
-import { enterService, requireUser, prompts } from './handoff.ts'
+import { backgroundAuth, enterService, requireUser, prompts } from './handoff.ts'
 import { BrowserProfile } from './browser-profile.ts'
 import type { SportService } from './shared.ts'
 import { sportsPage, openSport, openSportService, type CourtTarget } from './sports-page.ts'
@@ -23,6 +23,19 @@ export const sites = {
   oj: 'https://ai.tuoj.thusaac.com/',
 }
 export type Site = keyof typeof sites
+const serviceHosts = new Set([
+  ...Object.values(sites).map((url) => new URL(url).hostname),
+  'id.tsinghua.edu.cn',
+])
+function trustedCookieDomain(domain: string) {
+  const host = domain.replace(/^\./, '')
+  if (serviceHosts.has(host)) return true
+  const parent = ['tsinghua.edu.cn', 'yuketang.cn', 'tuoj.thusaac.com'].some(
+    (root) => host === root || host.endsWith('.' + root),
+  )
+  return parent && [...serviceHosts].some((site) => site.endsWith('.' + host))
+}
+const reauth = '后台未能确认校园登录，请点击「校园窗口」或使用 login 完成认证。'
 // Some campus servers still publish HTTP links. Permit a same-host HTTPS upgrade only.
 function matches(site: Site, actual: URL) {
   const expected = new URL(sites[site])
@@ -33,6 +46,7 @@ function matches(site: Site, actual: URL) {
 type Options = {
   form?: Record<string, string>
   body?: object
+  timeout?: number
   csrf?: boolean
   gbk?: boolean
   client?: boolean
@@ -42,6 +56,14 @@ const roomAccess = prompts.room!
 const rejected = '学校尚未授权该服务，请在同一校园窗口核对访问权限。'
 export const loggedOut = '校园尚未连接，请先点击「校园登录」。'
 
+// The public welcome page shares the portal origin. Check authenticated UI.
+function portalVerified(origin: string) {
+  if (location.origin !== origin || document.querySelector('input[type=password]')) return false
+  if (document.querySelector('a[href*="logout"],[aria-label="退出登录"]')) return true
+  return (
+    location.pathname === '/f/info/gxfw_fg/common/index' && /退\s*出|注\s*销/.test(document.body.innerText)
+  )
+}
 export class Portal {
   private readonly profile = new BrowserProfile()
   private remembered = false
@@ -52,51 +74,86 @@ export class Portal {
   private readonly tabs = new Map<Site, Promise<Page>>()
   private sportsWebTab?: Page
   private generation = 0
+  private background = false
+  private releasing?: Promise<void>
+  private users = 0
+  private switching = false
   onReset?: () => void
   constructor(private readonly config: Settings) {}
   get active() {
     return !!this.browser?.isConnected() && !!this.context?.pages().length
   }
-  private reset() {
+  // Cover the entire read/preview/commit, including gaps between site calls.
+  hold() {
+    check(!this.closing && !this.switching, '校园会话正在切换，请稍后再试。')
+    this.users++
+    return () => {
+      this.users--
+    }
+  }
+  private detach() {
     this.generation++
     this.sportsWebTab = undefined
     this.remembered = false
+    this.background = false
     this.tabs.clear()
     this.context = undefined
     this.browser = undefined
-    this.onReset?.()
   }
-  async close() {
+  private async stop() {
     const old = this.browser,
       context = this.context
-    this.reset()
+    this.detach()
     await context?.close().catch(() => {})
     await old?.close().catch(() => {})
-    await this.profile?.release()
   }
-  async logout() {
+  close() {
+    return this.shutdown(false)
+  }
+  logout() {
+    return this.shutdown(true)
+  }
+  private async shutdown(forget: boolean) {
     check(!this.closing, '正在退出，请稍后再试。')
     this.closing = true
     try {
+      this.onReset?.()
       await this.opening?.catch(() => {})
-      await this.close()
-      await this.profile.forget()
+      await this.stop()
+      await this.releasing
+      await this.profile.release()
+      if (forget) await this.profile.forget()
     } finally {
       this.closing = false
     }
   }
-  private async launch(signal: AbortSignal, remember: boolean) {
-    await this.close()
-    const version = this.generation
+  private async launch(signal: AbortSignal, remember: boolean, headless = false) {
+    await this.releasing
+    signal.throwIfAborted()
+    check(!this.closing, '正在退出，请稍后再试。')
+    const current = this.context
     const saved = remember || (await this.profile.enabled())
-    if (saved) await this.profile.acquire()
+    check(!headless || saved, reminder)
+    // Chromium owns persistent data. For a live mode change only, bridge
+    // session cookies in memory while retaining the same profile lock.
+    let session: Awaited<ReturnType<BrowserContext['cookies']>> = []
+    if (current) {
+      check(saved && this.remembered, '请先退出临时窗口，再选择保留登录。')
+      session = (await current.cookies()).filter(
+        ({ domain, expires, partitionKey }) => expires === -1 && !partitionKey && trustedCookieDomain(domain),
+      )
+      signal.throwIfAborted()
+      check(current === this.context && !this.closing, reminder)
+      await this.stop()
+    } else if (saved) await this.profile.acquire()
+    const version = this.generation
     const channels = this.config.browser === 'auto' ? ['chrome', 'msedge', 'chromium'] : [this.config.browser]
     try {
       for (const channel of channels) {
         signal.throwIfAborted()
         let browser: Browser | undefined
         try {
-          const launch = { channel: channel === 'chromium' ? undefined : channel, headless: false }
+          const launch = { channel: channel === 'chromium' ? undefined : channel, headless }
           const settings = {
             acceptDownloads: false,
             serviceWorkers: 'block' as const,
@@ -107,6 +164,7 @@ export class Portal {
           if (saved) {
             context = await chromium.launchPersistentContext(this.profile.path, { ...launch, ...settings })
             browser = context.browser()!
+            if (session.length) await context.addCookies(session)
           } else {
             browser = await chromium.launch(launch)
             context = await browser.newContext(settings)
@@ -118,10 +176,13 @@ export class Portal {
           this.context = context
           this.browser = browser
           this.remembered = saved
+          this.background = headless
+          if (headless) backgroundAuth.set(context, {})
           browser.on('disconnected', () => {
             if (this.browser === browser) {
-              this.reset()
-              void this.profile.release()
+              this.detach()
+              this.releasing = this.profile.release()
+              this.onReset?.()
             }
           })
           return
@@ -132,24 +193,72 @@ export class Portal {
       }
       throw new Notice(
         saved
-          ? '无法启动保留登录的校园窗口，请检查浏览器及本机资料是否正在使用。'
+          ? '无法启动校园浏览器，请检查浏览器及本机资料是否正在使用。'
           : '找不到浏览器，请检查本机的 Chrome 或 Edge。',
       )
     } catch (e) {
       await this.profile.release()
+      if (current) this.onReset?.()
       throw e
+    } finally {
+      session.length = 0
     }
   }
-  async login(signal: AbortSignal, remember = false) {
+  private async start(signal: AbortSignal, remember: boolean, headless: boolean) {
     check(!this.closing, '正在退出，请稍后再试。')
-    if (!this.active) {
-      this.opening ??= this.launch(signal, remember).finally(() => {
-        this.opening = undefined
-      })
-      await this.opening
+    this.opening ??= this.launch(signal, remember, headless).finally(() => {
+      this.opening = undefined
+    })
+    await this.opening
+    signal.throwIfAborted()
+    check(!this.closing && (!remember || this.remembered), '当前为临时窗口。请先退出，再选择保留登录。')
+  }
+  private async changeMode(signal: AbortSignal, headless: boolean, handoff = false) {
+    check(
+      !this.switching && !this.opening && this.users <= (handoff ? 1 : 0),
+      '有校园操作进行中，请完成后再切换窗口。',
+    )
+    check(this.active && this.remembered, '请先在面板勾选「在本机保留登录」并完成认证。')
+    this.switching = true
+    try {
+      if (headless) {
+        const ctx = this.context!
+        check((await this.status(signal)).connected, '请先完成统一认证，再转入后台。')
+        const managed = new Set(await Promise.all(this.tabs.values()))
+        check(
+          ctx === this.context && ctx.pages().every((p) => managed.has(p) || p.url() === 'about:blank'),
+          '请先完成并关闭另开的校园标签页，以免丢失选座或付款进度。',
+        )
+      }
+      await this.start(signal, true, headless)
+    } finally {
+      this.switching = false
+    }
+  }
+  async hide(signal: AbortSignal) {
+    if (!this.background) await this.changeMode(signal, true)
+    const status = await this.status(signal)
+    if (!status.connected) this.onReset?.()
+    return status
+  }
+  private async foreground(signal: AbortSignal) {
+    if (this.background) await this.changeMode(signal, false, true)
+  }
+  async login(signal: AbortSignal, remember = false) {
+    check(!this.closing && !this.switching, '校园会话正在切换，请稍后再试。')
+    if (!this.active) await this.start(signal, remember, false)
+    const pending = this.context && backgroundAuth.get(this.context)?.site
+    if (this.background) {
+      await this.changeMode(signal, false)
+      // A fresh identity may be selected on the visible authentication page.
+      if (pending || !(await this.status(signal)).connected) this.onReset?.()
     }
     check(!remember || this.remembered, '当前为临时窗口。请先退出，再选择保留登录。')
-    const page = await this.tab('home', signal, true)
+    const home = await this.tab('home', signal, true)
+    const page =
+      pending && pending !== 'home' && (await this.status(signal)).connected
+        ? await this.tab(pending, signal, true)
+        : home
     await page.bringToFront()
     return {
       opened: true,
@@ -162,28 +271,26 @@ export class Portal {
   async status(signal: AbortSignal) {
     if (!this.active)
       return (await this.profile.enabled())
-        ? { connected: false, remembered: true, message: '本机已保留校园资料，点击「校园登录」重新连接。' }
+        ? {
+            connected: false,
+            remembered: true,
+            message: '本机已保留校园资料，查询时会尝试后台连接。需要验证时请点击「校园登录」。',
+          }
         : { connected: false, message: loggedOut }
     const page = await this.tab('home', signal, true)
-    // The public welcome page is also under /f/info/. Only an authenticated
-    // dashboard, or a genuine sign-out control, counts as an active portal.
-    const verified = await page
-      .evaluate((origin) => {
-        if (location.origin !== origin || document.querySelector('input[type=password]')) return false
-        if (document.querySelector('a[href*="logout"],[aria-label="退出登录"]')) return true
-        return (
-          location.pathname === '/f/info/gxfw_fg/common/index' &&
-          /退\s*出|注\s*销/.test(document.body.innerText)
-        )
-      }, new URL(sites.home).origin)
-      .catch(() => false)
+    const verified = await page.evaluate(portalVerified, new URL(sites.home).origin).catch(() => false)
     return {
       opened: true,
       connected: verified,
+      background: this.background || undefined,
       remembered: this.remembered,
-      message: verified
-        ? '校园门户已连接。校园网、雨课堂等服务可能需要本人补充验证。'
-        : '校园窗口已打开，请完成学校认证后重试。',
+      message: this.background
+        ? verified
+          ? '已在后台连接。需要本人操作时可点击「校园窗口」。'
+          : reauth
+        : verified
+          ? '校园门户已连接。校园网、雨课堂等服务可能需要本人补充验证。'
+          : '校园窗口已打开，请完成学校认证后重试。',
     }
   }
   // Use only the university's own handoffs in the current browser context.
@@ -214,9 +321,11 @@ export class Portal {
   }
   private async tab(site: Site, signal: AbortSignal, auth = false): Promise<Page> {
     signal.throwIfAborted()
+    if (!auth && !this.context) await this.start(signal, false, true)
     const context = this.context
     check(context, reminder)
-    if (!auth && site !== 'home') check((await this.status(signal)).connected, reminder)
+    if (!auth && (site !== 'home' || this.background))
+      check((await this.status(signal)).connected, this.background ? reauth : reminder)
     const existing = this.tabs.get(site)
     let page = existing ? await existing : undefined
     if (!page || page.isClosed()) {
@@ -243,6 +352,14 @@ export class Portal {
           signal.throwIfAborted()
           return requireUser(p, site)
         })
+        if (site === 'home' && this.background) {
+          // Wait once after automatic SSO redirects, never on a warm status poll.
+          await p
+            .waitForFunction(portalVerified, new URL(sites.home).origin, { timeout: 3000, signal })
+            .then((handle) => handle.dispose())
+            .catch(() => {})
+          signal.throwIfAborted()
+        }
         return p
       })()
       this.tabs.set(site, pending)
@@ -272,9 +389,11 @@ export class Portal {
   async show(site: Site, path: string, signal: AbortSignal) {
     const url = new URL(path, sites[site])
     check(url.origin === new URL(sites[site]).origin, '无效的校园地址。')
+    await this.foreground(signal)
     const p = await this.tab(site, signal)
     await p.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 30000 })
     await p.bringToFront()
+    if (site === 'seat' && url.pathname === '/web/seat3') await this.handOff(site, p)
   }
   get sportsWebOnly() {
     return !!this.sportsWebTab && !this.sportsWebTab.isClosed()
@@ -302,17 +421,18 @@ export class Portal {
   }
   // Handed-off tabs may contain the user's selection or a pending payment.
   // Subsequent reads must use a fresh tab within the same signed-in context.
-  private async handOffSport(page: Page) {
-    const current = this.tabs.get('sport')
-    if (current && (await current) === page && this.tabs.get('sport') === current) {
-      this.tabs.delete('sport')
-      this.sportsWebTab = undefined
+  private async handOff(site: 'seat' | 'sport', page: Page) {
+    const current = this.tabs.get(site)
+    if (current && (await current) === page && this.tabs.get(site) === current) {
+      this.tabs.delete(site)
+      if (site === 'sport') this.sportsWebTab = undefined
     }
   }
   async openSportService(id: SportService, s: AbortSignal) {
+    await this.foreground(s)
     const page = await this.tab('sport', s)
     await openSportService(page, id, s)
-    await this.handOffSport(page)
+    await this.handOff('sport', page)
   }
   async openSport(
     id: string,
@@ -323,9 +443,10 @@ export class Portal {
     s: AbortSignal,
     target?: CourtTarget,
   ) {
+    await this.foreground(s)
     const page = await this.tab('sport', s)
     await openSport(page, id, title, date, start, end, s, target)
-    await this.handOffSport(page)
+    await this.handOff('sport', page)
   }
   async reconnectSeat(signal: AbortSignal) {
     const page = await this.tab('seat', signal)
@@ -404,7 +525,7 @@ export class Portal {
     const current = new URL(p.url())
     const origin = current.origin
     check(matches(site, current) && new URL(path, origin).origin === origin, '无效的校园地址。')
-    const timeout = this.config.queryTimeoutMs
+    const timeout = Math.min(opts.timeout ?? Infinity, this.config.queryTimeoutMs)
     const stop = () => {
       void p.close().catch(() => {})
     }
@@ -494,7 +615,10 @@ export class Portal {
         return requireUser(p, site)
       }
       if (site === 'room' && !opts.body && [400, 404].includes(result.code)) return requireUser(p, site)
-      check(result.code >= 200 && result.code < 300, '学校未确认请求，请检查服务权限和开放时间。')
+      check(
+        result.code >= 200 && result.code < 300,
+        '学校未确认请求（HTTP ' + result.code + '），请检查服务权限和开放时间。',
+      )
       return result.text
     } finally {
       signal.removeEventListener('abort', stop)

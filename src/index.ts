@@ -33,6 +33,14 @@ const response = (value: unknown, status = 200) =>
 
 export function register(ctx: Host, board: Board, campus = new Campus(schoolReader(board.courses.portal))) {
   const ui = {}
+  async function campusQueryWithSession(input: unknown, signal: AbortSignal) {
+    const release = board.courses?.portal?.hold?.()
+    try {
+      return await campus.query(input, signal)
+    } finally {
+      release?.()
+    }
+  }
   ctx.on('dispose', () => {
     campus.close()
     return board.close()
@@ -57,12 +65,16 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
           check(params?.confirmed === true, '请先在面板选择本机保留登录。')
           return response(await board.courses.portal.login(signal, true))
         }
+        if (method === 'background') {
+          check(params?.confirmed === true, '请在面板确认转入后台。')
+          return response(await board.courses.portal.hide(signal))
+        }
         if (method === 'close') {
           check(params?.confirmed === true, '请先确认退出校园登录。')
           await board.courses.portal.logout()
           return response({ message: '已退出校园登录。', opened: false, connected: false })
         }
-        if (method === 'campus') return response(await campus.query(params, signal))
+        if (method === 'campus') return response(await campusQueryWithSession(params, signal))
         if (method === 'query') return response(await board.read(ui, params, signal))
         if (method === 'preview') return response(await board.prepare(ui, params, signal))
         const { ticket } = confirmation.parse(params)
@@ -80,13 +92,14 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
   ctx.tools.register({
     name: 'one_thu_search',
     description:
-      '清华查询。search查课/场地，mine查已选/预约。course用semester，timetable周课表提示后续撞课。sport查空闲直接search。只问余量用summaryOnly，不按球台逐个查。要操作时省略summaryOnly，用court+start精查取ref，started表示已开始。catalog仅查体育目录，lotteries查本人抽签，drafts查活动室草稿。course的login/status打开登录/查连接，无需学期。本人验证，勿索取凭据。',
+      '清华查询。search查课/场地，mine查已选/预约。course用semester，ratings用完整课名keyword、courseCode和section查该班教评(7分)与社区分(5分)，省略section逐教师列示，禁混算，timetable周课表提示后续撞课。sport查空闲直接search。只问余量用summaryOnly，不按球台逐个查。要操作时省略summaryOnly，用court+start精查取ref，started表示已开始。catalog仅查体育目录，lotteries查本人抽签，drafts查活动室草稿。保留登录直接查。login/status开前台/查连接。本人验证，勿索取凭据。',
     parameters: toolSchema(query),
     output,
     async execute(args: unknown, exec: Execution) {
       try {
         check(exec.agent, '请在当前会话中操作。')
         const { rows, ...result } = await board.read(exec.agent, args, exec.signal, 'chat')
+        if (result.ratings) return JSON.stringify({ ...result.ratings, scale: { official: 7, community: 5 } })
         return JSON.stringify({
           ...result,
           rows: rows?.map(({ course, ...r }) => {
@@ -153,7 +166,7 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
     async execute(args: unknown, exec: Execution) {
       try {
         check(exec.agent, '请在当前会话中操作。')
-        const r = await campus.query(args, exec.signal)
+        const r = await campusQueryWithSession(args, exec.signal)
         return JSON.stringify({
           ...r,
           entries: r.entries.slice(0, 60),
