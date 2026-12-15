@@ -435,3 +435,29 @@ test('group sessions require the same venue and day on both transports', () => {
     [],
   )
 })
+
+test('sports orders read nested Beijing intervals without coercing objects or leaking unknown fields', () => {
+  const request = { area: 'sport', action: 'mine' }
+  const detail = (resvTime, webOnly = false) => {
+    const row = { resvUuid: 'order', sceneName: '乒乓球馆', resvTime }
+    const order = lib.project(request, webOnly ? { webOnly, orders: [row] } : [row]).options[0].row
+    assert.deepEqual(order.actions, webOnly ? [] : ['cancel'])
+    return order.detail
+  }
+  const startTime = '2026-12-15 09:00:00'
+  const range = { startTime, endTime: '2026-12-15 10:30:00', rangeName: 'private' }
+  assert.equal(detail(range), '2026-12-15 09:00 – 10:30')
+  assert.equal(detail(range, true), '2026-12-15 09:00 – 10:30')
+  assert.equal(detail({ startTime, endTime: '2026-12-16 08:00:00' }), '2026-12-15 09:00 – 2026-12-16 08:00')
+  assert.equal(detail('明天 09:00'), '明天 09:00')
+  for (const invalid of [
+    null,
+    {},
+    [range],
+    { startTime },
+    { startTime, endTime: startTime },
+    { ...range, startTime: '2026-02-30 09:00:00' },
+    { ...range, endTime: '2026-12-15 08:00:00' },
+  ])
+    assert.equal(detail(invalid), '预约时间待核对')
+})

@@ -301,7 +301,7 @@ try {
                   mean: 4.5,
                   count: 2,
                   teacher: '示例教师',
-                  sqid: '722',
+                  communityId: '722',
                 },
               ],
             },
@@ -318,7 +318,7 @@ try {
         ref: 'fixture',
         detail: '12345673 / 01 · 示例教师',
         info: '余量 6 / 30',
-        course: { code: '12345673', seq: '01', teacher: '示例教师', credits: 3, flag: 'bx', spans: [] },
+        course: { code: '12345673', seq: '01', teacher: '示例教师', credits: 3, spans: [] },
         actions: ['enroll'],
       }
       return r.fulfill({
@@ -377,6 +377,8 @@ try {
     await button('关闭评分').click()
     await page.setViewportSize({ width: 1376, height: 840 })
     await button('加入清单').click()
+    assert.equal(await button('核对并选课').isEnabled(), false)
+    await page.getByRole('combobox', { name: '课程类别' }).selectOption('required')
     await button('核对并选课').click()
     await button('核对详情').click()
     await button('确认提交选课').waitFor()

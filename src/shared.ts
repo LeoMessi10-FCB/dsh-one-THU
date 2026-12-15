@@ -8,7 +8,7 @@ export const titles = {
 }
 export type Area = keyof typeof titles
 export type Venue = Exclude<Area, 'course'>
-export const flags = { bx: '必修', xx: '限选', rx: '任选', ty: '体育' }
+export const courseCategories = { required: '必修', restricted: '限选', elective: '任选', sports: '体育' }
 export const activities = [
   '学术报告',
   '社团活动',
@@ -40,7 +40,7 @@ export const operations = {
   remove: '删除草稿',
 }
 export type Op = keyof typeof operations
-export type Flag = keyof typeof flags
+export type CourseCategory = keyof typeof courseCategories
 export type Span = { day: number; begin: number; end: number }
 export type Course = {
   code: string
@@ -49,10 +49,10 @@ export type Course = {
   time: string
   teacher: string
   credits: number
-  flag: Flag
+  flag?: CourseCategory
   remaining?: number
   capacity?: number
-  zy?: number | null
+  rank?: number | null
   locked?: boolean
   spans: Span[]
 }
@@ -98,7 +98,7 @@ export type Ratings = {
   code?: string
   semester?: string
   official: (Score & { highPercent: number; counts: number[] })[]
-  community: (Score & { department: string; sqid: string })[]
+  community: (Score & { department: string; communityId: string })[]
   notes: string[]
   source: string
 }
@@ -124,10 +124,10 @@ export function beijing(offset = 0) {
   return new Date(Date.now() + 8 * 3600000 + offset * 86400000).toISOString().slice(0, 10)
 }
 export function semester(date = beijing()) {
-  const y = Number(date.slice(0, 4)),
-    m = Number(date.slice(5, 7)),
-    year = m >= 8 ? y : y - 1
-  return year + '-' + (year + 1) + '-' + (m >= 8 || m === 1 ? 1 : 2)
+  const calendarYear = Number(date.slice(0, 4)),
+    month = Number(date.slice(5, 7)),
+    year = month >= 8 ? calendarYear : calendarYear - 1
+  return year + '-' + (year + 1) + '-' + (month >= 8 || month === 1 ? 1 : 2)
 }
 export function rankName(n?: number | null) {
   return n === 0 ? '优先志愿' : n ? '第' + ' 一二三'[n] + '志愿' : '志愿待核对'

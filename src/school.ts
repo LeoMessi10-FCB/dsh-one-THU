@@ -16,8 +16,9 @@ const toLocal = (source: unknown) => {
   const raw = String(source ?? '').trim()
   if (!raw) return ''
   if (/^\d{10}(\d{3})?$/.test(raw) || /(Z|[+-]\d\d:\d\d)$/.test(raw)) {
-    const ts = /^\d+$/.test(raw) ? Number(raw) * (raw.length === 10 ? 1000 : 1) : Date.parse(raw)
-    if (Number.isFinite(ts)) return new Date(ts + 28800000).toISOString().slice(0, 16).replace('T', ' ')
+    const timestamp = /^\d+$/.test(raw) ? Number(raw) * (raw.length === 10 ? 1000 : 1) : Date.parse(raw)
+    if (Number.isFinite(timestamp))
+      return new Date(timestamp + 28800000).toISOString().slice(0, 16).replace('T', ' ')
   }
   return raw.replaceAll('/', '-').replace('T', ' ').slice(0, 16)
 }
@@ -25,10 +26,10 @@ const pageRows = (data: any) => {
   const list = Array.isArray(data) ? data : (data?.object ?? data?.resultList)
   return rows.parse(list?.aaData ?? list?.resultsList ?? list)
 }
-async function learning(p: Portal, op: string, id: unknown, signal: AbortSignal) {
+async function learning(portal: Portal, operation: string, id: unknown, signal: AbortSignal) {
   const get = (path: string, form?: Record<string, string>) =>
-    p.json('learn', '/b/' + path, signal, { csrf: true, form })
-  if (op === 'courses') {
+    portal.json('learn', '/b/' + path, signal, { csrf: true, form })
+  if (operation === 'courses') {
     const term = (await get('kc/zhjw_v_code_xnxq/getCurrentAndNextSemester')).result
     const current = part(term?.id ?? term?.xnxq ?? term)
     const result = await get(
@@ -46,7 +47,7 @@ async function learning(p: Portal, op: string, id: unknown, signal: AbortSignal)
     }
   }
   const course = part(id)
-  if (op === 'files') {
+  if (operation === 'files') {
     const raw = await get(
       'wlxt/kj/wlkc_kjxxb/student/kjxxbByWlkcidAndSizeForStudent?wlkcid=' + course + '&size=200',
     )
@@ -66,19 +67,19 @@ async function learning(p: Portal, op: string, id: unknown, signal: AbortSignal)
     return get(path, { aoData: JSON.stringify(criteria) }).then(pageRows)
   }
   const items = []
-  if (op === 'notices') {
+  if (operation === 'notices') {
     for (const bucket of ['Wgq', 'Ygq']) {
       for (let offset = 0; offset < 500; offset += 100) {
         const group = await request('wlxt/kcgg/wlkc_ggb/student/pageListXsby' + bucket, {
           iDisplayStart: offset,
           iDisplayLength: 100,
         })
-        for (const r of group)
+        for (const assignment of group)
           items.push({
-            title: name(r.bt || r.ggbt),
-            publisher: r.fbrxm,
-            publishTime: toLocal(r.fbsjStr || r.fbsj),
-            important: Number(r.sfqd) === 1,
+            title: name(assignment.bt || assignment.ggbt),
+            publisher: assignment.fbrxm,
+            publishTime: toLocal(assignment.fbsjStr || assignment.fbsj),
+            important: Number(assignment.sfqd) === 1,
           })
         if (group.length < 100) break
         if (offset === 400) return { rows: items, complete: false }
@@ -87,15 +88,15 @@ async function learning(p: Portal, op: string, id: unknown, signal: AbortSignal)
     return { rows: items }
   }
   const ids = new Set<string>()
-  for (const state of op === 'pending' ? ['Wj'] : ['Ypg', 'Yjwg', 'Wj']) {
+  for (const state of operation === 'pending' ? ['Wj'] : ['Ypg', 'Yjwg', 'Wj']) {
     const group = await request('wlxt/kczy/zy/student/zyList' + state)
-    for (const hw of group) {
-      const id = String(hw.xszyid || hw.zyid || '')
+    for (const assignment of group) {
+      const id = String(assignment.xszyid || assignment.zyid || '')
       if (id && ids.has(id)) continue
       ids.add(id)
       items.push({
-        title: name(hw.bt),
-        deadline: toLocal(hw.jzsjStr || hw.jzsj),
+        title: name(assignment.bt),
+        deadline: toLocal(assignment.jzsjStr || assignment.jzsj),
         submitted: state !== 'Wj',
         graded: state === 'Ypg',
       })
@@ -104,25 +105,27 @@ async function learning(p: Portal, op: string, id: unknown, signal: AbortSignal)
   return { complete: false, rows: items }
 }
 
-async function auxiliary(p: Portal, rain: boolean, s: AbortSignal) {
+async function auxiliary(portal: Portal, rain: boolean, signal: AbortSignal) {
   const items = []
   let partial = false
   if (rain) {
-    const courses = rows.parse((await p.json('rain', '/v2/api/web/courses/list?identity=2', s)).data?.list)
+    const courses = rows.parse(
+      (await portal.json('rain', '/v2/api/web/courses/list?identity=2', signal)).data?.list,
+    )
     partial = courses.length > 20
     for (const course of courses.slice(0, 20)) {
-      const data = await p.json(
+      const data = await portal.json(
         'rain',
         '/v2/api/web/logs/learn/' + part(course.classroom_id) + '?page=0&offset=200&sort=0&actype=-1',
-        s,
+        signal,
       )
       const events = rows.parse(data.data?.activities)
       partial ||= events.length === 200
-      for (const r of events) {
-        if (![19, 20].includes(Number(r.type))) continue
-        const content = r.content || {}
+      for (const activity of events) {
+        if (![19, 20].includes(Number(activity.type))) continue
+        const content = activity.content || {}
         items.push({
-          title: name(r.title || content.title || content.name || '作业'),
+          title: name(activity.title || content.title || content.name || '作业'),
           courseName: name(course.name),
           deadline: toLocal(content.score_d),
           submitted: content.submitted === true,
@@ -130,21 +133,25 @@ async function auxiliary(p: Portal, rain: boolean, s: AbortSignal) {
       }
     }
   } else {
-    const courses = await p.json('oj', '/api/course/list', s)
+    const courses = await portal.json('oj', '/api/course/list', signal)
     for (const course of rows.parse(courses.courses ?? courses.data?.courses)) {
       const base = '/api/course/' + part(course._id)
-      const ranked = await p.json('oj', base + '/rank', s)
+      const ranked = await portal.json('oj', base + '/rank', signal)
       const contests = rows.parse((ranked.courseRank ?? ranked.data?.courseRank)?.contests)
-      for (const r of contests) {
+      for (const contestEntry of contests) {
         if (items.length >= 40) {
           partial = true
           break
         }
-        const result = await p.json('oj', base + '/contest/' + part(r._id) + '/context', s)
+        const result = await portal.json(
+          'oj',
+          base + '/contest/' + part(contestEntry._id) + '/context',
+          signal,
+        )
         const contest = result.context ?? result.data?.context
         check(contest?.schedule, 'OJ 未返回作业时间。')
         items.push({
-          title: name(r.title || contest.metadata?.title),
+          title: name(contestEntry.title || contest.metadata?.title),
           courseName: name(course.title),
           deadline: toLocal(contest.schedule.effectiveEndAt ?? contest.schedule.endAt),
           submitted: contest.status?.submitted === true,
@@ -244,8 +251,8 @@ export function cardSummary(text: string) {
   return { balance: Number(amount[1]) }
 }
 
-export function schoolReader(p: Portal): Read {
-  return async (topic, args, s) => {
+export function schoolReader(portal: Portal): Read {
+  return async (topic, args, signal) => {
     const [arg, second] = args
     switch (topic) {
       case 'courses':
@@ -253,10 +260,10 @@ export function schoolReader(p: Portal): Read {
       case 'notices':
       case 'homework':
       case 'pending':
-        return learning(p, topic, arg, s)
+        return learning(portal, topic, arg, signal)
       case 'rain':
       case 'oj':
-        return auxiliary(p, topic === 'rain', s)
+        return auxiliary(portal, topic === 'rain', signal)
       case 'schedule': {
         const compact = (d: unknown) => String(d).replaceAll('-', '')
         const route =
@@ -264,29 +271,33 @@ export function schoolReader(p: Portal): Read {
           compact(arg) +
           '&p_end_date=' +
           compact(second)
-        return schoolSchedule(await p.text('academic', route, s, { gbk: true }))
+        return schoolSchedule(await portal.text('academic', route, signal, { gbk: true }))
       }
       case 'buildings':
         return buildings(
-          await p.text('academic', '/portal3rd.do?url=/portal3rd.do&m=jasJy_Xs_Js_index', s, { gbk: true }),
+          await portal.text('academic', '/portal3rd.do?url=/portal3rd.do&m=jasJy_Xs_Js_index', signal, {
+            gbk: true,
+          }),
         )
       case 'classrooms':
         return roomTable(
-          await p.text(
+          await portal.text(
             'academic',
             '/pk.classroomctrl.do?m=qyClassroomState&classroom=' +
               encodeSchool(String(arg)) +
               '&weeknumber=' +
               second,
-            s,
+            signal,
             { gbk: true },
           ),
         )
       case 'card':
-        return cardSummary(await p.visible('card', s))
+        return cardSummary(await portal.visible('card', signal))
       case 'electricity': {
         const $ = load(
-          await p.text('dorm', '/Netweb_List/Netweb_Home_electricity_Detail.aspx', s, { gbk: true }),
+          await portal.text('dorm', '/Netweb_List/Netweb_Home_electricity_Detail.aspx', signal, {
+            gbk: true,
+          }),
         )
         const amount = $('[id$="DetailCtrl1_lblele"]').first().text().trim()
         check(amount && Number.isFinite(Number(amount)), '电费页面未显示剩余电量。')
@@ -296,7 +307,7 @@ export function schoolReader(p: Portal): Read {
         }
       }
       case 'network': {
-        const $ = load(await p.network(s))
+        const $ = load(await portal.network(signal))
         const first = $('#w3-container tbody tr').first()
         const field = (seq: number) =>
           first
@@ -312,10 +323,10 @@ export function schoolReader(p: Portal): Read {
         }
       }
       case 'news': {
-        const result = await p.json(
+        const result = await portal.json(
           'home',
           '/b/info/xxfb_fg/xnzx/template/more?oType=xs&lydw=&lmid=all&length=20&currentPage=' + arg,
-          s,
+          signal,
           { csrf: true },
         )
         return rows.parse(result.object?.dataList).map((r) => ({

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { type Courses } from './courses.ts'
 import { type Reservations, type Option } from './reservations.ts'
 import {
-  flags,
+  courseCategories,
   operations,
   overlaps,
   rankName,
@@ -18,7 +18,7 @@ import { RatingsReader } from './ratings.ts'
 import { week, clashes, type Schedule } from './week.ts'
 
 type Owner = object
-type Target = { owner: Owner; q: Query; option: Option; expires: number }
+type Target = { owner: Owner; request: Query; option: Option; expires: number }
 type Plan = { targets: Target[]; change: Change; expires: number; warnings: string[] }
 const match = (a: Row, b: Row) =>
   a.course!.code === b.course!.code && Number(a.course!.seq) === Number(b.course!.seq)
@@ -26,13 +26,13 @@ const clean = (s: string) => s.replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g,
 
 // Only mint capabilities for rows actually delivered to the caller. The chat
 // summary still covers all courts, without keeping the other targets alive.
-function chatPage(options: Option[], { grids, ...rest }: Result, q: Query, schedule?: Schedule) {
-  const page = q.page ?? 1
-  const summary = grids?.map((g) => courtSummary(g, options, q.date, schedule))
-  const date = q.date
-  if (q.summaryOnly) {
+function chatPage(options: Option[], { grids, ...rest }: Result, request: Query, schedule?: Schedule) {
+  const page = request.page ?? 1
+  const summary = grids?.map((g) => courtSummary(g, options, request.date, schedule))
+  const date = request.date
+  if (request.summaryOnly) {
     // Keep draws / timed entry alongside the courts, without creating action targets.
-    const others = options.filter((o) => !o.row.court)
+    const others = options.filter((option) => !option.row.court)
     const additional = others.slice(0, 25).map(({ row }) => ({
       title: row.title,
       detail: row.detail,
@@ -118,19 +118,20 @@ export class Board {
   }
   private purge(area?: Area) {
     if (area === 'course') this.schedules = new WeakMap()
-    for (const [key, t] of this.refs) if (t.expires <= Date.now() || t.q.area === area) this.refs.delete(key)
+    for (const [key, t] of this.refs)
+      if (t.expires <= Date.now() || t.request.area === area) this.refs.delete(key)
     for (const [key, p] of this.waiting)
-      if (p.expires <= Date.now() || p.targets[0].q.area === area) this.waiting.delete(key)
+      if (p.expires <= Date.now() || p.targets[0].request.area === area) this.waiting.delete(key)
   }
-  private async locked<T>(area: Area, signal: AbortSignal, fn: (s: AbortSignal) => Promise<T>) {
+  private async locked<T>(area: Area, signal: AbortSignal, fn: (operationSignal: AbortSignal) => Promise<T>) {
     this.purge()
-    const s = AbortSignal.any([signal, this.abort.signal, this.session.signal])
-    s.throwIfAborted()
+    const operationSignal = AbortSignal.any([signal, this.abort.signal, this.session.signal])
+    operationSignal.throwIfAborted()
     check(!this.busy.has(area), '该系统有操作进行中，请等待完成。')
     const release = this.courses.portal?.hold?.()
     this.busy.add(area)
     try {
-      return await fn(s)
+      return await fn(operationSignal)
     } finally {
       release?.()
       this.busy.delete(area)
@@ -142,85 +143,90 @@ export class Board {
     signal: AbortSignal,
     view: 'panel' | 'chat' = 'panel',
   ): Promise<Result> {
-    const q = query.parse(input)
-    check((!q.courseCode && !q.section) || q.action === 'ratings', 'courseCode 与 section 仅适用于课程评分。')
-    check(q.action !== 'ratings' || q.area === 'course', '仅课程支持评分查询。')
-    check(q.action !== 'catalog' || q.area === 'sport', '仅体育场馆支持场馆目录。')
+    const request = query.parse(input)
     check(
-      (!q.court && !q.start) || (q.area === 'sport' && q.action === 'search'),
+      (!request.courseCode && !request.section) || request.action === 'ratings',
+      'courseCode 与 section 仅适用于课程评分。',
+    )
+    check(request.action !== 'ratings' || request.area === 'course', '仅课程支持评分查询。')
+    check(request.action !== 'catalog' || request.area === 'sport', '仅体育场馆支持场馆目录。')
+    check(
+      (!request.court && !request.start) || (request.area === 'sport' && request.action === 'search'),
       '球台和开始时间仅适用于体育场馆查询。',
     )
-    check(q.action !== 'timetable' || q.area === 'course', '仅课程支持周课表。')
-    check(q.action !== 'lotteries' || q.area === 'sport', '仅体育场馆支持抽签。')
-    check(q.action !== 'drafts' || q.area === 'room', '仅活动室支持草稿。')
-    if (q.summaryOnly) {
+    check(request.action !== 'timetable' || request.area === 'course', '仅课程支持周课表。')
+    check(request.action !== 'lotteries' || request.area === 'sport', '仅体育场馆支持抽签。')
+    check(request.action !== 'drafts' || request.area === 'room', '仅活动室支持草稿。')
+    if (request.summaryOnly) {
       check(
-        q.area === 'sport' && q.action === 'search' && (q.page ?? 1) === 1,
+        request.area === 'sport' && request.action === 'search' && (request.page ?? 1) === 1,
         'summaryOnly仅用于体育空闲汇总，请省略page。',
       )
     }
-    if (q.action === 'login') {
-      const s = AbortSignal.any([signal, this.abort.signal])
-      s.throwIfAborted()
-      return this.courses.portal.login(s)
+    if (request.action === 'login') {
+      const operationSignal = AbortSignal.any([signal, this.abort.signal])
+      operationSignal.throwIfAborted()
+      return this.courses.portal.login(operationSignal)
     }
     // Status only inspects the portal. It does not operate a course or venue tab.
-    if (q.action === 'status') {
+    if (request.action === 'status') {
       this.purge()
-      const s = AbortSignal.any([signal, this.abort.signal, this.session.signal])
-      s.throwIfAborted()
-      const status = await this.courses.portal.status(s)
-      s.throwIfAborted()
+      const operationSignal = AbortSignal.any([signal, this.abort.signal, this.session.signal])
+      operationSignal.throwIfAborted()
+      const status = await this.courses.portal.status(operationSignal)
+      operationSignal.throwIfAborted()
       return status
     }
-    return this.locked(q.area, signal, async (s) => {
-      if (q.action === 'ratings') return this.ratings.query(this.courses, q, s, owner)
+    return this.locked(request.area, signal, async (operationSignal) => {
+      if (request.action === 'ratings')
+        return this.ratings.query(this.courses, request, operationSignal, owner)
       let options: Option[] | undefined, rest: Result
-      if (q.area === 'course') {
+      if (request.area === 'course') {
         const { rows, ...result } = await this.courses.query(
-          q.action === 'timetable' ? { ...q, action: 'mine' } : q,
-          s,
+          request.action === 'timetable' ? { ...request, action: 'mine' } : request,
+          operationSignal,
         )
-        if (rows && (q.action === 'timetable' || q.action === 'mine')) {
-          s.throwIfAborted()
+        if (rows && (request.action === 'timetable' || request.action === 'mine')) {
+          operationSignal.throwIfAborted()
           this.schedules.set(owner, {
-            semester: q.semester!,
-            courses: rows.map((r) => r.course!),
+            semester: request.semester!,
+            courses: rows.map((row) => row.course!),
             expires: Date.now() + 1800000,
           })
-          if (q.action === 'timetable')
+          if (request.action === 'timetable')
             return {
               ...result,
               schedule: week(rows),
               message:
                 rows.length +
                 ' 门已选课 · ' +
-                rows.reduce((n, r) => n + r.course!.credits, 0) +
+                rows.reduce((credits, row) => credits + row.course!.credits, 0) +
                 ' 学分。按常规周排列，仅供核对，未扣除单双周、假期和调课。',
             }
         }
-        if (rows && q.semester) this.ratings.remember(owner, q.semester, rows)
+        if (rows && request.semester) this.ratings.remember(owner, request.semester, rows)
         options = rows?.map((row) => ({ row, id: row.course!.code + '-' + row.course!.seq }))
         rest = result
       } else {
-        const { options: found, ...result } = await this.venues.query(q, s)
+        const { options: found, ...result } = await this.venues.query(request, operationSignal)
         options = found
         rest = result
       }
-      s.throwIfAborted()
+      operationSignal.throwIfAborted()
       if (!options) return rest
       const { result, visible } =
         view === 'chat'
-          ? chatPage(options, rest, q, this.schedules.get(owner))
+          ? chatPage(options, rest, request, this.schedules.get(owner))
           : { result: rest, visible: options }
-      if (view === 'chat' && q.summaryOnly) return result
+      if (view === 'chat' && request.summaryOnly) return result
       const expires = Date.now() + 30 * 60000
-      const rows = visible.map((o) => {
+      const rows = visible.map((option) => {
         const ref = randomUUID(),
-          row = { ...o.row, ref }
-        if (row.actions.length) this.refs.set(ref, { owner, q, option: { ...o, row: { ...row } }, expires })
-        if (q.area !== 'course' && q.action === 'search' && !(view === 'chat' && row.court)) {
-          const warning = clashes(this.schedules.get(owner), q.date, row.start, row.end)
+          row = { ...option.row, ref }
+        if (row.actions.length)
+          this.refs.set(ref, { owner, request, option: { ...option, row: { ...row } }, expires })
+        if (request.area !== 'course' && request.action === 'search' && !(view === 'chat' && row.court)) {
+          const warning = clashes(this.schedules.get(owner), request.date, row.start, row.end)
           if (warning) row.info += ' · ' + warning
         }
         return row
@@ -230,9 +236,12 @@ export class Board {
     })
   }
 
-  private async verifyCourses(targets: Target[], c: Change, s: AbortSignal) {
-    const semester = targets[0].q.semester!
-    const { rows: mine } = await this.courses.query({ area: 'course', action: 'mine', semester }, s)
+  private async verifyCourses(targets: Target[], change: Change, operationSignal: AbortSignal) {
+    const semester = targets[0].request.semester!
+    const { rows: mine } = await this.courses.query(
+      { area: 'course', action: 'mine', semester },
+      operationSignal,
+    )
     check(mine, '无法读取已选课程。')
     const seen = new Set<string>(),
       conflicts: string[] = []
@@ -241,39 +250,43 @@ export class Board {
       i,
       {
         option: { row },
-        q,
+        request,
       },
     ] of targets.entries()) {
       const course = row.course!,
-        item = c.items[i]
-      check(q.semester === semester && course, '不可混合学期。')
-      if (c.operation === 'enroll') {
+        item = change.items[i]
+      check(request.semester === semester && course, '不可混合学期。')
+      if (change.operation === 'enroll') {
         check(item.flag && item.rank, '请逐门指定课程类别和志愿。')
+        if (!course.flag) conflicts.push(course.name + ' 的类别由本次选择指定，请核对教务要求。')
         check(
-          !seen.has(course.code) && !mine.some((y) => y.course!.code === course.code),
+          !seen.has(course.code) && !mine.some((existing) => existing.course!.code === course.code),
           '同一课号重复或已有选课，请核对 ' + course.code,
         )
         const rankCount =
-          c.items.slice(0, i + 1).filter((x) => x.flag === item.flag && x.rank === item.rank).length +
-          mine.filter((y) => y.course!.flag === item.flag && y.course!.zy === item.rank).length
-        if (item.rank < 3 && rankCount > (item.rank === 1 || item.flag === 'ty' ? 1 : 2))
-          conflicts.push(flags[item.flag] + rankName(item.rank) + ' 数量可能超限，请核对。')
+          change.items.slice(0, i + 1).filter((x) => x.flag === item.flag && x.rank === item.rank).length +
+          mine.filter(
+            (existing) => existing.course!.flag === item.flag && existing.course!.rank === item.rank,
+          ).length
+        if (item.rank < 3 && rankCount > (item.rank === 1 || item.flag === 'sports' ? 1 : 2))
+          conflicts.push(courseCategories[item.flag] + rankName(item.rank) + ' 数量可能超限，请核对。')
         seen.add(course.code)
-        for (const y of present)
-          if (overlaps(course, y.course!))
-            conflicts.push(clean(row.title) + ' 与 ' + clean(y.title) + ' 可能冲突')
+        for (const existing of present)
+          if (overlaps(course, existing.course!))
+            conflicts.push(clean(row.title) + ' 与 ' + clean(existing.title) + ' 可能冲突')
         if (!course.spans.length) conflicts.push(clean(row.title) + ' 的上课时间需手动核对')
         present.push(row)
       } else {
-        const live = mine.find((y) => match(row, y))
+        const live = mine.find((existing) => match(row, existing))
         check(
-          live?.actions.includes(c.operation) &&
+          live?.actions.includes(change.operation) &&
             live.title === row.title &&
             live.info === row.info &&
             live.detail === row.detail,
           '已选状态已变化，请重新查询。',
         )
-        if (c.operation === 'rank') check(item.rank && item.rank !== course.zy, '请选择不同的普通志愿。')
+        if (change.operation === 'rank')
+          check(item.rank && item.rank !== course.rank, '请选择不同的普通志愿。')
       }
     }
     return conflicts
@@ -282,29 +295,29 @@ export class Board {
   async prepare(owner: Owner, input: unknown, signal: AbortSignal) {
     this.purge()
     const change = mutation.parse(input)
-    const { operation: op, items } = change
-    check(items.length === 1 || op === 'enroll', '除选课外每次只能处理一条记录。')
+    const { operation, items } = change
+    check(items.length === 1 || operation === 'enroll', '除选课外每次只能处理一条记录。')
     const targets = items.map(({ ref, flag, rank }) => {
-      const t = this.refs.get(ref)
-      check(t && t.owner === owner, '目标不存在或已过期，请在当前会话重新查询。')
-      check(t.option.row.actions.includes(op), '此记录不支持该操作。')
+      const target = this.refs.get(ref)
+      check(target && target.owner === owner, '目标不存在或已过期，请在当前会话重新查询。')
+      check(target.option.row.actions.includes(operation), '此记录不支持该操作。')
       check(
-        (!flag || op === 'enroll') && (!rank || op === 'rank' || op === 'enroll'),
+        (!flag || operation === 'enroll') && (!rank || operation === 'rank' || operation === 'enroll'),
         '类别或志愿与操作不匹配。',
       )
-      return t
+      return target
     })
-    const { q, option } = targets[0]
+    const { request, option } = targets[0]
     const allowed = [
       'operation',
       'items',
-      ...(op === 'enroll'
+      ...(operation === 'enroll'
         ? ['waitlist']
-        : op === 'reserve'
+        : operation === 'reserve'
           ? [
               'start',
               'end',
-              ...(q.area === 'space'
+              ...(request.area === 'space'
                 ? ['members']
                 : ['subject', 'usage', 'organizer', 'type', 'participants']),
             ]
@@ -314,44 +327,49 @@ export class Board {
       Object.keys(change).every((k) => allowed.includes(k)),
       '操作包含不适用的参数。',
     )
-    return this.locked(q.area, signal, async (s) => {
-      const preview = [operations[op], titles[q.area], q.semester].filter(Boolean).join(' · ')
-      const lines = targets.map(({ option: o }, i) => {
+    return this.locked(request.area, signal, async (operationSignal) => {
+      const preview = [operations[operation], titles[request.area], request.semester]
+        .filter(Boolean)
+        .join(' · ')
+      const lines = targets.map(({ option }, i) => {
         const { flag, rank } = items[i]
         return [
-          clean(o.row.title),
-          clean(o.row.detail),
-          clean(o.row.info),
-          o.row.course || op === 'sport' || op === 'guide' ? '' : '编号 ' + clean(o.id),
-          flag ? flags[flag] : '',
+          clean(option.row.title),
+          clean(option.row.detail),
+          clean(option.row.info),
+          option.row.course || operation === 'sport' || operation === 'guide'
+            ? ''
+            : '编号 ' + clean(option.id),
+          flag ? courseCategories[flag] : '',
           rank ? '目标 ' + rankName(rank) : '',
         ]
           .filter(Boolean)
           .join(' / ')
       })
-      const warnings = q.area === 'course' ? await this.verifyCourses(targets, change, s) : []
-      if (q.area === 'course') {
+      const warnings =
+        request.area === 'course' ? await this.verifyCourses(targets, change, operationSignal) : []
+      if (request.area === 'course') {
         lines.push(...warnings)
-        if (op === 'enroll')
+        if (operation === 'enroll')
           lines.push(
             change.waitlist ? '满员时允许自动候补。' : '不自动加入候补。',
             '按清单顺序提交，遇到异常即停止，已成功的课程保留。',
           )
-        if (op === 'drop') lines.push('退选后可能无法恢复名额。')
+        if (operation === 'drop') lines.push('退选后可能无法恢复名额。')
       } else {
-        if (op === 'sport' || op === 'reserve') {
+        if (operation === 'sport' || operation === 'reserve') {
           const warning = clashes(
             this.schedules.get(owner),
-            q.date,
+            request.date,
             change.start ?? option.row.start,
             change.end ?? option.row.end,
           )
           if (warning) lines.push('所选时段 · ' + warning)
         }
-        if (op === 'reserve') {
-          lines.push('预约 ' + q.date + ' ' + change.start + ' – ' + change.end)
+        if (operation === 'reserve') {
+          lines.push('预约 ' + request.date + ' ' + change.start + ' – ' + change.end)
           lines.push(
-            q.area === 'space'
+            request.area === 'space'
               ? '本人及其他成员 ' + (change.members?.join('、') || '无')
               : [
                   change.subject,
@@ -362,12 +380,12 @@ export class Board {
                 ].join(' / '),
           )
         }
-        if (op === 'cancel') lines.push('取消可能无法撤销，并可能影响预约额度。')
-        if (op === 'remove' || op === 'revoke') lines.push('删除草稿后将无法恢复。')
-        const note = await this.venues.change(q, option, change, false, s)
+        if (operation === 'cancel') lines.push('取消可能无法撤销，并可能影响预约额度。')
+        if (operation === 'remove' || operation === 'revoke') lines.push('删除草稿后将无法恢复。')
+        const note = await this.venues.change(request, option, change, false, operationSignal)
         if (note) lines.push(note)
       }
-      s.throwIfAborted()
+      operationSignal.throwIfAborted()
       check(this.waiting.size < 50, '待确认操作过多，请稍后再试。')
       const ticket = randomUUID()
       this.assertCurrent(targets)
@@ -395,35 +413,35 @@ export class Board {
     const plan = this.waiting.get(ticket)
     check(plan && plan.targets[0].owner === owner, '确认单已使用或过期，请重新预览。')
     this.waiting.delete(ticket)
-    const { targets, change: c } = plan,
-      { q, option } = targets[0]
+    const { targets, change } = plan,
+      { request, option } = targets[0]
     this.assertCurrent(targets)
-    return this.locked(q.area, signal, async (s) => {
-      if (q.area === 'course') {
-        const warnings = await this.verifyCourses(targets, c, s)
+    return this.locked(request.area, signal, async (operationSignal) => {
+      if (request.area === 'course') {
+        const warnings = await this.verifyCourses(targets, change, operationSignal)
         check(
           warnings.every((w) => plan.warnings.includes(w)),
           '新增选课冲突或志愿限制，请重新预览。',
         )
       }
-      if (['cancel', 'remove', 'revoke'].includes(c.operation)) {
-        const current = await this.venues.query(q, s)
+      if (['cancel', 'remove', 'revoke'].includes(change.operation)) {
+        const current = await this.venues.query(request, operationSignal)
         check(
           current.options?.some(
-            (o) =>
-              o.id === option.id &&
-              o.row.title === option.row.title &&
-              o.row.detail === option.row.detail &&
-              o.row.info === option.row.info &&
-              o.row.actions.includes(c.operation),
+            (candidate) =>
+              candidate.id === option.id &&
+              candidate.row.title === option.row.title &&
+              candidate.row.detail === option.row.detail &&
+              candidate.row.info === option.row.info &&
+              candidate.row.actions.includes(change.operation),
           ),
           '找不到相同记录，请重新查询。',
         )
       }
       this.assertCurrent(targets)
       check(plan.expires > Date.now(), '确认超时，请重新预览。')
-      s.throwIfAborted()
-      this.purge(q.area)
+      operationSignal.throwIfAborted()
+      this.purge(request.area)
       const completed: string[] = [],
         lines: string[] = []
       for (const [i, t] of targets.entries()) {
@@ -435,16 +453,23 @@ export class Board {
             message: '确认超时，请重新核对。',
           }
         try {
-          s.throwIfAborted()
+          operationSignal.throwIfAborted()
           const note =
-            q.area === 'course'
-              ? await this.courses.change(q.semester!, row.course!, c.operation, c.items[i], !!c.waitlist, s)
-              : await this.venues.change(q, option, c, true, s)
+            request.area === 'course'
+              ? await this.courses.change(
+                  request.semester!,
+                  row.course!,
+                  change.operation,
+                  change.items[i],
+                  !!change.waitlist,
+                  operationSignal,
+                )
+              : await this.venues.change(request, option, change, true, operationSignal)
           lines.push(row.title + ' · ' + note)
           completed.push(row.ref)
         } catch (e) {
           lines.push(row.title + ' · ' + message(e))
-          if (c.operation === 'sport' || c.operation === 'open' || c.operation === 'guide') {
+          if (change.operation === 'sport' || change.operation === 'open' || change.operation === 'guide') {
             return { completed, lines, message: '未能核对学校页面，未提交预约。请重新查询。' }
           }
           if (i + 1 < targets.length) lines.push('其余 ' + (targets.length - i - 1) + ' 项未执行。')

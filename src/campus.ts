@@ -41,7 +41,7 @@ export const campusQuery = z.strictObject({
 })
 export type CampusQuery = z.infer<typeof campusQuery>
 type Op = Exclude<CampusQuery['topic'], 'agenda'> | 'schedule' | 'pending'
-export type Read = (op: Op, args: unknown[], s: AbortSignal) => Promise<any>
+export type Read = (op: Op, args: unknown[], operationSignal: AbortSignal) => Promise<any>
 const text = (x: unknown) =>
   typeof x === 'string' || typeof x === 'number'
     ? String(x)
@@ -76,12 +76,17 @@ export class Campus {
     this.abort.abort()
   }
   async query(input: unknown, signal: AbortSignal): Promise<CampusResult> {
-    const q = campusQuery.parse(input)
+    const request = campusQuery.parse(input)
     check(!this.busy, '学习与生活查询进行中，请稍候。')
-    const s = AbortSignal.any([signal, this.abort.signal, this.session.signal, AbortSignal.timeout(180000)])
+    const operationSignal = AbortSignal.any([
+      signal,
+      this.abort.signal,
+      this.session.signal,
+      AbortSignal.timeout(180000),
+    ])
     const call = (op: Op, ...args: unknown[]) => {
-      s.throwIfAborted()
-      return this.read(op, args, s)
+      operationSignal.throwIfAborted()
+      return this.read(op, args, operationSignal)
     }
     this.busy = true
     try {
@@ -95,16 +100,16 @@ export class Campus {
         if (!notes.includes(notice)) notes.push(notice)
         return due(rows(data), source === 'rain' ? '雨课堂' : 'OJ')
       }
-      switch (q.topic) {
+      switch (request.topic) {
         case 'agenda': {
-          const from = q.date ?? beijing(),
+          const from = request.date ?? beijing(),
             to = shift(from, 6)
           const part = async (label: string, load: () => Promise<CampusEntry[]>) => {
             try {
               entries.push(...(await load()))
             } catch (e) {
               if (e instanceof LoginRequired) throw e
-              s.throwIfAborted()
+              operationSignal.throwIfAborted()
               notes.push(label + '未完整加载。' + message(e))
             }
           }
@@ -137,7 +142,7 @@ export class Campus {
             for (let i = 0; i < Math.min(20, all.length); i += 2) {
               const pair = all.slice(i, i + 2)
               const batch = await Promise.allSettled(pair.map(async (r) => call('pending', validId(r.id))))
-              s.throwIfAborted()
+              operationSignal.throwIfAborted()
               for (const [j, item] of batch.entries()) {
                 const name = text(pair[j].name)
                 await part('课程「' + name + '」的作业', async () => {
@@ -149,8 +154,8 @@ export class Campus {
             notes.push('网络学堂按课程待交数筛选，作业列表可能不完整。')
             return []
           })
-          if (q.rain) await part('雨课堂', () => external('rain'))
-          if (q.oj) await part('OJ', () => external('oj'))
+          if (request.rain) await part('雨课堂', () => external('rain'))
+          if (request.oj) await part('OJ', () => external('oj'))
           result.entries = entries
             .filter(
               (e) =>
@@ -161,120 +166,120 @@ export class Campus {
           break
         }
         case 'courses':
-          for (const r of rows(await call('courses')))
+          for (const course of rows(await call('courses')))
             entries.push({
               kind: '学堂',
-              title: text(r.name),
-              courseId: validId(r.id),
+              title: text(course.name),
+              courseId: validId(course.id),
               time: '',
               detail: join(
-                r.teacherName,
-                r.courseNumber,
-                r.summary?.pendingHomework != null ? '待交 ' + text(r.summary.pendingHomework) : '',
-                ...(Array.isArray(r.timeAndLocation) ? r.timeAndLocation : []),
+                course.teacherName,
+                course.courseNumber,
+                course.summary?.pendingHomework != null ? '待交 ' + text(course.summary.pendingHomework) : '',
+                ...(Array.isArray(course.timeAndLocation) ? course.timeAndLocation : []),
               ),
             })
           break
         case 'homework':
         case 'notices':
         case 'files': {
-          check(q.courseId, '请先选择网络学堂课程。')
-          const data = await call(q.topic, q.courseId)
+          check(request.courseId, '请先选择网络学堂课程。')
+          const data = await call(request.topic, request.courseId)
           if (data.complete === false) notes.push('来源未保证列表完整，请在网络学堂核对。')
-          if (q.topic === 'homework') entries.push(...due(rows(data), '学堂'))
+          if (request.topic === 'homework') entries.push(...due(rows(data), '学堂'))
           else
-            for (const r of rows(data))
+            for (const resource of rows(data))
               entries.push(
-                q.topic === 'notices'
+                request.topic === 'notices'
                   ? {
                       kind: '公告',
-                      time: minutes(r.publishTime),
-                      title: text(r.title),
-                      detail: join(r.publisher, r.important ? '重要' : ''),
+                      time: minutes(resource.publishTime),
+                      title: text(resource.title),
+                      detail: join(resource.publisher, resource.important ? '重要' : ''),
                     }
                   : {
                       kind: '课件',
-                      time: minutes(r.uploadTime),
-                      title: text(r.title),
-                      detail: join(r.fileType, r.size),
+                      time: minutes(resource.uploadTime),
+                      title: text(resource.title),
+                      detail: join(resource.fileType, resource.size),
                     },
               )
           break
         }
         case 'rain':
         case 'oj':
-          entries.push(...(await external(q.topic)))
+          entries.push(...(await external(request.topic)))
           break
         case 'card': {
-          const r = await call('card')
-          const balance = z.number().parse(r.balance)
+          const card = await call('card')
+          const balance = z.number().parse(card.balance)
           result.balance = balance
-          const threshold = q.threshold ?? 20
+          const threshold = request.threshold ?? 20
           result.low = balance < threshold
           entries.push({
             kind: '校园卡',
             time: '',
             title: balance.toFixed(2) + ' 元',
-            detail: join(r.cardStatus, '预警线 ' + threshold + ' 元', result.low ? '余额偏低' : ''),
+            detail: join(card.cardStatus, '预警线 ' + threshold + ' 元', result.low ? '余额偏低' : ''),
           })
           break
         }
         case 'electricity': {
-          const r = await call('electricity')
+          const account = await call('electricity')
           entries.push({
             kind: '宿舍电费',
-            time: text(r.updateTime),
-            title: '剩余 ' + z.number().parse(r.remainder) + ' 度',
+            time: text(account.updateTime),
+            title: '剩余 ' + z.number().parse(account.remainder) + ' 度',
             detail: '上次抄表记录',
           })
           break
         }
         case 'network': {
-          const r = await call('network')
-          check(text(r.accountBalance), '未找到校园网余额。')
+          const network = await call('network')
+          check(text(network.accountBalance), '未找到校园网余额。')
           entries.push({
             kind: '校园网',
-            time: text(r.settlementDate),
-            title: '余额 ' + text(r.accountBalance),
-            detail: join(r.productName, r.usedBytes, r.usedSeconds),
+            time: text(network.settlementDate),
+            title: '余额 ' + text(network.accountBalance),
+            detail: join(network.productName, network.usedBytes, network.usedSeconds),
           })
           break
         }
         case 'news':
-          for (const r of list.parse(await call('news', q.page ?? 1)))
+          for (const article of list.parse(await call('news', request.page ?? 1)))
             entries.push({
               kind: '新闻',
-              title: text(r.name),
-              time: text(r.date),
-              detail: join(r.source, r.topped ? '置顶' : ''),
+              title: text(article.name),
+              time: text(article.date),
+              detail: join(article.source, article.topped ? '置顶' : ''),
             })
           break
         case 'buildings':
-          for (const r of list.parse(await call('buildings')))
+          for (const building of list.parse(await call('buildings')))
             entries.push({
               kind: '教学楼',
-              title: text(r.name),
+              title: text(building.name),
               time: '',
-              detail: '第 ' + text(r.weekNumber) + ' 周',
-              building: text(r.searchName),
-              week: r.weekNumber,
+              detail: '第 ' + text(building.weekNumber) + ' 周',
+              building: text(building.searchName),
+              week: building.weekNumber,
             })
           break
         case 'classrooms': {
-          check(q.building && q.week, '请先选择教学楼和教学周。')
-          const r = await call('classrooms', q.building, q.week)
-          check(+r.currentWeekNumber === q.week, '教学周不符，请刷新后确认。')
-          for (const room of list.parse(r.classroomStates)) {
+          check(request.building && request.week, '请先选择教学楼和教学周。')
+          const timetable = await call('classrooms', request.building, request.week)
+          check(+timetable.currentWeekNumber === request.week, '教学周不符，请刷新后确认。')
+          for (const room of list.parse(timetable.classroomStates)) {
             check(room.status?.length === 42, '无法识别教室占用状态。')
             for (let i = 0; i < 7; i++) {
-              if (q.weekday && q.weekday !== i + 1) continue
+              if (request.weekday && request.weekday !== i + 1) continue
               const slots = [1, 2, 3, 4, 5, 6].filter(
-                (p) => (!q.period || q.period === p) && room.status[i * 6 + p - 1] === 5,
+                (p) => (!request.period || request.period === p) && room.status[i * 6 + p - 1] === 5,
               )
               if (slots.length)
                 entries.push({
                   kind: '空教室',
-                  time: join(r.datesOfCurrentWeek[i], '周' + '一二三四五六日'[i]),
+                  time: join(timetable.datesOfCurrentWeek[i], '周' + '一二三四五六日'[i]),
                   title: text(room.name),
                   detail: '第 ' + slots.join('、') + ' 大节空闲',
                 })
@@ -282,7 +287,7 @@ export class Campus {
           }
         }
       }
-      s.throwIfAborted()
+      operationSignal.throwIfAborted()
       return result
     } finally {
       this.busy = false

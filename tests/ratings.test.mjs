@@ -112,7 +112,7 @@ test('official and community results fail independently and remain read-only in 
   const second = (await run({ ...q, courseCode: undefined })).ratings
   assert.equal(second.community.length, 3)
   assert.deepEqual(
-    second.community.map((r) => [r.sqid, r.mean, r.count]),
+    second.community.map((r) => [r.communityId, r.mean, r.count]),
     [
       ['1', 5, 1],
       ['2', 3, 3],

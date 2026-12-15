@@ -16,8 +16,8 @@ const same = (page: Page) => new URL(page.url()).origin === new URL(home).origin
 const onDay = (value: unknown, date: string) => String(value).replaceAll('-', '') === date.replaceAll('-', '')
 type Data = Record<string, any>
 
-async function verify(page: Page, s: AbortSignal) {
-  s.throwIfAborted()
+async function verify(page: Page, operationSignal: AbortSignal) {
+  operationSignal.throwIfAborted()
   if (!same(page) || (await page.getByText('统一身份认证登录', { exact: true }).first().isVisible()))
     return requireUser(page, 'sport')
 }
@@ -28,10 +28,10 @@ async function readData(
   page: Page,
   paths: string[],
   trigger: () => Promise<unknown>,
-  s: AbortSignal,
+  operationSignal: AbortSignal,
   more = false,
 ) {
-  await verify(page, s)
+  await verify(page, operationSignal)
   const own = new Set<Request>()
   let start!: (value: boolean) => void, failRead!: () => void
   const started = new Promise<boolean>((resolve) => {
@@ -50,7 +50,7 @@ async function readData(
     }
   }
   const controller = new AbortController()
-  const signal = AbortSignal.any([s, controller.signal])
+  const signal = AbortSignal.any([operationSignal, controller.signal])
   const error = paths === slotsPaths ? unavailable : '未能读取体育个人中心记录，请在校园窗口检查登录状态。'
   page.on('request', track)
   page.on('requestfailed', fail)
@@ -61,13 +61,13 @@ async function readData(
     const triggered = await trigger()
     if (more) {
       if (triggered === false) {
-        await verify(page, s)
+        await verify(page, operationSignal)
         return null
       }
       const timer = setTimeout(() => start(false), 1100)
       try {
         if (!(await started)) {
-          await verify(page, s)
+          await verify(page, operationSignal)
           return null
         }
       } finally {
@@ -75,19 +75,19 @@ async function readData(
       }
     }
     const response = await Promise.race([pending, failed])
-    await verify(page, s)
+    await verify(page, operationSignal)
     if (response && [401, 403].includes(response.status())) return requireUser(page, 'sport')
     check(response && response.ok(), error)
     const payload = await response.json().catch(() => null)
     check(payload?.code === 0 && !payload.errorCode && payload.data != null, error)
-    s.throwIfAborted()
+    operationSignal.throwIfAborted()
     if (paths === slotsPaths && Array.isArray(payload.data) && payload.total != null)
       return { records: payload.data, total: payload.total }
     return payload.data
   } catch (e) {
-    s.throwIfAborted()
+    operationSignal.throwIfAborted()
     if (e instanceof Notice) throw e
-    await verify(page, s)
+    await verify(page, operationSignal)
     throw new Notice(error)
   } finally {
     controller.abort()
@@ -98,9 +98,9 @@ async function readData(
 
 const names = (page: Page) => page.locator(scenes).filter({ visible: true })
 const byName = (page: Page, name: string) => names(page).and(page.getByText(name, { exact: true }))
-async function homePage(page: Page, s: AbortSignal) {
-  s.throwIfAborted()
-  if (page.url() !== 'about:blank') await verify(page, s)
+async function homePage(page: Page, operationSignal: AbortSignal) {
+  operationSignal.throwIfAborted()
+  if (page.url() !== 'about:blank') await verify(page, operationSignal)
   // Hash-only SPA navigation keeps outstanding work alive. If the last
   // court list arrived before its calendar, let that render finish before
   // opening another venue, otherwise two calendars can briefly coexist.
@@ -108,9 +108,9 @@ async function homePage(page: Page, s: AbortSignal) {
     await page
       .locator('.date-item')
       .first()
-      .waitFor({ state: 'attached', timeout: 1500, signal: s })
+      .waitFor({ state: 'attached', timeout: 1500, signal: operationSignal })
       .catch(() => {})
-    await verify(page, s)
+    await verify(page, operationSignal)
   }
   const personal = new URL(page.url()).hash.startsWith('#/personal')
   if (page.url() !== home) await page.goto(home, { waitUntil: 'domcontentloaded', timeout: 18000 })
@@ -120,29 +120,29 @@ async function homePage(page: Page, s: AbortSignal) {
     await page
       .getByText('抽签管理', { exact: true })
       .first()
-      .waitFor({ state: 'hidden', timeout: 5000, signal: s })
+      .waitFor({ state: 'hidden', timeout: 5000, signal: operationSignal })
       .catch(() => {})
-    await verify(page, s)
+    await verify(page, operationSignal)
   }
-  await verify(page, s)
+  await verify(page, operationSignal)
 }
-async function menu(page: Page, s: AbortSignal) {
-  await homePage(page, s)
+async function menu(page: Page, operationSignal: AbortSignal) {
+  await homePage(page, operationSignal)
   const items = names(page)
   if (!(await items.count())) {
     const entry = page.getByText('场地预约', { exact: true }).filter({ visible: true })
     // Use one auto-waiting locator action. A separate count can observe
     // the short interval between the two headers and reject a valid page.
-    await entry.click({ timeout: 6500, signal: s }).catch(async () => {
-      await verify(page, s)
+    await entry.click({ timeout: 6500, signal: operationSignal }).catch(async () => {
+      await verify(page, operationSignal)
       throw new Notice(menuChanged)
     })
   }
   await items
     .first()
-    .waitFor({ timeout: 5000, signal: s })
+    .waitFor({ timeout: 5000, signal: operationSignal })
     .catch(() => {})
-  await verify(page, s)
+  await verify(page, operationSignal)
   const labels = (await items.allInnerTexts()).map((x) => x.trim()).filter(Boolean)
   check(labels.length, menuChanged)
   return labels
@@ -157,8 +157,8 @@ export const normalizeSport = (value: string) =>
     .replace(/\s+/g, '')
 const menuBoxes = (page: Page) =>
   page.locator('.wrapper > .box').filter({ visible: true, has: page.locator(scenes) })
-async function sportsMenu(page: Page, s: AbortSignal) {
-  const initial = await menu(page, s)
+async function sportsMenu(page: Page, operationSignal: AbortSignal) {
+  const initial = await menu(page, operationSignal)
   const boxes = menuBoxes(page)
   const categories = (await boxes.count())
     ? (await boxes.first().locator(scenes).allInnerTexts()).map((t) => t.trim()).filter(Boolean)
@@ -171,7 +171,7 @@ async function sportsMenu(page: Page, s: AbortSignal) {
       .locator(scenes)
       .and(page.getByText(label, { exact: true }))
     check((await parent.count()) === 1, menuChanged)
-    await parent.hover({ timeout: 3200, signal: s })
+    await parent.hover({ timeout: 3200, signal: operationSignal })
     // The previous column can stay visible while the hover handler runs.
     // Wait for the requested sport, including the site's alternate spelling.
     const children = boxes.nth(1).locator(scenes).filter({ visible: true })
@@ -179,9 +179,9 @@ async function sportsMenu(page: Page, s: AbortSignal) {
     await children
       .filter({ hasText: match })
       .first()
-      .waitFor({ timeout: 2800, signal: s })
+      .waitFor({ timeout: 2800, signal: operationSignal })
       .catch(() => {})
-    await verify(page, s)
+    await verify(page, operationSignal)
     const labels = (await children.allInnerTexts())
       .map((n) => n.trim())
       .filter((n) => normalizeSport(n).includes(normalizeSport(label)))
@@ -191,15 +191,15 @@ async function sportsMenu(page: Page, s: AbortSignal) {
   return { show, categories, grouped }
 }
 const services = Object.keys(sportServices) as SportService[]
-async function catalog(page: Page, s: AbortSignal) {
-  const { show, categories } = await sportsMenu(page, s)
+async function catalog(page: Page, operationSignal: AbortSignal) {
+  const { show, categories } = await sportsMenu(page, operationSignal)
   const groups = []
   let partial = categories.length > 30
   for (const category of categories.slice(0, 30)) {
     try {
       groups.push({ category, venues: await show(category) })
     } catch (e) {
-      await verify(page, s)
+      await verify(page, operationSignal)
       if (!(e instanceof Notice) || e.message !== menuChanged) throw e
       groups.push({ category, venues: [] })
       partial = true
@@ -212,13 +212,13 @@ async function catalog(page: Page, s: AbortSignal) {
   }
   return { groups, entries, partial }
 }
-export async function openSportService(page: Page, id: SportService, s: AbortSignal) {
+export async function openSportService(page: Page, id: SportService, operationSignal: AbortSignal) {
   lastScene.delete(page)
-  await homePage(page, s)
+  await homePage(page, operationSignal)
   const title = sportServices[id]
   check(title && services.includes(id), '未知的体育服务。')
   const link = page.getByText(title, { exact: true }).filter({ visible: true })
-  await link.click({ timeout: 5000, signal: s }).catch(() => {
+  await link.click({ timeout: 5000, signal: operationSignal }).catch(() => {
     throw new Notice('校方当前未显示该入口，请刷新场馆目录。')
   })
   await page
@@ -226,15 +226,15 @@ export async function openSportService(page: Page, id: SportService, s: AbortSig
       (url) =>
         url.origin === new URL(home).origin &&
         url.hash.split('?')[0] === (id === 'training' ? '#/type' : '#/league'),
-      { timeout: 6500, signal: s },
+      { timeout: 6500, signal: operationSignal },
     )
     .catch(() => {})
-  await verify(page, s)
+  await verify(page, operationSignal)
   const heading = page
     .getByText(id === 'training' ? /训练、辅导课报名系统使用须知|辅导课$/ : title, { exact: true })
     .first()
-  await heading.waitFor({ state: 'attached', timeout: 4000, signal: s }).catch(() => {})
-  await verify(page, s)
+  await heading.waitFor({ state: 'attached', timeout: 4000, signal: operationSignal }).catch(() => {})
+  await verify(page, operationSignal)
   check(
     new URL(page.url()).hash.split('?')[0] === (id === 'training' ? '#/type' : '#/league') &&
       (await heading.count()),
@@ -242,8 +242,8 @@ export async function openSportService(page: Page, id: SportService, s: AbortSig
   )
   await page.bringToFront()
 }
-async function options(page: Page, keyword: string, s: AbortSignal) {
-  const { show, categories, grouped } = await sportsMenu(page, s)
+async function options(page: Page, keyword: string, operationSignal: AbortSignal) {
+  const { show, categories, grouped } = await sportsMenu(page, operationSignal)
   const term = normalizeSport(keyword)
   const category =
     categories
@@ -275,7 +275,7 @@ async function options(page: Page, keyword: string, s: AbortSignal) {
   check(category, '没有匹配的运动，请在关键词中包含运动名称，例如「气膜馆羽毛球」。')
   const parent = byName(page, category)
   check((await parent.count()) === 1, menuChanged)
-  await parent.hover({ timeout: 3200, signal: s })
+  await parent.hover({ timeout: 3200, signal: operationSignal })
   await page
     .waitForFunction(
       ({ sel, label }) =>
@@ -286,10 +286,10 @@ async function options(page: Page, keyword: string, s: AbortSignal) {
             e.innerText.replaceAll('兵乓', '乒乓').includes(label.replaceAll('兵乓', '乒乓')),
         ),
       { sel: scenes, label: category },
-      { timeout: 1400, signal: s },
+      { timeout: 1400, signal: operationSignal },
     )
     .catch(() => {})
-  s.throwIfAborted()
+  operationSignal.throwIfAborted()
   const labels = (await names(page).allInnerTexts()).map((x) => x.trim()).filter((n) => n !== category)
   const children = labels.filter((n) =>
     normalizeSport(n).includes([category + '场', category + '馆'].includes(term) ? category : term),
@@ -367,7 +367,14 @@ function scene(page: Page) {
 
 // The school lazily renders more courts when the court list reaches its bottom.
 // Trigger only the scroll container that holds the last named court. Never press a slot.
-async function courtPages(page: Page, first: any, uuid: string, date: string, name: string, s: AbortSignal) {
+async function courtPages(
+  page: Page,
+  first: any,
+  uuid: string,
+  date: string,
+  name: string,
+  operationSignal: AbortSignal,
+) {
   const courts = list(first).slice()
   const entries = () => courtSessions(courts, date, uuid, name)
   let total = Number(first.total ?? NaN)
@@ -379,16 +386,19 @@ async function courtPages(page: Page, first: any, uuid: string, date: string, na
     let scrolled = false
     let next
     try {
-      await label.first().waitFor({ timeout: 2200, signal: s })
+      await label.first().waitFor({ timeout: 2200, signal: operationSignal })
       if ((await label.count()) !== 1) break
       next = await readData(
         page,
         slotsPaths,
         async () => {
           scrolled = await label.evaluate((el) => {
-            for (let p = el.parentElement; p; p = p.parentElement) {
-              if (p.scrollHeight > p.clientHeight && /auto|scroll/.test(getComputedStyle(p).overflowY)) {
-                p.scrollTop = p.scrollHeight
+            for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+              if (
+                parent.scrollHeight > parent.clientHeight &&
+                /auto|scroll/.test(getComputedStyle(parent).overflowY)
+              ) {
+                parent.scrollTop = parent.scrollHeight
                 return true
               }
             }
@@ -400,11 +410,11 @@ async function courtPages(page: Page, first: any, uuid: string, date: string, na
           })
           return scrolled
         },
-        s,
+        operationSignal,
         true,
       )
     } catch (e) {
-      await verify(page, s)
+      await verify(page, operationSignal)
       if (e instanceof Notice && e.message !== unavailable) throw e
       break
     }
@@ -424,7 +434,13 @@ async function courtPages(page: Page, first: any, uuid: string, date: string, na
   }
   return { items: entries(), partial: true }
 }
-async function slots(page: Page, name: string, date: string, s: AbortSignal, expected?: string) {
+async function slots(
+  page: Page,
+  name: string,
+  date: string,
+  operationSignal: AbortSignal,
+  expected?: string,
+) {
   const boxes = menuBoxes(page)
   const target = (await boxes.count())
     ? boxes
@@ -433,8 +449,13 @@ async function slots(page: Page, name: string, date: string, s: AbortSignal, exp
         .and(page.getByText(name, { exact: true }))
     : byName(page, name)
   check((await target.count()) === 1, menuChanged)
-  const data = await readData(page, slotsPaths, () => target.click({ timeout: 4000, signal: s }), s)
-  return readDate(page, name, date, s, data, expected)
+  const data = await readData(
+    page,
+    slotsPaths,
+    () => target.click({ timeout: 4000, signal: operationSignal }),
+    operationSignal,
+  )
+  return readDate(page, name, date, operationSignal, data, expected)
 }
 
 const dateChoice = (page: Page, date: string) => {
@@ -446,7 +467,7 @@ async function readDate(
   page: Page,
   name: string,
   date: string,
-  s: AbortSignal,
+  operationSignal: AbortSignal,
   data: any,
   expected?: string,
 ) {
@@ -458,8 +479,8 @@ async function readDate(
     )
     .first()
   const ready = async () => {
-    await busy.waitFor({ state: 'hidden', timeout: 6000, signal: s }).catch(() => {})
-    await verify(page, s)
+    await busy.waitFor({ state: 'hidden', timeout: 6000, signal: operationSignal }).catch(() => {})
+    await verify(page, operationSignal)
     check(!(await busy.isVisible()), '场馆仍在加载，请等体育页面加载完成后重查。')
   }
   await ready()
@@ -479,9 +500,9 @@ async function readDate(
     const choice = dateChoice(page, date)
     await choice
       .first()
-      .waitFor({ timeout: 4000, signal: s })
+      .waitFor({ timeout: 4000, signal: operationSignal })
       .catch(() => {})
-    await verify(page, s)
+    await verify(page, operationSignal)
     const count = await choice.count()
     check(count <= 1, '校方页面显示多组日期，无法确定场馆。请刷新体育页面后重查。')
     check(
@@ -490,13 +511,18 @@ async function readDate(
         !(await choice.evaluate((e) => e.classList.contains('disabled'))),
       dayClosed,
     )
-    data = await readData(page, slotsPaths, () => choice.click({ timeout: 4000, signal: s }), s)
+    data = await readData(
+      page,
+      slotsPaths,
+      () => choice.click({ timeout: 4000, signal: operationSignal }),
+      operationSignal,
+    )
     await ready()
     check(scene(page) === uuid, wrongScene)
   }
   if (Array.isArray(data.groupReserveVos))
     return { items: groupSessions(data.groupReserveVos, date, uuid, name), partial: false }
-  return courtPages(page, data, uuid, date, name, s)
+  return courtPages(page, data, uuid, date, name, operationSignal)
 }
 
 export async function openSport(
@@ -506,13 +532,13 @@ export async function openSport(
   date: string,
   start: string,
   end: string,
-  s: AbortSignal,
+  operationSignal: AbortSignal,
   expected?: CourtTarget,
 ) {
   lastScene.delete(page)
-  const choices = await options(page, title, s)
+  const choices = await options(page, title, operationSignal)
   check(choices.includes(title), wrongScene)
-  const latest = await slots(page, title, date, s, id)
+  const latest = await slots(page, title, date, operationSignal, id)
   check(
     Date.parse(date + 'T' + end + ':00+08:00') > Date.now() &&
       latest.items.some(
@@ -528,24 +554,31 @@ export async function openSport(
       ),
     '该场地或时段的余量已变化，请重新查询。',
   )
-  await verify(page, s)
+  await verify(page, operationSignal)
   await page.bringToFront()
   if (expected?.court) {
     const label = page.getByText(expected.court, { exact: true }).filter({ visible: true })
     await label
       .first()
-      .waitFor({ timeout: 3000, signal: s })
+      .waitFor({ timeout: 3000, signal: operationSignal })
       .catch(() => {})
-    await verify(page, s)
+    await verify(page, operationSignal)
     check((await label.count()) === 1, '该场地未能在校方页面唯一定位，请重新查询。')
     await label
       .evaluate(
         (el, { start, end }) => {
           let focus = el
-          for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
-            if (p.classList.contains('sitePicture-container') || p.querySelectorAll('section').length > 1)
+          for (
+            let parent = el.parentElement;
+            parent && parent !== document.body;
+            parent = parent.parentElement
+          ) {
+            if (
+              parent.classList.contains('sitePicture-container') ||
+              parent.querySelectorAll('section').length > 1
+            )
               break
-            const matches = [...p.querySelectorAll<HTMLElement>('*')].filter(
+            const matches = [...parent.querySelectorAll<HTMLElement>('*')].filter(
               (n) =>
                 n.offsetHeight &&
                 !n.childElementCount &&
@@ -575,7 +608,7 @@ export async function openSport(
         throw new Notice('场地页面已切换，请重新查询。')
       })
   }
-  await verify(page, s)
+  await verify(page, operationSignal)
   check(scene(page) === id, wrongScene)
 }
 
@@ -583,11 +616,11 @@ export async function openSport(
 // switch days in place. Same-day refresh and all action checks re-enter via the menu.
 type LastScene = { keyword: string; name: string; uuid: string; date: string; url: string; expires: number }
 const lastScene = new WeakMap<Page, LastScene>()
-export async function sportsPage(page: Page, q: Query, s: AbortSignal) {
+export async function sportsPage(page: Page, request: Query, operationSignal: AbortSignal) {
   const last = lastScene.get(page)
   lastScene.delete(page)
-  if (q.action === 'catalog') return catalog(page, s)
-  if (q.action === 'mine' || q.action === 'lotteries') {
+  if (request.action === 'catalog') return catalog(page, operationSignal)
+  if (request.action === 'mine' || request.action === 'lotteries') {
     const openPersonal = () =>
       readData(
         page,
@@ -599,11 +632,11 @@ export async function sportsPage(page: Page, q: Query, s: AbortSignal) {
             .getByText('个人中心', { exact: true })
             .filter({ visible: true })
             .first()
-            .click({ timeout: 6500, signal: s })
+            .click({ timeout: 6500, signal: operationSignal })
         },
-        s,
+        operationSignal,
       )
-    if (q.action === 'mine') {
+    if (request.action === 'mine') {
       const mine = await openPersonal()
       const orders = list(mine).map((o) => ({
         resvUuid: o.resvUuid,
@@ -622,43 +655,43 @@ export async function sportsPage(page: Page, q: Query, s: AbortSignal) {
         // The site restores the last personal tab and can start the draw
         // request before the orders response has even been processed.
         await openPersonal()
-        await verify(page, s)
+        await verify(page, operationSignal)
         const tab = page.getByText('抽签管理', { exact: true }).filter({ visible: true }).first()
-        await tab.waitFor({ timeout: 4500, signal: s })
+        await tab.waitFor({ timeout: 4500, signal: operationSignal })
         if (
           !(await tab.evaluate(
             (e) => e.classList.contains('active') || e.getAttribute('aria-selected') === 'true',
           ))
         ) {
-          await tab.click({ timeout: 4500, signal: s })
+          await tab.click({ timeout: 4500, signal: operationSignal })
         }
       },
-      s,
+      operationSignal,
     )
     return {
       mine: list(draws).map((o) => ({ ...o, title: o.lotteryTitle, venue: o.reserveSiteName })),
       partial: draws.total > list(draws).length,
     }
   }
-  check(q.action === 'search' && q.keyword && q.date, '请提供运动名称和日期。')
-  const keyword = normalizeSport(q.keyword)
+  check(request.action === 'search' && request.keyword && request.date, '请提供运动名称和日期。')
+  const keyword = normalizeSport(request.keyword)
   if (
     last &&
     last.expires > Date.now() &&
     last.url === page.url() &&
-    last.date !== q.date &&
+    last.date !== request.date &&
     (last.keyword === keyword || normalizeSport(last.name) === keyword) &&
-    (await dateChoice(page, q.date).count()) === 1 &&
-    !(await dateChoice(page, q.date)
+    (await dateChoice(page, request.date).count()) === 1 &&
+    !(await dateChoice(page, request.date)
       .evaluate((e) => e.matches('.active,.selected,[aria-selected="true"]'))
       .catch(() => true))
   ) {
-    await verify(page, s)
-    const result = await readDate(page, last.name, q.date, s, undefined, last.uuid)
-    if (!result.partial) lastScene.set(page, { ...last, date: q.date, url: page.url() })
+    await verify(page, operationSignal)
+    const result = await readDate(page, last.name, request.date, operationSignal, undefined, last.uuid)
+    if (!result.partial) lastScene.set(page, { ...last, date: request.date, url: page.url() })
     return { available: result.items, errors: [], partial: result.partial, webOnly: true }
   }
-  const choices = await options(page, q.keyword, s)
+  const choices = await options(page, request.keyword, operationSignal)
   const available: Slot[] = [],
     errors: string[] = []
   let firstError: Notice | undefined
@@ -666,8 +699,8 @@ export async function sportsPage(page: Page, q: Query, s: AbortSignal) {
     partial = choices.length > 4
   for (const [i, name] of choices.slice(0, 4).entries()) {
     try {
-      if (i) await options(page, name, s)
-      const result = await slots(page, name, q.date, s)
+      if (i) await options(page, name, operationSignal)
+      const result = await slots(page, name, request.date, operationSignal)
       available.push(...result.items)
       if (
         choices.length === 1 &&
@@ -679,7 +712,7 @@ export async function sportsPage(page: Page, q: Query, s: AbortSignal) {
         lastScene.set(page, {
           keyword,
           name,
-          date: q.date,
+          date: request.date,
           uuid: scene(page),
           url: page.url(),
           expires: Date.now() + 60000,
@@ -688,7 +721,7 @@ export async function sportsPage(page: Page, q: Query, s: AbortSignal) {
       partial ||= result.partial
       complete++
     } catch (e) {
-      s.throwIfAborted()
+      operationSignal.throwIfAborted()
       if (!same(page)) return requireUser(page, 'sport')
       firstError ??= e instanceof Notice ? e : new Notice(unavailable)
       errors.push(name)

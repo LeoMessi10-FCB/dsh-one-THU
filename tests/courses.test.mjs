@@ -128,9 +128,9 @@ test('one offline browser context handles portal, academics, seats, learning and
   assert.equal(r.course.spans[0].day, 1)
   assert.equal(r.course.remaining, 24)
   const [mine] = (await c.query({ ...q, action: 'mine' }, signal)).rows
-  assert.equal(mine.course.zy, 1)
+  assert.equal(mine.course.rank, 1)
   const run = (operation, waitlist = false) =>
-    c.change(term, r.course, operation, { flag: 'bx', rank: 1 }, waitlist, signal)
+    c.change(term, r.course, operation, { flag: 'required', rank: 1 }, waitlist, signal)
   assert.equal(await run('enroll'), '选课成功')
   assert.equal(posts[0].p_bxk_id, term + ';12345673;01;')
   assert.equal(posts[0].p_bxk_xkzy, '1')
@@ -162,4 +162,97 @@ test('course time parsing, Chinese encoding, semester mismatch and locked rows',
   const html =
     '<tr class="trr2"><td>不可退选</td><td>任选</td><td>优先志愿</td><td>10000999</td><td>数学</td><td>01</td><td>1-3(全周)</td></tr>'
   assert.deepEqual(courseList(html, term, true).rows[0].actions, [])
+})
+
+test('catalog notes and departments never decide the registration form', () => {
+  const data = (header, content, department = '数学教学中心') => {
+    const headings = [
+      '开课院系',
+      '课程号',
+      '课序号',
+      '课程名',
+      '学分',
+      '主讲教师',
+      '本科生课容量',
+      '本科生课余量',
+      '研究生课容量',
+      '研究生课余量',
+      '上课时间',
+      header,
+    ]
+    const row = [
+      department,
+      '12345673',
+      '3',
+      '微积分C(1)',
+      '3',
+      '教师',
+      '60',
+      '2',
+      '',
+      '',
+      '1-1(全周)',
+      content,
+    ]
+    const tr = (cls, cells) =>
+      '<tr class="' + cls + '">' + cells.map((v) => '<td>' + v + '</td>').join('') + '</tr>'
+    return courseList('<table>' + tr('trr1', headings) + tr('trr2', row) + '</table>', '2026-2027-1', false)
+      .rows[0]
+  }
+  const row = data('选课文字说明', '限:双培计划、体育特长、艺术特长学生选课')
+  assert.equal(row.course.flag, undefined)
+  assert.match(row.detail, /体育特长/)
+  assert.match(row.info, /请选择类别/)
+  assert.equal(data('选课文字说明', '体育', '体育部').course.flag, undefined)
+  assert.equal(data('课程属性', '体育特长学生').course.flag, undefined)
+  assert.equal(data('课程类别', '任选', '体育部').course.flag, 'elective')
+  assert.equal(data('课程属性', '体育课').course.flag, 'sports')
+  assert.equal(data('课程类别', '限选课程').course.flag, 'restricted')
+})
+test('legacy course calls normalize once and all four forms retain the school wire names', async () => {
+  const ref = 'ae8acf6e-e076-49da-a9ec-5f957a1fa38b'
+  const semester = '2026-2027-1'
+  for (const [old, field] of [
+    ['kcm', 'name'],
+    ['teacher', 'teacher'],
+    ['kch', 'code'],
+  ]) {
+    const input = { area: 'course', action: 'search', semester, keyword: '课', by: old }
+    assert.equal(lib.query.parse(input).by, field)
+    assert.equal(lib.query.parse({ ...input, by: field }).by, field)
+  }
+  for (const [old, category, method, idField] of [
+    ['bx', 'required', 'saveBxKc', 'p_bxk_id'],
+    ['xx', 'restricted', 'saveXxKc', 'p_xxk_id'],
+    ['rx', 'elective', 'saveRxKc', 'p_rx_id'],
+    ['ty', 'sports', 'saveTyKc', 'p_rxTy_id'],
+  ]) {
+    const change = (flag) => lib.mutation.parse({ operation: 'enroll', items: [{ ref, rank: 1, flag }] })
+    assert.deepEqual(change(old), change(category))
+    const calls = []
+    const courses = new Courses({
+      async text(site, path, signal, opts) {
+        calls.push({ path, form: opts.form })
+        return opts.form ? '选课成功' : '<input name="token" value="test">'
+      },
+    })
+    await courses.change(
+      semester,
+      { code: '12345673', seq: '03' },
+      'enroll',
+      change(old).items[0],
+      false,
+      new AbortController().signal,
+    )
+    assert.ok(calls[0].path.includes('m=' + old + 'Search&tokenPriFlag=' + old + '&'))
+    assert.equal(calls[1].form.m, method)
+    assert.equal(calls[1].form[idField], semester + ';12345673;03;')
+  }
+  assert.deepEqual(lib.toolSchema(lib.query).properties.by.enum, ['name', 'teacher', 'code'])
+  assert.deepEqual(lib.toolSchema(lib.mutation).properties.items.items.properties.flag.enum, [
+    'required',
+    'restricted',
+    'elective',
+    'sports',
+  ])
 })

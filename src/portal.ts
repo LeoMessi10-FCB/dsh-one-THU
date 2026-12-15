@@ -394,34 +394,35 @@ export class Portal {
           site === 'home' && this.remembered
             ? context.pages().find((p) => p.url() === 'about:blank')
             : undefined
-        const p = blank ?? (await context.newPage())
+        const openedPage = blank ?? (await context.newPage())
         try {
-          await p.goto(destination, {
+          await openedPage.goto(destination, {
             waitUntil: 'domcontentloaded',
             timeout: Math.min(30000, this.config.queryTimeoutMs),
           })
         } catch {
-          await p.close().catch(() => {})
+          await openedPage.close().catch(() => {})
           throw new Notice('学校页面未能打开，请检查校园网和系统开放时间。')
         }
         // Try the existing OJ authorization before starting an interactive SSO flow.
         if (!(site === 'oj' && this.background))
-          await enterService(site, p, new URL(sites[site]).origin, signal).catch(async (e) => {
-            if (context === this.context && !p.isClosed()) this.tabs.set(site, Promise.resolve(p))
+          await enterService(site, openedPage, new URL(sites[site]).origin, signal).catch(async (e) => {
+            if (context === this.context && !openedPage.isClosed())
+              this.tabs.set(site, Promise.resolve(openedPage))
             if (e instanceof Notice) throw e
             signal.throwIfAborted()
-            return requireUser(p, site)
+            return requireUser(openedPage, site)
           })
         if (site === 'home' && (this.background || this.restoring)) {
           this.restoring = false
           // Wait once after automatic SSO redirects, never on a warm status poll.
-          await p
+          await openedPage
             .waitForFunction(portalVerified, dashboard, { timeout: 3000, signal })
             .then((handle) => handle.dispose())
             .catch(() => {})
           signal.throwIfAborted()
         }
-        return p
+        return openedPage
       })()
       this.tabs.set(site, pending)
       try {
@@ -451,27 +452,27 @@ export class Portal {
     const url = new URL(path, sites[site])
     check(url.origin === new URL(sites[site]).origin, '无效的校园地址。')
     await this.foreground(signal)
-    const p = await this.tab(site, signal)
-    await p.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 30000 })
-    await p.bringToFront()
-    if (site === 'seat' && url.pathname === '/web/seat3') await this.handOff(site, p)
+    const page = await this.tab(site, signal)
+    await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 30000 })
+    await page.bringToFront()
+    if (site === 'seat' && url.pathname === '/web/seat3') await this.handOff(site, page)
   }
   get sportsWebOnly() {
     return !!this.sportsWebTab && !this.sportsWebTab.isClosed()
   }
-  async readSports(q: Query, s: AbortSignal, remember = true) {
-    const page = await this.tab('sport', s)
+  async readSports(request: Query, signal: AbortSignal, remember = true) {
+    const page = await this.tab('sport', signal)
     if (remember) this.sportsWebTab = page
     for (let attempt = 0; ; attempt++) {
       try {
-        return await sportsPage(page, q, s)
+        return await sportsPage(page, request, signal)
       } catch (e) {
-        s.throwIfAborted()
+        signal.throwIfAborted()
         if (e instanceof Notice) throw e
         check(!page.isClosed(), '体育页面已关闭，请重新查询。')
         if (
           !attempt &&
-          (q.action === 'search' || q.action === 'catalog') &&
+          (request.action === 'search' || request.action === 'catalog') &&
           e instanceof Error &&
           /navigation|context was destroyed|detached|Timeout/i.test(e.message)
         )
@@ -489,10 +490,10 @@ export class Portal {
       if (site === 'sport') this.sportsWebTab = undefined
     }
   }
-  async openSportService(id: SportService, s: AbortSignal) {
-    await this.foreground(s)
-    const page = await this.tab('sport', s)
-    await openSportService(page, id, s)
+  async openSportService(id: SportService, signal: AbortSignal) {
+    await this.foreground(signal)
+    const page = await this.tab('sport', signal)
+    await openSportService(page, id, signal)
     await this.handOff('sport', page)
   }
   async openSport(
@@ -501,12 +502,12 @@ export class Portal {
     date: string,
     start: string,
     end: string,
-    s: AbortSignal,
+    signal: AbortSignal,
     target?: CourtTarget,
   ) {
-    await this.foreground(s)
-    const page = await this.tab('sport', s)
-    await openSport(page, id, title, date, start, end, s, target)
+    await this.foreground(signal)
+    const page = await this.tab('sport', signal)
+    await openSport(page, id, title, date, start, end, signal, target)
     await this.handOff('sport', page)
   }
   async reconnectSeat(signal: AbortSignal) {
@@ -548,12 +549,12 @@ export class Portal {
     }
   }
   async visible(site: 'card', signal: AbortSignal) {
-    const p = await this.tab(site, signal)
+    const page = await this.tab(site, signal)
     const url = new URL('/userinfo', sites.card)
-    await p.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 20000 })
-    if (!matches(site, new URL(p.url()))) return requireUser(p, site)
+    await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 20000 })
+    if (!matches(site, new URL(page.url()))) return requireUser(page, site)
     // A skeleton with a balance label appears before the numeric amount.
-    const value = await p
+    const value = await page
       .waitForFunction(
         () => {
           const found = document.body.innerText.match(
@@ -567,34 +568,34 @@ export class Portal {
       .then((h) => h.jsonValue())
       .catch(() => false)
     signal.throwIfAborted()
-    if (typeof value !== 'string') return requireUser(p, site)
+    if (typeof value !== 'string') return requireUser(page, site)
     return value
   }
   async network(signal: AbortSignal) {
-    const p = await this.tab('network', signal)
-    await p.goto(sites.network, { waitUntil: 'domcontentloaded', timeout: 18000 })
+    const page = await this.tab('network', signal)
+    await page.goto(sites.network, { waitUntil: 'domcontentloaded', timeout: 18000 })
     signal.throwIfAborted()
-    if (!matches('network', new URL(p.url()))) return this.verify(p, 'network', signal)
-    const grid = p.locator('#w3-container table').first()
-    if (!(await grid.count())) return this.verify(p, 'network', signal)
+    if (!matches('network', new URL(page.url()))) return this.verify(page, 'network', signal)
+    const grid = page.locator('#w3-container table').first()
+    if (!(await grid.count())) return this.verify(page, 'network', signal)
     // Only return the account summary, never the table of connected devices.
     return grid.evaluate((el) => '<div id="w3-container">' + el.outerHTML + '</div>')
   }
   async text(site: Site, path: string, signal: AbortSignal, opts: Options = {}) {
     check(path.startsWith('/') && !path.startsWith('//') && !path.includes('\\'), '无效的校园地址。')
-    const p = await this.tab(site, signal)
-    const current = new URL(p.url())
+    const page = await this.tab(site, signal)
+    const current = new URL(page.url())
     const origin = current.origin
     check(matches(site, current) && new URL(path, origin).origin === origin, '无效的校园地址。')
     const timeout = Math.min(opts.timeout ?? Infinity, this.config.queryTimeoutMs)
     const stop = () => {
-      void p.close().catch(() => {})
+      void page.close().catch(() => {})
     }
     signal.addEventListener('abort', stop, { once: true })
     try {
       signal.throwIfAborted()
       const request = () =>
-        p.evaluate(
+        page.evaluate(
           async ({ path, origin, opts, timeout, external }) => {
             if (location.origin !== origin) throw Error()
             const target = new URL(path, origin)
@@ -688,19 +689,20 @@ export class Portal {
         signal.throwIfAborted()
         // The old execution context can disappear before Playwright observes
         // the new document. A load-state check alone can still see the old one.
-        if (p.url() === current.href)
-          await p
+        if (page.url() === current.href)
+          await page
             .waitForEvent('framenavigated', {
-              predicate: (frame) => frame === p.mainFrame(),
+              predicate: (frame) => frame === page.mainFrame(),
               timeout: 1500,
               signal,
             })
             .catch((e) => {
               if (e.name !== 'TimeoutError') throw e
             })
-        await p.waitForLoadState('domcontentloaded', { timeout: 5000, signal })
+        await page.waitForLoadState('domcontentloaded', { timeout: 5000, signal })
         signal.throwIfAborted()
-        if (p.isClosed() || p.context() !== this.context || !matches(site, new URL(p.url()))) throw error
+        if (page.isClosed() || page.context() !== this.context || !matches(site, new URL(page.url())))
+          throw error
         return request()
       })
       signal.throwIfAborted()
@@ -710,9 +712,9 @@ export class Portal {
           result.text.slice(0, 12000),
         )
       ) {
-        return this.verify(p, site, signal)
+        return this.verify(page, site, signal)
       }
-      if (site === 'room' && !opts.body && [400, 404].includes(result.code)) return requireUser(p, site)
+      if (site === 'room' && !opts.body && [400, 404].includes(result.code)) return requireUser(page, site)
       check(
         result.code >= 200 && result.code < 300,
         '学校未确认请求（HTTP ' + result.code + '），请检查服务权限和开放时间。',

@@ -138,7 +138,8 @@ test('an ambiguous revoke response stops before removing a draft', async () => {
 test('sports draws are bound to one date, cancellation needs a fresh matching record', async () => {
   const submitted = []
   let instance = 'lot1',
-    title = '羽毛球'
+    title = '羽毛球',
+    resvTime = { startTime: date + ' 13:00:00', endTime: date + ' 14:00:00' }
   const b = boardFor({
     async json(site, path, s, opts) {
       if (path.includes('/scene/list')) return success([{ sceneName: '羽毛球', uuid: 'scene' }])
@@ -158,8 +159,7 @@ test('sports draws are bound to one date, cancellation needs a fresh matching re
             },
           ],
         })
-      if (path.endsWith('/reserveRecord'))
-        return success([{ resvUuid: 'uuid', sceneName: title, resvTime: date }])
+      if (path.endsWith('/reserveRecord')) return success([{ resvUuid: 'uuid', sceneName: title, resvTime }])
       if (path.endsWith('/instance') || path.endsWith('/cancelReserve')) submitted.push(opts.body)
       return success([])
     },
@@ -175,6 +175,9 @@ test('sports draws are bound to one date, cancellation needs a fresh matching re
   const order = await plan(b, (await read(b, 'sport', 'mine'))[0].ref, 'cancel')
   title = '网球'
   await assert.rejects(confirm(b, order), /相同记录/)
+  const next = await plan(b, (await read(b, 'sport', 'mine'))[0].ref, 'cancel')
+  resvTime = { ...resvTime, endTime: date + ' 15:00:00' }
+  await assert.rejects(confirm(b, next), /相同记录/)
   assert.equal(submitted.length, 1)
 })
 test('seat map is scoped to the selected segment, no automatic seat selection', async () => {

@@ -37,7 +37,7 @@ Host 注入 `connection`、`tools`、`approval`。客户端使用宿主的 React
 | area | action | 其他输入 |
 | --- | --- | --- |
 | 任一合法区域 | `login`、`status` | 打开或唤起校园窗口、检查门户。`opened` 表示存在活动浏览器，`background=true` 表示无头模式，`connected` 表示门户已验证 |
-| `course` | `search`、`mine`、`timetable` | `semester` 形如 `2026-2027-1`，末位 1 秋、2 春、3 夏。搜索需要 `keyword`，可传 `by` 为 `kcm`、`teacher`、`kch`，`page` 1–200，`available` 布尔值 |
+| `course` | `search`、`mine`、`timetable` | `semester` 形如 `2026-2027-1`，末位 1 秋、2 春、3 夏。搜索需要 `keyword`，可传 `by` 为 `name`、`teacher`、`code`，`page` 1–200，`available` 布尔值 |
 | `course` | `ratings` | `keyword` 填完整课程名。官方教评另需 `semester`，建议同时传 `courseCode` 字符串以保留前导零。省略课号时尝试查课，要求唯一匹配。指定教学班时还需传 `section` 和课号、学期。省略学期只查询公开社区分 |
 | `sport` | `catalog`、`search`、`mine`、`lotteries` | 目录不需日期。搜索需要 `date` 和 `keyword`，可传 `court` 精确匹配球台或场号、`start` 匹配开始时间、`page` 取第 1–200 页。后两项查预约和抽签记录 |
 | `space` | `search`、`mine` | 搜索需要 `date`，可用 `keyword` 筛选研讨间类型 |
@@ -53,6 +53,8 @@ Host 注入 `connection`、`tools`、`approval`。客户端使用宿主的 React
 #### 评分查询
 
 `{"area":"course","action":"ratings","keyword":"微积分A(1)","semester":"2026-2027-1"}`
+
+课程检索和操作使用英文枚举。旧输入 `by=kcm/kch` 与 `flag=bx/xx/rx/ty` 仍会在校验时转成对应的英文值。志愿统一使用 `rank`。教务页面缺少明确类别时省略 `flag`，必须由用户选择，不能从院系、选课说明或同名班次推断。教务 HTTP 表单仍按学校要求发送原字段。社区编号在插件内部及面板使用 `communityId`，对话保留 `sqid`。
 
 对话直接返回 `official`、`community`、`notes`、`source` 和量表 `scale`，面板结果置于 `ratings`。校方每行有 `teacher/mean/count/highPercent/counts`，依序表示教师、七分制均分、人数、6–7 分百分比、从 1 到 7 分的人数。社区逐条返回 `teacher/department/sqid/mean/count`，满分 5，保留社区编号，禁止跨教师合并。来源分别报错，空数组不代表零分，不签发操作引用。
 
@@ -88,7 +90,7 @@ Host 注入 `connection`、`tools`、`approval`。客户端使用宿主的 React
 
 | operation | 条件与参数 |
 | --- | --- |
-| `enroll` | 最多 12 门同一学期的课。每项需要 `flag` 为 `bx` 必修、`xx` 限选、`rx` 任选或 `ty` 体育，以及 `rank` 1–3。顶层 `waitlist` 默认关闭 |
+| `enroll` | 最多 12 门同一学期的课。每项需要 `flag` 为 `required` 必修、`restricted` 限选、`elective` 任选或 `sports` 体育，以及 `rank` 1–3。顶层 `waitlist` 默认关闭 |
 | `rank`、`drop` | 对已选课改志愿或退选。改志愿时在目标项中传新 `rank` |
 | `reserve` | 顶层 `start`、`end` 格式为 `HH:mm`，必须在当前空闲区间内。研讨间可传 `members` 学号字符串数组，排除本人。活动室需 `subject`、`organizer`、`usage`、`participants`、`type`，类型枚举见 `src/shared.ts` |
 | `sport`、`open` | 打开校方普通预约或座位图，后续选择、验证和付款由本人完成 |
@@ -100,7 +102,7 @@ Host 注入 `connection`、`tools`、`approval`。客户端使用宿主的 React
 以下示意中 `ref` 必须替换成搜索返回的真实引用。
 
 ```json
-{"operation":"enroll","items":[{"ref":"<本对话中返回的 ref>","flag":"bx","rank":1}],"waitlist":false}
+{"operation":"enroll","items":[{"ref":"<本对话中返回的 ref>","flag":"required","rank":1}],"waitlist":false}
 ```
 
 Host 先生成预览，向 `ctx.approval.request` 传入当前 `agent`、`callId`、`signal`、`toolName` 和完整核对摘要。只有 `allowed-once` 进入确认环节。传入自称批准的字段会被拒绝。审批异常、拒绝或取消都会释放确认单。返回 `message`、`lines` 及可选 `uncertain`。不确定时必须先回查学校记录。

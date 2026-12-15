@@ -31,10 +31,31 @@ const time = z
   .pipe(hm)
 const dateTime = (v: unknown) => {
   if (!v) return ''
-  const d = new Date(/^\d{13}$/.test(String(v)) ? Number(v) : Date.parse(String(v)))
-  return isNaN(+d) ? '' : new Date(+d + 28800000).toISOString().slice(0, 16).replace('T', ' ')
+  const date = new Date(/^\d{13}$/.test(String(v)) ? Number(v) : Date.parse(String(v)))
+  return isNaN(+date) ? '' : new Date(+date + 28800000).toISOString().slice(0, 16).replace('T', ' ')
 }
 const windows = (start: unknown, end: unknown) => dateTime(start) + ' – ' + dateTime(end)
+// The sports service returns Beijing wall time, sometimes as a legacy label.
+// Never apply the machine's timezone to timestamps without an offset.
+function sportsOrderTime(value: unknown): string {
+  const unknown = '预约时间待核对'
+  if (typeof value === 'string') {
+    const text = value.trim()
+    return text && text !== '[object Object]' ? text : unknown
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return unknown
+  const { startTime, endTime } = value as Record<string, unknown>
+  const stamp = (raw: unknown) => {
+    if (typeof raw !== 'string') return
+    const match = /^(\d{4}-\d{2}-\d{2})[ T]([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/.exec(raw)
+    if (!match || !day.safeParse(match[1]).success) return
+    return match[1] + ' ' + match[2] + ':' + match[3] + (match[4] && match[4] !== '00' ? ':' + match[4] : '')
+  }
+  const start = stamp(startTime),
+    end = stamp(endTime)
+  if (!start || !end || start >= end) return unknown
+  return start + ' – ' + (start.slice(0, 10) === end.slice(0, 10) ? end.slice(11) : end)
+}
 export type Option = {
   row: Row
   service?: SportService
@@ -65,11 +86,11 @@ function entry(
 }
 
 /** Only project known public fields. Never pass a raw response or user profile through to DSH. */
-export function project(q: Query, data: any): Search {
+export function project(request: Query, data: any): Search {
   const options: Option[] = []
   let message: string | undefined
   const grids = new Map<string, SportGrid>()
-  if (q.area === 'sport' && (q.action === 'catalog' || Array.isArray(data.groups))) {
+  if (request.area === 'sport' && (request.action === 'catalog' || Array.isArray(data.groups))) {
     const catalog = list
       .parse(data.groups)
       .map((group) => ({ category: label.parse(group.category), venues: z.array(label).parse(group.venues) }))
@@ -95,37 +116,41 @@ export function project(q: Query, data: any): Search {
           : undefined,
     }
   }
-  if (q.action === 'lotteries') {
-    for (const o of list.parse(data.mine)) {
-      const info = o.lotteryDraw ? (o.winLottery ? '已中签 · 缴费期限 ' + o.paymentTime : '未中签') : '待出签'
+  if (request.action === 'lotteries') {
+    for (const draw of list.parse(data.mine)) {
+      const info = draw.lotteryDraw
+        ? draw.winLottery
+          ? '已中签 · 缴费期限 ' + draw.paymentTime
+          : '未中签'
+        : '待出签'
       options.push(
         entry(
-          o.instanceUuid,
-          o.title,
-          [o.venue, o.lotteryTime + ' 出签'].filter(Boolean).join(' · '),
+          draw.instanceUuid,
+          draw.title,
+          [draw.venue, draw.lotteryTime + ' 出签'].filter(Boolean).join(' · '),
           info,
           [],
         ),
       )
     }
-  } else if (q.action === 'mine' || q.action === 'drafts') {
-    if (q.area === 'sport') {
-      for (const o of list.parse(data.webOnly ? data.orders : data))
+  } else if (request.action === 'mine' || request.action === 'drafts') {
+    if (request.area === 'sport') {
+      for (const order of list.parse(data.webOnly ? data.orders : data))
         options.push(
           entry(
-            o.resvUuid,
-            o.sceneName || '体育场馆',
-            String(o.resvTime ?? ''),
-            '订单 ' + o.resvUuid + ' · 状态 ' + (o.resvStatusName ?? o.resvStatus ?? '待核对'),
-            data.webOnly || o.webOnly ? [] : ['cancel'],
+            order.resvUuid,
+            order.sceneName || '体育场馆',
+            sportsOrderTime(order.resvTime),
+            '订单 ' + order.resvUuid + ' · 状态 ' + (order.resvStatusName ?? order.resvStatus ?? '待核对'),
+            data.webOnly || order.webOnly ? [] : ['cancel'],
           ),
         )
       if (options.length === 50) message = '只显示最近 50 条记录。'
       if (data.webOnly || data.some((item: any) => item.webOnly))
         message = '已读取学校页面的预约记录。取消操作请在该页面核对并完成。'
-    } else if (q.area === 'space') {
-      for (const o of list.parse(data.orders)) {
-        const room = o.resvDevInfoList?.[0] ?? o
+    } else if (request.area === 'space') {
+      for (const order of list.parse(data.orders)) {
+        const room = order.resvDevInfoList?.[0] ?? order
         const states = [
           '预约成功',
           '未开始',
@@ -142,10 +167,10 @@ export function project(q: Query, data: any): Search {
         ]
         options.push(
           entry(
-            o.uuid ?? o.resvId,
-            room.devName || room.roomName || o.kindName || '研讨间',
-            windows(o.resvBeginTime, o.resvEndTime),
-            [o.resvId, states.filter((_, i) => o.resvStatus & (1 << i)).join('、')]
+            order.uuid ?? order.resvId,
+            room.devName || room.roomName || order.kindName || '研讨间',
+            windows(order.resvBeginTime, order.resvEndTime),
+            [order.resvId, states.filter((_, i) => order.resvStatus & (1 << i)).join('、')]
               .filter(Boolean)
               .join(' · '),
             ['cancel'],
@@ -154,51 +179,59 @@ export function project(q: Query, data: any): Search {
       }
       if (data.total > options.length)
         message = '共 ' + data.total + ' 条，仅显示最近 ' + options.length + ' 条。'
-    } else if (q.area === 'seat') {
-      for (const b of list.parse(data.bookings))
-        options.push(entry(b.id, b.space, b.start + ' – ' + b.end, b.status + ' · ' + b.no, ['cancel']))
-    } else {
-      for (const o of list.parse(data.items)) {
-        const slot = o.records?.[0]
-        const status = String(o.stage)
-        const draft = q.action === 'drafts' && status === 'draft'
+    } else if (request.area === 'seat') {
+      for (const booking of list.parse(data.bookings))
         options.push(
           entry(
-            o.id,
-            o.subject || '活动室申请',
-            slot ? windows(slot.start, slot.end) : String(o.created),
-            (draft ? '草稿' : status === 'pending' ? '申请中' : '已拒绝') + ' · ' + o.id,
+            booking.id,
+            booking.space,
+            booking.start + ' – ' + booking.end,
+            booking.status + ' · ' + booking.no,
+            ['cancel'],
+          ),
+        )
+    } else {
+      for (const application of list.parse(data.items)) {
+        const slot = application.records?.[0]
+        const status = String(application.stage)
+        const draft = request.action === 'drafts' && status === 'draft'
+        options.push(
+          entry(
+            application.id,
+            application.subject || '活动室申请',
+            slot ? windows(slot.start, slot.end) : String(application.created),
+            (draft ? '草稿' : status === 'pending' ? '申请中' : '已拒绝') + ' · ' + application.id,
             draft ? ['remove'] : status === 'pending' ? ['revoke'] : [],
           ),
         )
       }
-      if (q.action === 'mine') message = '活动室接口列出申请中和被拒绝的记录。'
+      if (request.action === 'mine') message = '活动室接口列出申请中和被拒绝的记录。'
     }
-  } else if (q.area === 'sport') {
+  } else if (request.area === 'sport') {
     const seen = new Set<string>()
     const identities = new Map<string, string>()
     // All rows refer to a single Beijing day. Comparing canonical HH:mm
     // also handles future and past dates without parsing each boundary.
     const now = new Date(Date.now() + 28800000).toISOString().slice(0, 16)
-    for (const s of list.parse(data.available)) {
-      if (s.date !== q.date) continue
-      const start = time.parse(s.beginTime),
-        end = time.parse(s.endTime)
-      const title = label.parse(s.sceneName)
-      const court = s.court == null ? undefined : label.parse(s.court)
-      const mode = s.mode ? label.parse(s.mode) : ''
-      if ((q.court && court !== q.court) || (q.start && q.start !== start)) continue
+    for (const slot of list.parse(data.available)) {
+      if (slot.date !== request.date) continue
+      const start = time.parse(slot.beginTime),
+        end = time.parse(slot.endTime)
+      const title = label.parse(slot.sceneName)
+      const court = slot.court == null ? undefined : label.parse(slot.court)
+      const mode = slot.mode ? label.parse(slot.mode) : ''
+      if ((request.court && court !== request.court) || (request.start && request.start !== start)) continue
       const target: CourtTarget = {
         court,
         mode,
-        siteId: s.siteId == null ? undefined : safeId.parse(s.siteId),
-        sessionId: s.sessionId == null ? undefined : safeId.parse(s.sessionId),
+        siteId: slot.siteId == null ? undefined : safeId.parse(slot.siteId),
+        sessionId: slot.sessionId == null ? undefined : safeId.parse(slot.sessionId),
       }
       if (court) {
         const group = JSON.stringify([title, mode])
         const grid: SportGrid = grids.get(group) ?? { title, mode, courts: [], periods: [] }
         const key = JSON.stringify([group, court])
-        const identity = JSON.stringify([s.sceneUuid, target.siteId])
+        const identity = JSON.stringify([slot.sceneUuid, target.siteId])
         const previous = identities.get(key)
         check(!previous || previous === identity, '同名场地无法唯一识别，请在校方页面核对。')
         if (!previous) {
@@ -209,11 +242,11 @@ export function project(q: Query, data: any): Search {
         if (!grid.periods.includes(period)) grid.periods.push(period)
         grids.set(group, grid)
       }
-      if (s.blocked || start >= end || q.date + 'T' + end <= now) continue
-      const key = JSON.stringify([s.sceneUuid, mode, court, start, end])
+      if (slot.blocked || start >= end || request.date + 'T' + end <= now) continue
+      const key = JSON.stringify([slot.sceneUuid, mode, court, start, end])
       if (seen.has(key)) continue
       seen.add(key)
-      const started = q.date + 'T' + start <= now
+      const started = request.date + 'T' + start <= now
       const info = [
         mode,
         started ? '已开始，请在官网核对能否入场' : '',
@@ -223,9 +256,9 @@ export function project(q: Query, data: any): Search {
         .join(' · ')
       options.push({
         ...entry(
-          s.sceneUuid,
+          slot.sceneUuid,
           title,
-          q.date + ' · ' + start + ' – ' + end + (court ? ' · ' + court : ''),
+          request.date + ' · ' + start + ' – ' + end + (court ? ' · ' + court : ''),
           info,
           ['sport'],
           { start, end, court, mode, started },
@@ -240,19 +273,19 @@ export function project(q: Query, data: any): Search {
         (a.row.title === b.row.title ? 0 : compareVenue(a.row.title, b.row.title)) ||
         compareCourt(a.row.court ?? '', b.row.court ?? ''),
     )
-    for (const l of q.court || q.start ? [] : list.parse(data.lottery ?? []))
-      for (const p of list.parse(l.plans)) {
-        if (list.parse(p.dates).some((d) => d.date === q.date && d.unAvailableStatus === 0)) {
+    for (const lottery of request.court || request.start ? [] : list.parse(data.lottery ?? []))
+      for (const plan of list.parse(lottery.plans)) {
+        if (list.parse(plan.dates).some((d) => d.date === request.date && d.unAvailableStatus === 0)) {
           options.push(
             entry(
-              p.lotteryUuid,
-              p.title,
-              q.date + ' · ' + l.sceneName,
-              '抽签 · ' + (p.venue || p.ident || ''),
+              plan.lotteryUuid,
+              plan.title,
+              request.date + ' · ' + lottery.sceneName,
+              '抽签 · ' + (plan.venue || plan.ident || ''),
               ['lottery'],
             ),
           )
-          options.at(-1)!.instance = p.instance
+          options.at(-1)!.instance = plan.instance
         }
       }
     if (data.errors?.length) {
@@ -263,54 +296,56 @@ export function project(q: Query, data: any): Search {
         (missing.length ? missing.join('、') + ' 未能完整加载。' : '部分场馆查询失败。') + '结果可能不完整。'
     } else if (!options.length && !data.partial)
       message =
-        q.court || q.start ? '未查到匹配该场号和时间的可选场次，请检查筛选条件。' : '所查日期暂无可预约时段。'
+        request.court || request.start
+          ? '未查到匹配该场号和时间的可选场次，请检查筛选条件。'
+          : '所查日期暂无可预约时段。'
     if (data.webOnly) message = (message ?? '') + '仅列校方页面的普通时段，抽签请查看「抽签记录」。'
-  } else if (q.area === 'seat') {
+  } else if (request.area === 'seat') {
     for (const lib of list.parse(data.libraries))
-      for (const f of list.parse(lib.floors))
-        for (const s of list.parse(f.sections)) {
-          const active = s.valid && s.segment && s.available > 0
+      for (const floor of list.parse(lib.floors))
+        for (const seat of list.parse(floor.sections)) {
+          const active = seat.valid && seat.segment && seat.available > 0
           options.push(
             entry(
-              s.id,
-              s.name,
-              lib.name + ' · ' + f.name + ' · ' + q.date,
-              s.valid && s.segment ? '空座 ' + s.available + ' / ' + s.total : '暂不可在线预约',
+              seat.id,
+              seat.name,
+              lib.name + ' · ' + floor.name + ' · ' + request.date,
+              seat.valid && seat.segment ? '空座 ' + seat.available + ' / ' + seat.total : '暂不可在线预约',
               active ? ['open'] : [],
             ),
           )
-          Object.assign(options.at(-1)!, { segment: s.segment, from: s.from, to: s.to })
+          Object.assign(options.at(-1)!, { segment: seat.segment, from: seat.from, to: seat.to })
         }
   } else {
-    for (const r of list.parse(data.rooms)) {
-      const space = q.area === 'space'
+    for (const room of list.parse(data.rooms)) {
+      const space = request.area === 'space'
       const slots = space
         ? z
             .array(z.string())
-            .parse(r.available)
+            .parse(room.available)
             .map((v) => v.split('–'))
-        : z.array(z.array(z.string())).parse(r.free[q.date!] ?? [])
-      const title = label.parse(space ? r.devName : r.name)
-      if (!space && q.keyword && ![title, r.location].join(' ').includes(q.keyword)) continue
-      const roomType = space ? label.parse(r.kindName) : ''
+        : z.array(z.array(z.string())).parse(room.free[request.date!] ?? [])
+      const title = label.parse(space ? room.devName : room.name)
+      if (!space && request.keyword && ![title, room.location].join(' ').includes(request.keyword)) continue
+      const roomType = space ? label.parse(room.kindName) : ''
       const detail = space
-        ? roomType + ' · ' + r.minUser + '–' + r.maxUser + ' 人'
-        : (r.location || '') + ' · ' + r.capacity + ' 人'
+        ? roomType + ' · ' + room.minUser + '–' + room.maxUser + ' 人'
+        : (room.location || '') + ' · ' + room.capacity + ' 人'
       for (const pair of slots) {
         const start = hm.parse(pair[0]),
           end = pair[1] === '24:00' ? '23:59' : hm.parse(pair[1])
         if (start >= end) continue
-        const id = safeId.parse(space ? r.devId : r.id)
+        const id = safeId.parse(space ? room.devId : room.id)
         options.push({
           id,
-          min: r.minUser,
-          max: space ? r.maxUser : r.capacity,
-          sysKind: r.sysKind,
+          min: room.minUser,
+          max: space ? room.maxUser : room.capacity,
+          sysKind: room.sysKind,
           row: {
             ref: '',
             title,
             detail,
-            info: q.date + ' · ' + start + ' – ' + end,
+            info: request.date + ' · ' + start + ' – ' + end,
             actions: ['reserve'],
             start,
             end,
@@ -322,12 +357,12 @@ export function project(q: Query, data: any): Search {
   if (data.partial)
     message =
       (message ?? '') +
-      (q.action === 'search'
-        ? q.area === 'sport'
+      (request.action === 'search'
+        ? request.area === 'sport'
           ? '部分场馆或场地未加载，结果可能不完整。请按具体场馆重查。'
           : '结果仅展示部分匹配项，请输入更具体的名称。'
         : '当前仅显示一页记录，请在学校页面查看其余记录。')
-  if (q.area === 'space' && data.failed)
+  if (request.area === 'space' && data.failed)
     message = data.failed + ' 类房间未返回可核对的时段，已显示其他类型的结果。'
   return { options, message, ...(grids.size ? { grids: [...grids.values()] } : {}) }
 }
@@ -337,29 +372,35 @@ export class Reservations {
   constructor(portal: Portal) {
     this.access = new VenueAccess(portal)
   }
-  async query(q: Query, signal: AbortSignal): Promise<Search> {
-    check(q.area !== 'course', '请选择场馆。')
-    if (q.action === 'search') {
-      const date = day.parse(q.date)
+  async query(request: Query, signal: AbortSignal): Promise<Search> {
+    check(request.area !== 'course', '请选择场馆。')
+    if (request.action === 'search') {
+      const date = day.parse(request.date)
       check(date >= beijing(), '不能查询过去的日期。')
-      if (q.area === 'seat') check(date <= beijing(1), '自习座位仅支持今天和明天。')
+      if (request.area === 'seat') check(date <= beijing(1), '自习座位仅支持今天和明天。')
     }
-    return project(q, await this.access.read(q, signal))
+    return project(request, await this.access.read(request, signal))
   }
-  async change(q: Query, o: Option, c: Change, commit: boolean, s: AbortSignal): Promise<string> {
-    if (commit && c.operation === 'reserve') {
-      const fresh = await this.query(q, s)
+  async change(
+    request: Query,
+    option: Option,
+    change: Change,
+    commit: boolean,
+    signal: AbortSignal,
+  ): Promise<string> {
+    if (commit && change.operation === 'reserve') {
+      const fresh = await this.query(request, signal)
       const match = fresh.options?.find(
         (live) =>
-          live.id === o.id &&
-          live.row.title === o.row.title &&
-          live.row.detail === o.row.detail &&
-          live.row.start! <= c.start! &&
-          live.row.end! >= c.end!,
+          live.id === option.id &&
+          live.row.title === option.row.title &&
+          live.row.detail === option.row.detail &&
+          live.row.start! <= change.start! &&
+          live.row.end! >= change.end!,
       )
       check(match, '房间或时段已变化，请重新查询。')
-      o = match
+      option = match
     }
-    return this.access.change(q, o, c, commit, s)
+    return this.access.change(request, option, change, commit, signal)
   }
 }

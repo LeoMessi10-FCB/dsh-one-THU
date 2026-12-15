@@ -8,7 +8,14 @@ const source = 'THU选课社区贡献者 · https://thubook.help/thucourse/ · C
 const clean = (x: unknown) => (typeof x === 'string' ? x.trim() : '')
 const key = (x: unknown) => clean(x).replace(/\s+/g, '').replace(/（/g, '(').replace(/）/g, ')')
 const round = (x: number) => Math.round(x * 100) / 100
-type Entry = { sqid: string; name: string; department: string; teacher: string; mean: number; count: number }
+type Entry = {
+  communityId: string
+  name: string
+  department: string
+  teacher: string
+  mean: number
+  count: number
+}
 let saved: { until: number; rows: Entry[] } | undefined
 
 async function readIndex(signal: AbortSignal) {
@@ -30,13 +37,13 @@ async function readIndex(signal: AbortSignal) {
   const data = JSON.parse(Buffer.concat(chunks).toString('utf8')).courses
   const rows: Entry[] = []
   const seen = new Set<string>()
-  for (const v of Object.values(data) as Record<string, unknown>[]) {
-    const id = String(v.sqid ?? ''),
-      name = key(v.kcm),
-      teacher = clean(v.jsm),
-      department = clean(v.kkdw)
-    const mean = Number(v.avg),
-      count = Number(v.count)
+  for (const entry of Object.values(data) as Record<string, unknown>[]) {
+    const id = String(entry.sqid ?? ''),
+      name = key(entry.kcm),
+      teacher = clean(entry.jsm),
+      department = clean(entry.kkdw)
+    const mean = Number(entry.avg),
+      count = Number(entry.count)
     check(
       name &&
         name.length <= 160 &&
@@ -53,7 +60,7 @@ async function readIndex(signal: AbortSignal) {
       '社区评分数据无法核对。',
     )
     seen.add(id)
-    rows.push({ sqid: id, name, teacher, department, mean: round(mean), count })
+    rows.push({ communityId: id, name, teacher, department, mean: round(mean), count })
   }
   check(rows.length, '社区未返回评分索引。')
   signal.throwIfAborted()
@@ -144,13 +151,13 @@ async function officialRatings(
   semester: string,
   code: string,
   name: string,
-  s: AbortSignal,
+  signal: AbortSignal,
 ) {
   const base = '/xkBks.xgpg_xspjyxkt.do?cm=xgpg_qbkcmycdzb'
   const suffix = '&p_xnxq=' + semester + '&p_xslb=bks'
   const query = { query_kch: code, query_kcm: '', query_jsm: '', query_kkdwnm: '', page: '1', rows: '100' }
   const read = (path: string, form?: Record<string, string>) =>
-    courses.portal.text('course', path, s, { form, gbk: true, timeout: 9000 })
+    courses.portal.text('course', path, signal, { form, gbk: true, timeout: 9000 })
   const view = await read(base + 'Show' + suffix + '&' + new URLSearchParams(query))
   check(
     !/尚未登录|请重新登录|登录超时|accessDenied|无权访问|未开放/.test(view),
@@ -183,18 +190,18 @@ export class RatingsReader {
   remember(owner: object, semester: string, rows: Row[]) {
     this.last.set(owner, { semester, until: Date.now() + 1800000, rows })
   }
-  private async instructor(courses: Courses, owner: object, q: Query, s: AbortSignal) {
-    const { semester, courseCode, section } = q
+  private async instructor(courses: Courses, owner: object, request: Query, signal: AbortSignal) {
+    const { semester, courseCode, section } = request
     if (!section) return
     check(courseCode && semester, '查询指定教学班需要学期和课号。')
-    const match = (r: Row) =>
-      r.course?.code === courseCode && r.course.seq === section && key(r.title) === key(q.keyword)
+    const match = (row: Row) =>
+      row.course?.code === courseCode && row.course.seq === section && key(row.title) === key(request.keyword)
     const last = this.last.get(owner)
     let rows = last && last.semester === semester && last.until > Date.now() ? last.rows.filter(match) : []
     if (!rows.length) {
       const result = await courses.query(
-        { area: 'course', action: 'search', semester, keyword: courseCode, by: 'kch' },
-        s,
+        { area: 'course', action: 'search', semester, keyword: courseCode, by: 'code' },
+        signal,
       )
       rows = result.rows?.filter(match) ?? []
     }
@@ -205,13 +212,13 @@ export class RatingsReader {
     )
     return teacher
   }
-  async query(courses: Courses, q: Query, s: AbortSignal, owner: object) {
-    const name = q.keyword
-    check(name && q.area === 'course', '评分查询需要课程全名。')
-    s.throwIfAborted()
-    const semester = q.semester
-    const teacher = await this.instructor(courses, owner, q, s)
-    let code = q.courseCode
+  async query(courses: Courses, request: Query, signal: AbortSignal, owner: object) {
+    const name = request.keyword
+    check(name && request.area === 'course', '评分查询需要课程全名。')
+    signal.throwIfAborted()
+    const semester = request.semester
+    const teacher = await this.instructor(courses, owner, request, signal)
+    let code = request.courseCode
     const notes: string[] = []
     const official = async () => {
       if (!semester) {
@@ -219,9 +226,12 @@ export class RatingsReader {
         return []
       }
       if (!code) {
-        const result = await courses.query({ area: 'course', action: 'search', semester, keyword: name }, s)
+        const result = await courses.query(
+          { area: 'course', action: 'search', semester, keyword: name },
+          signal,
+        )
         const codes = new Set(
-          result.rows?.filter((r) => key(r.title) === key(name)).map((r) => r.course!.code),
+          result.rows?.filter((row) => key(row.title) === key(name)).map((row) => row.course!.code),
         )
         check(codes.size === 1 && (result.pages ?? 1) === 1, '请查课后提供准确的 courseCode 以核对官方教评。')
         code = [...codes][0]
@@ -230,8 +240,8 @@ export class RatingsReader {
       const id = [semester, code, key(name)].join('/')
       const cached = this.cache.get(id)
       if (cached && cached.until > Date.now()) return cached.rows
-      const rows = await officialRatings(courses, semester, code, name, s)
-      s.throwIfAborted()
+      const rows = await officialRatings(courses, semester, code, name, signal)
+      signal.throwIfAborted()
       if (!rows.length) {
         notes.push('学校没有返回该课程的教评记录。')
         return rows
@@ -240,15 +250,15 @@ export class RatingsReader {
       this.cache.set(id, { until: Date.now() + 600000, rows })
       return rows
     }
-    const [school, publicData] = await Promise.allSettled([official(), communityRatings(name, s)])
-    s.throwIfAborted()
+    const [school, publicData] = await Promise.allSettled([official(), communityRatings(name, signal)])
+    signal.throwIfAborted()
     if (school.status === 'rejected') notes.push('官方教评不可用。' + message(school.reason))
     if (publicData.status === 'rejected') notes.push('社区评分暂时无法读取，请稍后再查。')
     else if (!publicData.value.length) notes.push('社区暂无同名课程评分。')
     const ratings: Ratings = {
       name,
       teacher,
-      section: q.section,
+      section: request.section,
       code,
       semester,
       official: school.status === 'fulfilled' ? forInstructor(school.value, teacher, '校方教评', notes) : [],

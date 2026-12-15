@@ -99,7 +99,14 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
       try {
         check(exec.agent, '请在当前会话中操作。')
         const { rows, ...result } = await board.read(exec.agent, args, exec.signal, 'chat')
-        if (result.ratings) return JSON.stringify({ ...result.ratings, scale: { official: 7, community: 5 } })
+        if (result.ratings) {
+          const { community, ...ratings } = result.ratings
+          return JSON.stringify({
+            ...ratings,
+            community: community.map(({ communityId, ...entry }) => ({ ...entry, sqid: communityId })),
+            scale: { official: 7, community: 5 },
+          })
+        }
         return JSON.stringify({
           ...result,
           rows: rows?.map(({ course, ...r }) => {
@@ -117,7 +124,7 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
                 actions,
               }
             }
-            return { ...r, ref: r.actions.length ? r.ref : undefined, flag: course?.flag, rank: course?.zy }
+            return { ...r, ref: r.actions.length ? r.ref : undefined, flag: course?.flag, rank: course?.rank }
           }),
         })
       } catch (e) {
@@ -128,7 +135,7 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
   ctx.tools.register({
     name: 'one_thu_action',
     description:
-      '仅用本对话one_thu_search返回的ref和actions，本人逐次批准，未知结果勿重试。每次1项，enroll至多12项，填flag(bx必修/xx限选/rx任选/ty体育)和rank(1–3)。reserve填start/end(HH:mm)及members或活动信息。sport复核并打开官网，guide/open打开入口/选座，均不代提交。drop退课，remove删草稿，revoke撤销并删草稿。',
+      '仅用本对话one_thu_search返回的ref和actions，本人逐次批准，未知结果勿重试。每次1项，enroll至多12项，填flag(required必修/restricted限选/elective任选/sports体育)和rank(1–3)，类别未知先问本人。reserve填start/end(HH:mm)及members或活动信息。sport复核并打开官网，guide/open打开入口/选座，均不代提交。drop退课，remove删草稿，revoke撤销并删草稿。',
     parameters: toolSchema(mutation),
     output,
     async execute(args: unknown, exec: Execution) {
@@ -136,9 +143,9 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
       let ticket: string | undefined
       try {
         check(agent && callId, '需要交互式会话。')
-        const p = await board.prepare(agent, args, signal)
-        ticket = p.ticket
-        const reason = [p.preview, ...p.lines].join(' ｜ ')
+        const preview = await board.prepare(agent, args, signal)
+        ticket = preview.ticket
+        const reason = [preview.preview, ...preview.lines].join(' ｜ ')
         const decision = await ctx.approval.request({
           agent,
           signal,
@@ -148,8 +155,12 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
         })
         if (decision !== 'allowed-once') return '未获得本人本次批准，未执行。'
         signal.throwIfAborted()
-        const r = await board.confirm(agent, ticket, signal)
-        return JSON.stringify({ message: r.message, lines: r.lines, uncertain: r.uncertain })
+        const receipt = await board.confirm(agent, ticket, signal)
+        return JSON.stringify({
+          message: receipt.message,
+          lines: receipt.lines,
+          uncertain: receipt.uncertain,
+        })
       } catch (e) {
         throw Error(message(e))
       } finally {
@@ -166,12 +177,12 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
     async execute(args: unknown, exec: Execution) {
       try {
         check(exec.agent, '请在当前会话中操作。')
-        const r = await campusQueryWithSession(args, exec.signal)
+        const result = await campusQueryWithSession(args, exec.signal)
         return JSON.stringify({
-          ...r,
-          entries: r.entries.slice(0, 60),
-          total: r.entries.length,
-          more: r.entries.length > 60 ? '请在面板查看完整结果。' : undefined,
+          ...result,
+          entries: result.entries.slice(0, 60),
+          total: result.entries.length,
+          more: result.entries.length > 60 ? '请在面板查看完整结果。' : undefined,
         })
       } catch (e) {
         throw Error(message(e))

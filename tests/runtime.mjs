@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto'
 import { build } from 'esbuild'
 import { mkdir, mkdtemp, unlink } from 'node:fs/promises'
 await mkdir('.smoke', { recursive: true })
 // Never discover the user's saved campus profile during offline unit tests.
 process.env.DSH_HOME = await mkdtemp(new URL('../.smoke/empty-', import.meta.url))
-const outfile = '.smoke/runtime-' + process.pid + '.mjs'
+// A second build in the same process must not reuse the first ESM cache entry.
+const outfile = '.smoke/runtime-' + randomUUID() + '.mjs'
 await build({
   stdin: {
     contents: [

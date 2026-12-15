@@ -10,7 +10,7 @@ const row = (code, seq = '01') => ({
   info: '可选',
   detail: code + ' / ' + seq,
   actions: ['enroll'],
-  course: { code, seq, spans: [{ day: 1, begin: 480, end: 575 }], name: '课程' + code, flag: 'bx' },
+  course: { code, seq, spans: [{ day: 1, begin: 480, end: 575 }], name: '课程' + code, flag: 'required' },
 })
 const login = { area: 'course', action: 'status' }
 const fixture = async () => {
@@ -46,8 +46,8 @@ test('batch previews clashes, stops on unknown, rejects replay and stale rows', 
   assert.equal(r.uncertain, true)
   assert.equal(r.completed.length, 1)
   assert.deepEqual(written, [
-    [q.semester, '1001', 'enroll', 'bx', 1, false],
-    [q.semester, '1002', 'enroll', 'bx', 2, false],
+    [q.semester, '1001', 'enroll', 'required', 1, false],
+    [q.semester, '1002', 'enroll', 'required', 2, false],
   ])
   await assert.rejects(board.confirm(owner, p.ticket, signal))
   await assert.rejects(board.prepare(owner, change, signal))

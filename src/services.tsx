@@ -25,7 +25,7 @@ type Props = {
   mode: 'study' | 'life'
   active: boolean
   connected: boolean
-  load: (q: CampusQuery) => Promise<CampusResult>
+  load: (request: CampusQuery) => Promise<CampusResult>
 }
 
 export function Services({ mode, active, connected, load }: Props) {
@@ -54,16 +54,16 @@ export function Services({ mode, active, connected, load }: Props) {
     setResult(undefined)
     setFailure(undefined)
   }
-  async function query(q: CampusQuery, caption = '') {
+  async function query(request: CampusQuery, caption = '') {
     if (working.current) return
     working.current = true
     setBusy(true)
-    setTopic(q.topic)
-    setScope(q)
+    setTopic(request.topic)
+    setScope(request)
     setCaption(caption)
     clear()
     try {
-      if (q.topic === 'card') {
+      if (request.topic === 'card') {
         if (!threshold || Number(threshold) < 0 || Number(threshold) > 99999)
           throw Error('请输入 0 到 99999 元之间的预警线。')
         try {
@@ -72,15 +72,15 @@ export function Services({ mode, active, connected, load }: Props) {
         last.current = Date.now()
       }
       const data = await load({
-        ...q,
-        ...(q.topic === 'agenda'
+        ...request,
+        ...(request.topic === 'agenda'
           ? { date, rain, oj }
-          : q.topic === 'card'
+          : request.topic === 'card'
             ? { threshold: Number(threshold) }
             : {}),
       })
       setResult(data)
-      if (q.topic === 'card') setBalance(data.balance)
+      if (request.topic === 'card') setBalance(data.balance)
     } catch (e) {
       setFailure(e as Error)
     } finally {

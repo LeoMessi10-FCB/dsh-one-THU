@@ -1,11 +1,11 @@
 import { load } from 'cheerio/slim'
 import iconv from 'iconv-lite'
-import { check, type Query, type Choice } from './input.ts'
+import { check, courseFormCodes, type Query, type Choice } from './input.ts'
 import {
-  flags,
+  courseCategories,
   rankName,
   type Course,
-  type Flag,
+  type CourseCategory,
   type Result,
   type Op,
   type Span,
@@ -25,16 +25,16 @@ const clock = [
 ]
 export function periods(time: string): Span[] {
   const result = new Map<number, Span>()
-  for (const m of time.matchAll(/(?:^|[^0-9])([1-7])\s*[-—–]\s*([1-6])\s*[(（][^)）]*[)）]/g)) {
-    const [begin, end] = clock[Number(m[2]) - 1]
-    result.set(+m[1] * 1440 + begin, { day: +m[1], begin, end })
+  for (const match of time.matchAll(/(?:^|[^0-9])([1-7])\s*[-—–]\s*([1-6])\s*[(（][^)）]*[)）]/g)) {
+    const [begin, end] = clock[Number(match[2]) - 1]
+    result.set(+match[1] * 1440 + begin, { day: +match[1], begin, end })
   }
-  for (const m of time.matchAll(
+  for (const match of time.matchAll(
     /(?:周|星期)([一二三四五六日天])\s*(\d{1,2}):(\d{2})\s*[-至–]\s*(\d{1,2}):(\d{2})/g,
   )) {
-    const day = '一二三四五六日'.indexOf(m[1]) + 1 || 7
-    const begin = +m[2] * 60 + +m[3],
-      end = +m[4] * 60 + +m[5]
+    const day = '一二三四五六日'.indexOf(match[1]) + 1 || 7
+    const begin = +match[2] * 60 + +match[3],
+      end = +match[4] * 60 + +match[5]
     if (begin < end && end <= 1440) result.set(day * 1440 + begin, { day, begin, end })
   }
   return [...result.values()]
@@ -44,8 +44,11 @@ export function encodeSchool(value: string) {
   check(iconv.decode(bytes, 'gbk') === value, '关键词中含教务系统无法编码的字符。')
   return Array.from(bytes, (b) => '%' + b.toString(16).padStart(2, '0').toUpperCase()).join('')
 }
-const category = (s: string): Flag =>
-  /体育/.test(s) ? 'ty' : /必修/.test(s) ? 'bx' : /限选/.test(s) ? 'xx' : 'rx'
+// Registration restrictions and departments are never evidence of category.
+function category(label: string): CourseCategory | undefined {
+  const value = label.replace(/\s/g, '').replace(/课程?$/, '')
+  return (Object.keys(courseCategories) as CourseCategory[]).find((key) => courseCategories[key] === value)
+}
 function documentFor(body: string, semester: string) {
   const $ = load(body)
   const term = $('input[name=p_xnxq]').attr('value')
@@ -88,29 +91,41 @@ export function courseList(html: string, semester: string, selected: boolean): R
     const teacher = field(/教师/, selected ? 7 : 5)
     const credits = Number.parseFloat(field(/学分/, selected ? 8 : 4)) || 0
     const flag = category(
-      selected ? cells[1] || '体育' : field(/课程属性|课程类别/, 11) + ' ' + (cells[0] || ''),
+      field(/^(?:课程属性|课程类别|选课类别|课程性质)$/, header.length ? -1 : selected ? 1 : 11),
     )
+    const restriction = selected ? '' : field(/^选课文字说明$/, -1).slice(0, 140)
     const course: Course = { code, seq, name, teacher, credits, time, flag, spans: periods(time) }
     const actions: Op[] = []
     let info: string
     if (selected) {
       const rank = field(/志愿/, 2)
-      const n = rank.match(/第\s*([一二三123])\s*志愿/)?.[1]
-      course.zy = /优先/.test(rank) ? 0 : n ? Number(n) || ' 一二三'.indexOf(n) : null
+      const rankDigit = rank.match(/第\s*([一二三123])\s*志愿/)?.[1]
+      course.rank = /优先/.test(rank)
+        ? 0
+        : rankDigit
+          ? Number(rankDigit) || ' 一二三'.indexOf(rankDigit)
+          : null
       course.locked = !key || input.is('[disabled]') || /不可退/.test(cells[0])
       if (!course.locked) actions.push('drop')
-      if (course.zy) actions.push('rank')
-      info = [flags[flag], rankName(course.zy), course.locked ? '不可退选' : ''].filter(Boolean).join(' · ')
+      if (course.rank) actions.push('rank')
+      info = [
+        flag ? courseCategories[flag] : '类别待核对',
+        rankName(course.rank),
+        course.locked ? '不可退选' : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
     } else {
       course.capacity = num(field(/本科.*容量|^容量$/, 6))
       course.remaining = num(field(/本科.*余量|^余量$/, 7))
       info = '余量 ' + (course.remaining ?? '待核对') + ' / ' + (course.capacity ?? '待核对')
+      if (!flag) info += ' · 请选择类别'
       actions.push('enroll')
     }
     rows.push({
       ref: '',
       title: name,
-      detail: [code + ' / ' + seq, teacher, credits + ' 学分', time].filter(Boolean).join(' · '),
+      detail: [code + ' / ' + seq, teacher, credits + ' 学分', time, restriction].filter(Boolean).join(' · '),
       info,
       course,
       actions,
@@ -127,68 +142,76 @@ export function courseList(html: string, semester: string, selected: boolean): R
 }
 
 const enrollFields = {
-  bx: ['saveBxKc', 'p_bxk_id', 'p_bxk_xkzy'],
-  xx: ['saveXxKc', 'p_xxk_id', 'p_xxk_xkzy'],
-  rx: ['saveRxKc', 'p_rx_id', 'p_rx_xkzy'],
-  ty: ['saveTyKc', 'p_rxTy_id', 'p_rxTy_xkzy'],
+  required: ['saveBxKc', 'p_bxk_id', 'p_bxk_xkzy'],
+  restricted: ['saveXxKc', 'p_xxk_id', 'p_xxk_xkzy'],
+  elective: ['saveRxKc', 'p_rx_id', 'p_rx_xkzy'],
+  sports: ['saveTyKc', 'p_rxTy_id', 'p_rxTy_xkzy'],
 }
-const mineUrl = (sem: string) => registration + '?m=yxSearchTab&tokenPriFlag=yx&p_xnxq=' + sem
+const mineUrl = (semester: string) => registration + '?m=yxSearchTab&tokenPriFlag=yx&p_xnxq=' + semester
 export class Courses {
   constructor(readonly portal: Portal) {}
   async close() {
     await this.portal.close()
   }
-  async query(q: Query, s: AbortSignal): Promise<Result> {
-    check(q.semester, '请选择学期。')
-    let url = mineUrl(q.semester)
-    if (q.action === 'search') {
-      check(q.keyword, '请填写课程名称、课号或教师。')
-      const key = { kcm: 'p_kcm', teacher: 'p_zjjsxm', kch: 'p_kch' }[q.by ?? 'kcm']
+  async query(request: Query, signal: AbortSignal): Promise<Result> {
+    check(request.semester, '请选择学期。')
+    let url = mineUrl(request.semester)
+    if (request.action === 'search') {
+      check(request.keyword, '请填写课程名称、课号或教师。')
+      const key = { name: 'p_kcm', teacher: 'p_zjjsxm', code: 'p_kch' }[request.by ?? 'name']
       const filter = ['p_kch', 'p_kcm', 'p_zjjsxm'].map(
-        (name) => name + '=' + (name === key ? encodeSchool(q.keyword!) : ''),
+        (name) => name + '=' + (name === key ? encodeSchool(request.keyword!) : ''),
       )
       url =
         catalog +
         '?m=kkxxSearch&p_xnxq=' +
-        q.semester +
+        request.semester +
         '&' +
         filter.join('&') +
         '&p_bkskyl_ig=' +
-        (q.available ? '0' : '') +
+        (request.available ? '0' : '') +
         '&page=' +
-        (q.page ?? 1)
+        (request.page ?? 1)
     }
-    const data = await this.portal.text('course', url, s, { gbk: true })
-    return courseList(data, q.semester, q.action !== 'search')
+    const data = await this.portal.text('course', url, signal, { gbk: true })
+    return courseList(data, request.semester, request.action !== 'search')
   }
-  async change(sem: string, c: Course, op: Op, item: Choice, waitlist: boolean, s: AbortSignal) {
-    const id = [sem, c.code, c.seq, ''].join(';')
-    let before = mineUrl(sem)
-    const form: Record<string, string> = { p_xnxq: sem, page: '', tokenPriFlag: 'yx' }
-    if (op === 'enroll') {
+  async change(
+    semester: string,
+    course: Course,
+    operation: Op,
+    item: Choice,
+    waitlist: boolean,
+    signal: AbortSignal,
+  ) {
+    const id = [semester, course.code, course.seq, ''].join(';')
+    let before = mineUrl(semester)
+    const form: Record<string, string> = { p_xnxq: semester, page: '', tokenPriFlag: 'yx' }
+    if (operation === 'enroll') {
       check(item.flag && item.rank, '请选择类别与志愿。')
-      const [m, target, priority] = enrollFields[item.flag]
-      before = registration + '?m=' + item.flag + 'Search&tokenPriFlag=' + item.flag + '&p_xnxq=' + sem
-      Object.assign(form, { m, tokenPriFlag: item.flag, [target]: id, [priority]: String(item.rank) })
-      if (item.flag === 'rx') {
+      const formCode = courseFormCodes[item.flag]
+      const [method, target, priority] = enrollFields[item.flag]
+      before = registration + '?m=' + formCode + 'Search&tokenPriFlag=' + formCode + '&p_xnxq=' + semester
+      Object.assign(form, { m: method, tokenPriFlag: formCode, [target]: id, [priority]: String(item.rank) })
+      if (item.flag === 'elective') {
         Object.assign(form, { is_zyrxk: '1', p_rxklxm: '' })
         before += '&is_zyrxk=1'
       }
-      if (item.flag === 'ty') form.rxTyType = ''
-    } else if (op === 'drop')
+      if (item.flag === 'sports') form.rxTyType = ''
+    } else if (operation === 'drop')
       Object.assign(form, { m: 'deleteYxk', p_del_id: id, tk: '', jhzy_kch: '', jhzy_kxh: '', jhzy_zy: '' })
     else {
-      check(op === 'rank' && item.rank, '无效的志愿操作。')
+      check(operation === 'rank' && item.rank, '无效的志愿操作。')
       Object.assign(form, {
         m: 'changeZY',
         tk: '',
-        jhzy_kch: c.code,
-        jhzy_kxh: c.seq,
+        jhzy_kch: course.code,
+        jhzy_kxh: course.seq,
         jhzy_zy: String(item.rank),
       })
     }
     const post = async (page: string, fields: Record<string, string>) => {
-      const $ = documentFor(page, sem)
+      const $ = documentFor(page, semester)
       const token = $('input[name=token]').first().attr('value')
       check(token, '未读取到有效的教务表单。')
       if (fields.m === 'deleteYxk')
@@ -198,11 +221,11 @@ export class Courses {
             .some((x) => $(x).attr('value') === id),
           '当前课程不能退选。',
         )
-      return this.portal.text('course', registration, s, { form: { ...fields, token }, gbk: true })
+      return this.portal.text('course', registration, signal, { form: { ...fields, token }, gbk: true })
     }
-    const page = await this.portal.text('course', before, s, { gbk: true })
+    const page = await this.portal.text('course', before, signal, { gbk: true })
     let receipt = await post(page, form)
-    if (op === 'enroll' && receipt.includes('是否排队') && receipt.includes('saveBksKcDl')) {
+    if (operation === 'enroll' && receipt.includes('是否排队') && receipt.includes('saveBksKcDl')) {
       check(waitlist, '未授权候补，已停止。')
       receipt = await post(receipt, { ...form, m: 'saveBksKcDl' })
     }
@@ -212,23 +235,25 @@ export class Courses {
       !/失败|冲突|不允许|未成功|拒绝|不能|不符合|无效|已满|不足|过期/.test(msg),
       '教务未接受操作，请核对课程状态和学校提示。',
     )
-    if (op === 'rank') {
-      const updated = await this.query({ area: 'course', action: 'mine', semester: sem }, s)
+    if (operation === 'rank') {
+      const updated = await this.query({ area: 'course', action: 'mine', semester: semester }, signal)
       check(
         updated.rows?.some(
-          (r) =>
-            r.course?.code === c.code && Number(r.course.seq) === Number(c.seq) && r.course.zy === item.rank,
+          (row) =>
+            row.course?.code === course.code &&
+            Number(row.course.seq) === Number(course.seq) &&
+            row.course.rank === item.rank,
         ),
         '志愿回查未确认。',
       )
       return '志愿已调整'
     }
-    if (op === 'enroll' && waitlist && /^(?:加入队列成功|已加入候补队列)[。！!]*$/.test(msg))
+    if (operation === 'enroll' && waitlist && /^(?:加入队列成功|已加入候补队列)[。！!]*$/.test(msg))
       return '已加入候补'
     check(
-      (op === 'drop' ? /^(?:该课程)?(?:退选|退课|删除)成功[。！!]*$/ : /^选课成功[。！!]*$/).test(msg),
+      (operation === 'drop' ? /^(?:该课程)?(?:退选|退课|删除)成功[。！!]*$/ : /^选课成功[。！!]*$/).test(msg),
       '教务没有返回明确的成功回执，请先核对已选课程。',
     )
-    return op === 'drop' ? '已退选' : '选课成功'
+    return operation === 'drop' ? '已退选' : '选课成功'
   }
 }

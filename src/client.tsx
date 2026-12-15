@@ -5,7 +5,7 @@ import { Services } from './services.tsx'
 import type { CampusResult } from './shared.ts'
 import {
   beijing,
-  flags,
+  courseCategories,
   operations,
   titles,
   semester,
@@ -17,7 +17,7 @@ import {
   type Area,
   type Row,
   type Op,
-  type Flag,
+  type CourseCategory,
   type Result,
   type Ratings,
 } from './shared.ts'
@@ -79,8 +79,8 @@ function Gate() {
   )
 }
 
-type ModalState = { op: Op; row?: Row; plan?: Result }
-type Draft = { row: Row; flag: Flag; rank: number }
+type ModalState = { operation: Op; row?: Row; plan?: Result }
+type Draft = { row: Row; flag?: CourseCategory; rank: number }
 type Mode = 'catalog' | 'search' | 'mine' | 'drafts' | 'lotteries' | 'timetable'
 const tips = {
   course: '先完成校园登录。已保留登录时可直接查询。选课前可核对课序号、志愿和时间冲突。',
@@ -136,9 +136,9 @@ async function call<T = Result>(method: string, params: unknown): Promise<T> {
 function Dialog({ children, close }: { children: React.ReactNode; close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
-    const d = ref.current!
-    d.showModal()
-    return () => d.close()
+    const dialog = ref.current!
+    dialog.showModal()
+    return () => dialog.close()
   }, [])
   return (
     <dialog
@@ -188,14 +188,14 @@ function CourseRatings({ data, teacher, close }: { data: Ratings; teacher: strin
         {!data.official.length && <p>暂无可核对的教师分布</p>}
         <h3>本班教师 · 课程社区评分</h3>
         {data.community.map((g) => (
-          <div key={g.sqid} className="ot-department">
+          <div key={g.communityId} className="ot-department">
             <b>
               {g.teacher} · {g.department || '院系未标注'}
             </b>
             <p>
               <strong>{g.mean.toFixed(2)} / 5</strong> · {g.count} 条点评
             </p>
-            <small>社区条目 #{g.sqid}</small>
+            <small>社区条目 #{g.communityId}</small>
           </div>
         ))}
         {data.notes.map((note) => (
@@ -218,10 +218,10 @@ function CourseRatings({ data, teacher, close }: { data: Ratings; teacher: strin
 function Workspace({ area, active }: { area: Area; active: boolean }) {
   const course = area === 'course'
   const [mode, setMode] = useState<Mode>('search')
-  const [sem, setSem] = useState(() => semester())
+  const [selectedSemester, setSelectedSemester] = useState(() => semester())
   const [date, setDate] = useState(() => beijing())
   const [lib, setLib] = useState('35')
-  const [by, setBy] = useState<Query['by']>('kcm')
+  const [by, setBy] = useState<Query['by']>('name')
   const [key, setKey] = useState('')
   const [available, setAvailable] = useState(false)
   const [views, setViews] = useState<Record<number, CourtView>>({})
@@ -241,7 +241,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
   if (!active) return null
   const search = mode === 'search'
   const dates = Array.from({ length: area === 'seat' ? 2 : 7 }, (_, i) => beijing(i))
-  const danger = modal && ['cancel', 'remove', 'revoke', 'drop'].includes(modal.op)
+  const danger = modal && ['cancel', 'remove', 'revoke', 'drop'].includes(modal.operation)
   const tabs: Mode[] = course
     ? ['search', 'mine', 'timetable']
     : area === 'room'
@@ -286,7 +286,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
       const params: Query = {
         action,
         area,
-        ...(course ? { semester: sem } : { date }),
+        ...(course ? { semester: selectedSemester } : { date }),
         ...(action === 'search'
           ? {
               ...(keyword.trim() ? { keyword: keyword.trim() } : {}),
@@ -306,7 +306,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
       const result = await call('query', {
         area: 'course',
         action: 'ratings',
-        semester: sem,
+        semester: selectedSemester,
         keyword: row.title,
         courseCode: row.course!.code,
         section: row.course!.seq,
@@ -319,7 +319,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
     const flag = row.course!.flag
     const rank = !draft.some((d) => d.flag === flag && d.rank === 1)
       ? 1
-      : draft.filter((d) => d.flag === flag && d.rank === 2).length < (flag === 'ty' ? 1 : 2)
+      : draft.filter((d) => d.flag === flag && d.rank === 2).length < (flag === 'sports' ? 1 : 2)
         ? 2
         : 3
     setDraft([...draft, { row, flag, rank }])
@@ -327,10 +327,10 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
   function edit(index: number, patch: Partial<Draft>) {
     setDraft(draft.map((d, i) => (i === index ? { ...d, ...patch } : d)))
   }
-  function open(op: Op, row?: Row) {
+  function open(operation: Op, row?: Row) {
     setError('')
     const initial: Record<string, string> = {
-      rank: row?.course?.zy === 1 ? '2' : '1',
+      rank: row?.course?.rank === 1 ? '2' : '1',
       type: activities[0],
       participants: '2',
     }
@@ -340,7 +340,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
       initial.end = [String(hour).padStart(2, '0') + row.start.slice(2), row.end].sort()[0]
     }
     setFields(initial)
-    setModal({ op, row })
+    setModal({ operation, row })
   }
   function close() {
     if (lock.current) return
@@ -350,15 +350,15 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
     setFields({})
   }
   function preview() {
-    const { op, row } = modal!
+    const { operation, row } = modal!
     const change: Change = {
-      operation: op,
+      operation,
       items: row
-        ? [{ ref: row.ref, ...(op === 'rank' ? { rank: Number(fields.rank) } : {}) }]
+        ? [{ ref: row.ref, ...(operation === 'rank' ? { rank: Number(fields.rank) } : {}) }]
         : draft.map(({ row, flag, rank }) => ({ ref: row.ref, flag, rank })),
     }
-    if (op === 'enroll') change.waitlist = waitlist
-    if (op === 'reserve') {
+    if (operation === 'enroll') change.waitlist = waitlist
+    if (operation === 'reserve') {
       Object.assign(change, { start: fields.start, end: fields.end })
       if (area === 'space') change.members = (fields.members || '').split(/[,，\s]+/).filter(Boolean)
       else
@@ -372,24 +372,24 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
     }
     void act('核对中…', async () => {
       const plan = await call('preview', change)
-      setModal({ op, row, plan })
+      setModal({ operation, row, plan })
     })
   }
   function confirm() {
-    const { op, plan } = modal!
+    const { operation, plan } = modal!
     setModal(undefined)
     setFields({})
     void act(
-      op === 'sport' || op === 'open' || op === 'guide'
+      operation === 'sport' || operation === 'open' || operation === 'guide'
         ? '请在校园窗口核对信息，完成后可回到面板。'
         : '正在执行，请勿重复提交…',
       async () => {
         setResults(undefined)
         try {
-          const r = await call('confirm', { ticket: plan!.ticket })
-          setReceipt(r)
-          if (op === 'lottery') setMode('lotteries')
-          if (r.uncertain) setError(r.message!)
+          const response = await call('confirm', { ticket: plan!.ticket })
+          setReceipt(response)
+          if (operation === 'lottery') setMode('lotteries')
+          if (response.uncertain) setError(response.message!)
         } catch (e) {
           throw Error((e as Error).message + ' 请先核对学校记录。')
         } finally {
@@ -465,11 +465,11 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
           {course && (
             <select
               aria-label="学期"
-              value={sem}
+              value={selectedSemester}
               onChange={(e) => {
                 empty()
                 setDraft([])
-                setSem(e.target.value)
+                setSelectedSemester(e.target.value)
                 setMode('search')
               }}
             >
@@ -536,9 +536,9 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
                         setBy(e.target.value as Query['by'])
                       }}
                     >
-                      <option value="kcm">课名</option>
+                      <option value="name">课名</option>
                       <option value="teacher">教师</option>
-                      <option value="kch">课号</option>
+                      <option value="code">课号</option>
                     </select>
                   )}
                   {area === 'seat' ? (
@@ -570,7 +570,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
                         course
                           ? by === 'teacher'
                             ? '输入教师姓名'
-                            : by === 'kch'
+                            : by === 'code'
                               ? '输入课程号'
                               : '输入课程名称'
                           : area === 'sport'
@@ -600,7 +600,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
                       仅看有余量
                     </label>
                   )}
-                  {(!course || by === 'kcm') &&
+                  {(!course || by === 'name') &&
                     examples[area].map((k) => (
                       <button
                         className="ot-text"
@@ -733,22 +733,23 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
                       </div>
                       <div className="ot-row">
                         {row.course && <button onClick={() => compare(row)}>查看评分</button>}
-                        {row.actions.map((op) => {
+                        {row.actions.map((operation) => {
                           const added =
-                            op === 'enroll' && draft.some((d) => d.row.course!.code === row.course!.code)
+                            operation === 'enroll' &&
+                            draft.some((d) => d.row.course!.code === row.course!.code)
                           return (
                             <button
-                              key={op}
-                              disabled={!!added || (op === 'enroll' && draft.length >= 12)}
-                              onClick={() => (op === 'enroll' ? add(row) : open(op, row))}
+                              key={operation}
+                              disabled={!!added || (operation === 'enroll' && draft.length >= 12)}
+                              onClick={() => (operation === 'enroll' ? add(row) : open(operation, row))}
                             >
                               {added
                                 ? '已加入'
-                                : op === 'enroll'
+                                : operation === 'enroll'
                                   ? '加入清单'
-                                  : op === 'reserve'
+                                  : operation === 'reserve'
                                     ? '预约'
-                                    : operations[op]}
+                                    : operations[operation]}
                             </button>
                           )
                         })}
@@ -803,10 +804,15 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
                   <div className="ot-row">
                     <select
                       aria-label="课程类别"
-                      value={flag}
-                      onChange={(e) => edit(i, { flag: e.target.value as Flag })}
+                      value={flag ?? ''}
+                      onChange={(e) => edit(i, { flag: e.target.value as CourseCategory })}
                     >
-                      {Object.entries(flags).map(([f, v]) => (
+                      {!flag && (
+                        <option value="" disabled>
+                          请选择类别
+                        </option>
+                      )}
+                      {Object.entries(courseCategories).map(([f, v]) => (
                         <option key={f} value={f}>
                           {v}
                         </option>
@@ -829,7 +835,11 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
                 <input type="checkbox" checked={waitlist} onChange={(e) => setWaitlist(e.target.checked)} />
                 满员时允许自动候补
               </label>
-              <button className="ot-primary" disabled={!draft.length} onClick={() => open('enroll')}>
+              <button
+                className="ot-primary"
+                disabled={!draft.length || draft.some((item) => !item.flag)}
+                onClick={() => open('enroll')}
+              >
                 核对并选课
                 <Icon name="arrow" />
               </button>
@@ -845,7 +855,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
               if (!loading) modal.plan ? confirm() : preview()
             }}
           >
-            <h2 id="ot-title">{modal.plan ? '确认操作' : operations[modal.op]}</h2>
+            <h2 id="ot-title">{modal.plan ? '确认操作' : operations[modal.operation]}</h2>
             {modal.plan ? (
               <>
                 <b>{modal.plan.preview}</b>
@@ -866,7 +876,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
                 ) : (
                   <p>将核对 {draft.length} 门课程及已选课的时间冲突。核对后仍需确认提交。</p>
                 )}
-                {modal.op === 'rank' && (
+                {modal.operation === 'rank' && (
                   <label>
                     目标志愿
                     <select {...field('rank')}>
@@ -874,7 +884,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
                     </select>
                   </label>
                 )}
-                {modal.op === 'reserve' && (
+                {modal.operation === 'reserve' && (
                   <>
                     <div className="ot-row">
                       {['start', 'end'].map((k, i) => (
@@ -938,7 +948,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
                 disabled={!!loading}
                 className={danger ? 'ot-danger' : 'ot-primary'}
               >
-                {modal.plan ? '确认' + operations[modal.op] : '核对详情'}
+                {modal.plan ? '确认' + operations[modal.operation] : '核对详情'}
               </button>
             </div>
           </form>
@@ -964,10 +974,10 @@ function Panel({ t }: { t: (key: string) => string }) {
       if (!enabled || pending || document.hidden) return
       const request = ++version.current
       try {
-        const r = await call('query', { area: 'course', action: 'status' })
+        const status = await call('query', { area: 'course', action: 'status' })
         if (!enabled || request !== version.current) return
-        if (auth?.opened && !r.opened) setReset((i) => i + 1)
-        if (r.opened || auth?.opened || r.remembered || auth?.remembered) setAuth(r)
+        if (auth?.opened && !status.opened) setReset((i) => i + 1)
+        if (status.opened || auth?.opened || status.remembered || auth?.remembered) setAuth(status)
       } catch {}
     }
     if (!version.current) void sync()
@@ -987,15 +997,15 @@ function Panel({ t }: { t: (key: string) => string }) {
     version.current++
     setPending(true)
     try {
-      const r =
+      const connection =
         action === 'close' || action === 'background'
           ? await call(action, { confirmed: true })
           : action === 'login' && !auth?.opened && !auth?.remembered && remember
             ? await call('remember', { confirmed: true })
             : await call('query', { area: 'course', action })
-      setAuth(r)
+      setAuth(connection)
       if (action === 'close') setRemember(false)
-      if (action === 'close' || (auth?.opened && !r.opened)) setReset((i) => i + 1)
+      if (action === 'close' || (auth?.opened && !connection.opened)) setReset((i) => i + 1)
     } catch (e) {
       setAuth({ ...auth, message: (e as Error).message })
     } finally {

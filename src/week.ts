@@ -6,12 +6,12 @@ const day = (n: number) => '周' + '一二三四五六日'[n - 1]
 export function week(rows: Row[]): Lesson[] {
   return rows
     .flatMap((row) => {
-      const c = row.course!
-      const spans = c.spans.length ? c.spans : [{ day: 8, begin: 0, end: 0 }]
-      return spans.map((s) => ({
-        order: s.day * 1440 + s.begin,
-        day: s.day === 8 ? '待定' : day(s.day),
-        hours: s.day === 8 ? '时间待核对' : clock(s.begin) + '–' + clock(s.end),
+      const course = row.course!
+      const spans = course.spans.length ? course.spans : [{ day: 8, begin: 0, end: 0 }]
+      return spans.map((span) => ({
+        order: span.day * 1440 + span.begin,
+        day: span.day === 8 ? '待定' : day(span.day),
+        hours: span.day === 8 ? '时间待核对' : clock(span.begin) + '–' + clock(span.end),
         title: row.title,
         detail: row.detail,
       }))
@@ -25,8 +25,10 @@ export function clashes(schedule?: Schedule, date?: string, start?: string, end?
   if (!schedule || schedule.expires <= Date.now() || !date || !start || !end) return ''
   const weekday = new Date(date).getUTCDay() || 7
   const names = schedule.courses
-    .filter((c) => c.spans.some((s) => s.day === weekday && clock(s.begin) < end && start < clock(s.end)))
-    .map((c) => c.name)
+    .filter((course) =>
+      course.spans.some((span) => span.day === weekday && clock(span.begin) < end && start < clock(span.end)),
+    )
+    .map((course) => course.name)
   return names.length
     ? '可能与 ' + schedule.semester + ' 的 ' + names.join('、') + ' 撞课，请核对教学周与调课。'
     : ''

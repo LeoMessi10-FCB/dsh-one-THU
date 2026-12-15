@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { activities, titles, flags, operations, libraries } from './shared.ts'
+import { activities, titles, courseCategories, operations, libraries } from './shared.ts'
 
 export class Notice extends Error {}
 export class LoginRequired extends Notice {}
@@ -32,6 +32,19 @@ const semester = z
   .string()
   .regex(/^\d{4}-\d{4}-[123]$/)
   .refine((s) => +s.slice(0, 4) + 1 === +s.slice(5, 9))
+// Raw school identifiers are confined to the transport layer. Accept older saved tool calls.
+export const courseFormCodes = { required: 'bx', restricted: 'xx', elective: 'rx', sports: 'ty' } as const
+const legacyCategories = new Map(
+  Object.entries(courseFormCodes).map(([category, code]) => [String(code), category]),
+)
+const courseCategory = z.preprocess(
+  (value) => (typeof value === 'string' ? (legacyCategories.get(value) ?? value) : value),
+  z.enum(keys(courseCategories)),
+)
+const searchField = z.preprocess(
+  (value) => (value === 'kcm' ? 'name' : value === 'kch' ? 'code' : value),
+  z.enum(['name', 'teacher', 'code']),
+)
 export const query = z.strictObject({
   area: area.describe('course选课 sport体育 space研讨间 seat自习座位 room活动室'),
   action: z.enum([
@@ -56,7 +69,7 @@ export const query = z.strictObject({
     .regex(/^[0-9a-zA-Z]{1,24}$/)
     .optional()
     .describe('ratings用课号'),
-  by: z.enum(['kcm', 'teacher', 'kch']).optional().describe('课名/教师/课号'),
+  by: searchField.optional().describe('课名/教师/课号'),
   keyword: field.optional().describe('课程或运动必填，也可筛房间'),
   court: field.optional().describe('官网场号如乒16'),
   start: hm.optional().describe('开场HH:mm'),
@@ -73,9 +86,7 @@ const ref = z.string().uuid()
 export const mutation = z.strictObject({
   operation: z.enum(keys(operations)),
   items: z
-    .array(
-      z.strictObject({ ref, flag: z.enum(keys(flags)).optional(), rank: z.int().min(1).max(3).optional() }),
-    )
+    .array(z.strictObject({ ref, flag: courseCategory.optional(), rank: z.int().min(1).max(3).optional() }))
     .min(1)
     .max(12),
   waitlist: z.boolean().optional().describe('选课候补，默认否'),
