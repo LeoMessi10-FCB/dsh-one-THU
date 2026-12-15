@@ -37,11 +37,12 @@ Host 注入 `connection`、`tools`、`approval`。客户端使用宿主的 React
 | area | action | 其他输入 |
 | --- | --- | --- |
 | 任一合法区域 | `login`、`status` | 有保留资料的冷启动先在后台恢复，已启动时主动打开窗口。`status` 只查连接。`opened` 表示存在活动浏览器，`background=true` 表示无头模式，`connected` 表示门户已验证 |
+| `course`、`space` | `verify` | 仅打开对应校方标签页。本人处理后再次发送原读请求，不重放写入 |
 | `course` | `search`、`mine`、`timetable` | `semester` 形如 `2026-2027-1`，末位 1 秋、2 春、3 夏。搜索需要 `keyword`，可传 `by` 为 `name`、`teacher`、`code`，`page` 1–200，`available` 布尔值 |
 | `course` | `ratings` | `keyword` 填完整课程名。官方教评另需 `semester`，建议同时传 `courseCode` 字符串以保留前导零。省略课号时尝试查课，要求唯一匹配。指定教学班时还需传 `section` 和课号、学期。省略学期只查询公开社区分 |
 | `sport` | `catalog`、`search`、`mine`、`lotteries` | 目录不需日期。搜索需要 `date` 和 `keyword`，可传 `court` 精确匹配球台或场号、`start` 匹配开始时间、`page` 取第 1–200 页。后两项查预约和抽签记录 |
-| `space` | `search`、`mine` | 搜索需要 `date`，可用 `keyword` 筛选研讨间类型 |
-| `seat` | `search`、`mine` | 搜索需要今天或明天的 `date`。`library` 是字符串，35 北馆、64 西馆、89 文科、6 法律、19 美术、29 金融，默认 35 |
+| `space` | `search`、`mine` | 搜索需要 `date`，`keyword` 筛类型，`people` 含本人，`start` 与 `end` 成对填写，`durationMinutes` 为连续分钟，`limit` 为不同房间数上限（1–25） |
+| `seat` | `search`、`mine` | 搜索需要今天或明天的 `date`。对话中 `library` 必填，可用简称或编号字符串，35 北馆、64 西馆、89 文科、6 法律、19 美术、29 金融 |
 | `room` | `search`、`mine`、`drafts` | 搜索需要 `date`，可传 `keyword`，其余查询待审和被拒的申请或草稿 |
 
 普通 `rows` 包含 `title`、`detail`、`info`、`actions`。只读行省略 `ref`，仅对带有 `ref` 且 `actions` 非空的行发起其列出的操作。球台和场号行的结构见下文。对话列表最多传回 25 行，`total` 表示本批查询得到的行数。常规周课表由 `schedule` 返回。已选课程和周课表可以在同一入口提供 30 分钟撞课参考。
@@ -49,6 +50,16 @@ Host 注入 `connection`、`tools`、`approval`。客户端使用宿主的 React
 ```json
 {"area":"course","action":"search","semester":"2026-2027-1","keyword":"微积分","available":true}
 ```
+
+#### 研讨间和座位
+
+```json
+{"area":"space","action":"search","date":"2026-12-16","people":2,"start":"14:00","end":"17:00","durationMinutes":60,"limit":2}
+```
+
+查询先按 `minPeople ≤ people ≤ maxPeople` 筛选，再将每段空闲与请求窗口求交。交集须连续覆盖所需时长，至少 30 分钟。按最早开始、同起点更晚结束的顺序排列。传 `limit` 时每个房间保留首个合规时段。行的 `start/end` 是匹配窗口内的连续范围。人数限制不明时，不得当作匹配人数的房间。查询授权和预约资格分别核验，`serviceState` 表示本次读取的业务状态。
+
+座位根字段 `date` 是查询目标日，`observedAt` 是本次结果整理时刻（北京时间）。行的 `snapshot.available/total` 是该区域统计，缺失或矛盾时不返回数值。不要从选座分段、总量或快照推断到场、整日或持续可用。
 
 #### 评分查询
 
@@ -63,6 +74,8 @@ Host 注入 `connection`、`tools`、`approval`。客户端使用宿主的 React
 仅在评分查询时读取固定的公开 HTTPS 索引，禁止重定向，不带认证。上限 2 MiB，超时 7 秒，保留投影 15 分钟。教务教评走现有同源页面，按学期、课号、课名暂存成功结果 10 分钟，最多 40 组，登录失效清理时丢弃。
 
 #### 体育查询
+
+`bookingRule` 约束时间表和推荐。结果日期、分馆、场号、完整时段必须同时保留，建议运动时长可单列。不得缩短校方时段或推算费用。打开官网只定位，不追踪本人之后的操作，按需查 `sport/mine`。
 
 知道项目时直接 `search`，无需先查目录。只问可用时段时可传 `summaryOnly: true`，不要同时翻页。下列日期仅为示例。
 
@@ -114,6 +127,7 @@ Host 先生成预览，向 `ctx.approval.request` 传入当前 `agent`、`callId
 | topic | 参数与说明 |
 | --- | --- |
 | `calendar` | 默认查北京当天。填 `date` 定位某天，或填 `semester` 查整学期，加 `week` 查指定周。学期末位 1、2、3 分别表示秋、春、夏。仅填周次按当前学期定位。可选 `sync: true` 补查网络学堂学期日期 |
+| `plan` | 仅对话。必传目标 `date`、分馆数组 `libraries` 和运动或场馆 `sport`。可选 `rain`、`oj`。只读，不生成操作引用 |
 | `agenda` | `date` 为七天起始日，默认今天。`calendar` 标注起始日所在周，`notes` 列出与这七天相交的校历事项。`rain`、`oj` 为可选布尔值。部分来源失败写入 `notes`，未知截止时间的待交项仍保留 |
 | `courses` | 当前学期网络学堂课程，每行包含 `courseId` |
 | `homework`、`notices`、`files` | 用 `courseId` 查询作业、公告或课件摘要 |
@@ -121,6 +135,14 @@ Host 先生成预览，向 `ctx.approval.request` 传入当前 `agent`、`callId
 | `card` | `threshold` 范围 0–99999，默认 20。`low` 是余额严格低于预警线的结果 |
 | `electricity`、`network`、`news` | 宿舍剩余电量、校园网摘要、新闻。新闻可传 `page` 1–100 |
 | `buildings`、`classrooms` | 先查楼名，再将 `building`、`week` 传给空教室查询。可筛选 `weekday` 1–7、`period` 1–6 |
+
+#### 综合日程
+
+```json
+{"topic":"plan","date":"2026-12-16","libraries":["北馆","西馆"],"sport":"北体乒乓球"}
+```
+
+`agenda` 仅列目标日课程和日程，以及从该日起七天内待交或截止时间未知的作业。按课程标识查详情，不从总待交数推断具体作业。分馆去重后依次读取，避免同一会话并发重连。每馆按快照余量最多列五个区域。`sport.summary[].times[]` 按完整时段核对已读到的课程和日程，有冲突时 `scheduleConflict=true`，无法判断时省略。已开始和已冲突的场次不要推荐。余量快照一律注明实际到场时待确认。`failures` 保留独立来源错误，日程内的缺项见 `agenda.notes`。门户失效或用户取消时停止，避免混用身份。`elapsedMs` 仅为插件内各步骤耗时。
 
 #### 校历查询示例
 
@@ -142,7 +164,8 @@ Host 先生成预览，向 `ctx.approval.request` 传入当前 `agent`、`callId
 
 | method | params | 结果 |
 | --- | --- | --- |
-| `query`、`campus` | 与相应查询工具一致 | 结构化查询对象 |
+| `diagnostics` | 空对象 | 本次运行最近 24 条读取的 `history`，仅含工具与动作、毫秒数、结果分类和时间，不落盘 |
+| `query`、`campus` | 与相应查询工具一致，综合 `plan` 仅对话支持 | 结构化查询对象 |
 | `preview` | 与操作工具一致 | `ticket`、`preview`、`lines`，只进行校验与核对 |
 | `confirm` | 仅 `ticket` | 消费一次确认单，回查目标，返回结果和已完成的引用 |
 | `discard` | 仅 `ticket` | 丢弃当前面板的确认单 |

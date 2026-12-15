@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { beijing, type CampusResult } from './shared.ts'
+import { useFilter } from './panel-state.ts'
 import { CalendarPanel } from './calendar-panel.tsx'
 import { combineTerms, publishedTerms, schoolWeek, termName, weekLabel } from './academic-calendar.ts'
 import type { CampusQuery } from './campus.ts'
@@ -32,12 +33,14 @@ type Props = {
 
 export function Services({ mode, active, connected, load }: Props) {
   const academic = mode === 'study'
-  const [topic, setTopic] = useState<Topic>(academic ? 'agenda' : 'card')
+  const [topic, setTopic] = useFilter<Topic>(mode + '.topic', academic ? 'agenda' : 'card', (topic) =>
+    Object.hasOwn(sub, topic) ? 'courses' : topic === 'classrooms' ? 'buildings' : topic,
+  )
   const [terms, setTerms] = useState(publishedTerms)
-  const [date, setDate] = useState(() => beijing())
-  const [rain, setRain] = useState(false),
-    [oj, setOj] = useState(false)
-  const [display, setDisplay] = useState('实用')
+  const [date, setDate] = useFilter(mode + '.date', beijing())
+  const [rain, setRain] = useFilter(mode + '.rain', false),
+    [oj, setOj] = useFilter(mode + '.oj', false)
+  const [display, setDisplay] = useFilter(mode + '.density', '实用')
   const [threshold, setThreshold] = useState(storedLimit)
   const [balance, setBalance] = useState<number>()
   const [result, setResult] = useState<CampusResult>()

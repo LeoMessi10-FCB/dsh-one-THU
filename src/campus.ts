@@ -30,7 +30,7 @@ export const campusQuery = z.strictObject({
     'buildings',
     'classrooms',
   ]),
-  date: day.optional().describe('北京时间YYYY-MM-DD，agenda起始或calendar定位'),
+  date: day.optional().describe('北京YYYY-MM-DD，agenda起始或calendar定位，plan必填'),
   semester: semester.optional().describe('calendar学期如2026-2027-1，秋1春2夏3'),
   sync: z.boolean().optional().describe('calendar超出公开范围时选填，联网补查网络学堂学期'),
   courseId: z
@@ -196,7 +196,10 @@ export class Campus {
             } catch (e) {
               if (e instanceof LoginRequired) throw e
               operationSignal.throwIfAborted()
-              notes.push(label + '未完整加载。' + message(e))
+              if (label === '课程') result.scheduleIncomplete = true
+              notes.push(
+                label + '未完整加载。' + (e instanceof z.ZodError ? '学校返回结构异常。' : message(e)),
+              )
             }
           }
           await part('课程', async () =>
@@ -208,6 +211,7 @@ export class Campus {
                   : '课程',
               title: text(r.courseName),
               time: [text(r.date), text(r.startTime)].filter(Boolean).join(' '),
+              ...(r.endTime ? { endTime: text(r.endTime) } : {}),
               detail: join(
                 r.endTime
                   ? '至 ' + text(r.endTime)
@@ -271,7 +275,7 @@ export class Campus {
         case 'homework':
         case 'notices':
         case 'files': {
-          check(request.courseId, '请先选择网络学堂课程。')
+          check(request.courseId, '请先用 courses 取得 courseId，再查询课程详情。')
           const data = await call(request.topic, request.courseId)
           if (data.complete === false) notes.push('来源未保证列表完整，请在网络学堂核对。')
           if (request.topic === 'homework') entries.push(...due(rows(data), '学堂'))

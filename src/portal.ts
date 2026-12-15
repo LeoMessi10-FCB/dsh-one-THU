@@ -1,5 +1,5 @@
 import { chromium, type BrowserContext, type Browser, type Page } from 'playwright'
-import { backgroundAuth, enterService, requireUser, prompts } from './handoff.ts'
+import { backgroundAuth, enterService, requireUser, prompts, bindEmail, emailPrompt } from './handoff.ts'
 import { BrowserProfile } from './browser-profile.ts'
 import type { SportService } from './shared.ts'
 import { sportsPage, openSport, openSportService, type CourtTarget } from './sports-page.ts'
@@ -37,7 +37,13 @@ function trustedCookieDomain(domain: string) {
 }
 const dashboard = new URL('/f/info/gxfw_fg/common/index', sites.home).href
 const interactive = (site: Site) =>
-  site === 'learn' || site === 'rain' || site === 'oj' || site === 'network' || site === 'dorm'
+  site === 'course' ||
+  site === 'space' ||
+  site === 'learn' ||
+  site === 'rain' ||
+  site === 'oj' ||
+  site === 'network' ||
+  site === 'dorm'
 const reauth = '后台未能确认校园登录，请点击「校园窗口」或使用 login 完成认证。'
 async function onLoginForm(page: Page) {
   return (
@@ -281,7 +287,7 @@ export class Portal {
   }
   // Only a requested, read-only service may bring its own verification page
   // back. A concurrent operation keeps its browser and the manual handoff.
-  private async verify(page: Page, site: Site, signal: AbortSignal): Promise<never> {
+  private async verify(page: Page, site: Site, signal: AbortSignal, reason?: string): Promise<never> {
     signal.throwIfAborted()
     check(this.context === page.context(), reminder)
     if (this.background && (site === 'home' || interactive(site)) && this.users <= 1 && !this.switching) {
@@ -293,9 +299,22 @@ export class Portal {
         throw new LoginRequired('请在校园窗口完成门户认证，再重新查询所需服务。')
       }
       const visible = await this.tab(site, signal, true)
-      return requireUser(visible, site)
+      return requireUser(visible, site, reason)
     }
-    return requireUser(page, site)
+    return requireUser(page, site, reason)
+  }
+  async openVerification(site: 'course' | 'space', signal: AbortSignal) {
+    check(this.active && (await this.status(signal)).connected, reminder)
+    await this.foreground(signal)
+    if (!(await this.status(signal)).connected) throw new LoginRequired(reminder)
+    const page = await this.tab(site, signal, true)
+    await page.bringToFront()
+    return { opened: true, message: prompts[site] }
+  }
+  async spaceNeedsEmail() {
+    const page = await this.tabs.get('space')
+    if (!page || page.isClosed() || !matches('space', new URL(page.url()))) return false
+    return page.getByText(bindEmail).filter({ visible: true }).first().isVisible()
   }
   async login(signal: AbortSignal, remember = false) {
     check(!this.closing && !this.switching, '校园会话正在切换，请稍后再试。')
@@ -709,7 +728,14 @@ export class Portal {
             path,
             opts,
             timeout,
-            manualRedirect: (site === 'rain' || site === 'oj' || site === 'dorm') && !opts.body && !opts.form,
+            manualRedirect:
+              (site === 'course' ||
+                site === 'space' ||
+                site === 'rain' ||
+                site === 'oj' ||
+                site === 'dorm') &&
+              !opts.body &&
+              !opts.form,
           },
         )
       const first = await request().catch(async (error) => {
@@ -759,7 +785,20 @@ export class Portal {
         )
         return decode(result.text)
       }
+      if (
+        site === 'course' &&
+        !opts.body &&
+        !opts.form &&
+        /登录超时|尚未登录|请重新登录/.test(first.text.slice(0, 12000))
+      )
+        return this.verify(page, site, signal)
       const value = parse(first)
+      if (site === 'space' && !opts.body && !opts.form && value && typeof value === 'object') {
+        const reply = value as { msg?: unknown; message?: unknown }
+        const notice = reply.msg ?? reply.message
+        if (typeof notice === 'string' && bindEmail.test(notice))
+          return this.verify(page, site, signal, emailPrompt)
+      }
       if (value !== needsSignIn) return value
       // Retry only this read, once, after the official OJ entry redirects back.
       // Never navigate to a redirect supplied by an API response or replay a write.
@@ -786,7 +825,7 @@ export class Portal {
   async json(site: Site, path: string, signal: AbortSignal, opts: Options = {}): Promise<any> {
     return this.read(site, path, signal, opts, (raw) => {
       if (!raw && opts.body) throw new Notice('学校没有返回操作回执，请核对记录。')
-      const external = site === 'rain' || site === 'oj'
+      const external = site === 'rain' || site === 'oj' || site === 'space'
       if (external && /^\s*<(?:!doctype\s+html|html|form|script)\b/i.test(raw)) return needsSignIn
       let data
       try {

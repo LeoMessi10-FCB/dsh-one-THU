@@ -72,6 +72,10 @@ export type Row = {
   detail: string
   info: string
   actions: Op[]
+  minPeople?: number
+  maxPeople?: number
+  floor?: string
+  snapshot?: { available: number; total: number }
   court?: string
   mode?: string
   started?: boolean
@@ -79,7 +83,9 @@ export type Row = {
   start?: string
   end?: string
 }
+export type ReadTiming = { method: string; ms: number; outcome: string; time: string }
 export type CampusEntry = {
+  endTime?: string
   kind: string
   title: string
   time: string
@@ -90,6 +96,7 @@ export type CampusEntry = {
   week?: number
 }
 export type CampusResult = {
+  scheduleIncomplete?: boolean
   calendar?: SchoolWeek
   terms?: Term[]
   entries: CampusEntry[]
@@ -110,7 +117,19 @@ export type Ratings = {
   notes: string[]
   source: string
 }
+export type SportPeriod = {
+  period: string
+  started?: boolean
+  warning?: string
+  courts: string[]
+  scheduleConflict?: boolean
+}
 export type Result = {
+  summary?: { venue: string; mode?: string; courtCount: number; times: SportPeriod[] }[]
+  date?: string
+  serviceState?: '查询已授权' | '待本人验证' | '未开放'
+  observedAt?: string
+  bookingRule?: string
   ratings?: Ratings
   rows?: Row[]
   grids?: SportGrid[]

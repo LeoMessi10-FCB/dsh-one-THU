@@ -41,7 +41,12 @@ export function apply(ctx) {
 )
 const pingpong = process.argv.includes('--pingpong')
 const chat = process.argv.includes('--chat')
-  ? await chatFixture(bundle, process.argv.includes('--sport'), pingpong)
+  ? await chatFixture(
+      bundle,
+      process.argv.includes('--sport'),
+      pingpong,
+      process.argv.includes('--recording'),
+    )
   : undefined
 await writeFile(
   join(dir, 'cordis.patch.yml'),
@@ -160,6 +165,21 @@ try {
     await button('查课').click()
     await page.getByRole('alert').filter({ hasText: '请先点击' }).waitFor()
     assert.equal((await deniedQuery).status(), 400)
+    async function chatAndBack() {
+      await page.getByText('新会话', { exact: true }).first().click()
+      await page.locator('.ot-panel').waitFor({ state: 'hidden' })
+      await button('清华校园').click()
+      await page.locator('.ot-panel').waitFor()
+    }
+    await page.locator('.ot-history summary').click()
+    await page
+      .locator('.ot-history')
+      .getByText('one_thu_search course/search', { exact: true })
+      .first()
+      .waitFor()
+    assert.doesNotMatch(await page.locator('.ot-history').innerText(), /微积分|2026-2027/)
+    await chatAndBack()
+    assert.equal(await page.getByLabel('关键词').inputValue(), '微积分')
     for (const tab of ['体育场馆', '研讨间', '自习座位', '活动室']) {
       await button(tab).click()
       await page.getByRole('heading', { name: tab, exact: true }).waitFor()
@@ -177,6 +197,10 @@ try {
     await page.screenshot({ path: '.smoke/sport.png' })
     // Public academic dates must work without any account or campus requests.
     await button('学习日程').click()
+    await page.getByLabel('起始日期').fill('2026-12-16')
+    await chatAndBack()
+    await page.getByLabel('起始日期').waitFor()
+    assert.equal(await page.getByLabel('起始日期').inputValue(), '2026-12-16')
     const calendarCalls = []
     const watchCalendar = (request) => {
       if (
@@ -237,6 +261,7 @@ try {
       background = false
     let card = 12
     const sportCalls = []
+    const spaceCalls = []
     await page.route('**/api/plugins/one-thu/request', (r) => {
       const { method, params } = r.request().postDataJSON()
       if (method === 'remember') {
@@ -256,6 +281,29 @@ try {
         return r.fulfill({
           json: { opened: signedIn, connected: signedIn, remembered: signedIn || savedProfile, background },
         })
+      if (params.area === 'space') {
+        spaceCalls.push([method, params])
+        if (params.action === 'verify')
+          return r.fulfill({ json: { opened: true, message: '已打开研讨间验证页。' } })
+        if (spaceCalls.length === 1)
+          return r.fulfill({ status: 400, json: { error: '研讨间系统要求绑定邮箱。', kind: 'verification' } })
+        return r.fulfill({
+          json: {
+            serviceState: '查询已授权',
+            rows: [
+              {
+                title: '北馆 2F-02',
+                ref: 'sample',
+                detail: '研讨间 · 2–4 人',
+                info: '14:00 – 15:00',
+                actions: ['reserve'],
+                start: '14:00',
+                end: '15:00',
+              },
+            ],
+          },
+        })
+      }
       if (params.area === 'sport') {
         sportCalls.push(params.action)
         if (params.action === 'mine')
@@ -467,6 +515,43 @@ try {
     await button('校园窗口').click()
     await page.getByText('门户已连接', { exact: true }).waitFor()
     assert.equal(background, false)
+    await button('研讨间').click()
+    const roomDate = new Date(Date.now() + 32 * 3600000).toISOString().slice(0, 10)
+    await page.getByLabel('预约日期').fill(roomDate)
+    await page.getByLabel('总人数', { exact: true }).fill('2')
+    await page.getByLabel('连续分钟', { exact: true }).fill('60')
+    await page.getByLabel('最早开始', { exact: true }).fill('14:00')
+    await page.getByLabel('最晚结束', { exact: true }).fill('17:00')
+    await button('查询空闲').click()
+    await page.getByRole('alert').filter({ hasText: '绑定邮箱' }).waitFor()
+    await button('前往研讨间验证').click()
+    await page.getByText('已打开研讨间验证页。').waitFor()
+    assert.equal(spaceCalls.length, 2)
+    await button('验证后重查').click()
+    await page.getByText('本次业务 · 查询已授权', { exact: true }).waitFor()
+    await page.getByText('北馆 2F-02', { exact: true }).waitFor()
+    assert.deepEqual(spaceCalls[0], spaceCalls[2])
+    assert.equal(spaceCalls[0][1].people, 2)
+    assert.equal(spaceCalls[0][1].durationMinutes, 60)
+    assert.deepEqual(
+      spaceCalls.map(([m, q]) => [m, q.action]),
+      [
+        ['query', 'search'],
+        ['query', 'verify'],
+        ['query', 'search'],
+      ],
+    )
+    await page.locator('.ot-panel').screenshot({ path: '.smoke/space-filter.png' })
+    await page.setViewportSize({ width: 390, height: 840 })
+    await page.getByLabel('总人数', { exact: true }).click({ trial: true })
+    assert.ok(await page.locator('.ot-panel').evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
+    await page.locator('.ot-panel').screenshot({ path: '.smoke/space-narrow.png', animations: 'disabled' })
+    await page.setViewportSize({ width: 1376, height: 840 })
+    await chatAndBack()
+    await page.getByLabel('总人数', { exact: true }).waitFor()
+    assert.equal(await page.getByLabel('总人数', { exact: true }).inputValue(), '2')
+    assert.equal(await page.getByText('北馆 2F-02', { exact: true }).count(), 0)
+    await button('本科选课').click()
     await button('查课').click()
     await button('查看评分').click()
     const ratings = page.locator('dialog[open] .ot-scores')
@@ -596,6 +681,10 @@ try {
     await page.getByText('已退出校园登录。', { exact: true }).waitFor()
     await button('校园登录').waitFor()
     assert.equal(await page.getByText('35 元').count(), 0)
+    assert.equal(await page.getByLabel('关键词').inputValue(), '')
+    await button('研讨间').click()
+    assert.equal(await page.getByLabel('总人数', { exact: true }).inputValue(), '')
+    await button('本科选课').click()
     // Simulate a cold restart with only a saved profile. Status must stay passive.
     savedProfile = true
     background = false

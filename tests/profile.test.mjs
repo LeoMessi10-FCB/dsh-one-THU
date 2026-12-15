@@ -676,6 +676,85 @@ test('dorm electricity opens the visible university sign-in from the panel, then
   assert.deepEqual(starts, [false, true, false, true, false])
   assert.equal(new URL((await portal.tabs.get('dorm')).url()).origin, 'https://id.tsinghua.edu.cn')
 })
+test('course authentication leaves the background without guessing closure, space email blocks only booking', async (t) => {
+  let course = '请重新登录',
+    reads = 0,
+    email = true
+  const {
+    portal: p,
+    s,
+    starts,
+  } = await browserFixture(t, async (ctx) => {
+    await ctx.route('**/*', (r) => {
+      const url = new URL(r.request().url())
+      assert.equal(r.request().method(), 'GET')
+      const html = (body) => r.fulfill({ contentType: 'text/html;charset=utf-8', body })
+      if (url.hostname === 'info.tsinghua.edu.cn') return html('<a href="/logout">退出</a>')
+      if (url.hostname === 'zhjwxk.cic.tsinghua.edu.cn') {
+        if (url.pathname === '/xklogin.do') return html('选课服务')
+        reads++
+        return html('<body>' + course + '</body>')
+      }
+      if (url.hostname === 'cab.lib.tsinghua.edu.cn') {
+        if (url.pathname === '/')
+          return html('<a>个人中心</a>' + (email ? '<div role="dialog">请先绑定邮箱</div>' : ''))
+        const data = url.pathname.endsWith('/roomMenu')
+          ? [{ kindId: 1, kindName: '研讨间' }]
+          : [
+              {
+                devId: 1,
+                devName: '北馆 2F-02',
+                openStart: '08:00',
+                openEnd: '20:00',
+                minUser: 2,
+                maxUser: 4,
+              },
+            ]
+        return r.fulfill({ json: { code: 0, data } })
+      }
+      return r.abort()
+    })
+  })
+  const b = new lib.Board(new lib.Courses(p), new lib.Reservations(p))
+  const owner = {}
+  const read = (q) => b.read(owner, q, s)
+  const query = { area: 'course', action: 'mine', semester: '2026-2027-1' }
+  await p.login(s, true)
+  await p.hide(s)
+  assert.equal((await p.status(s)).background, true)
+  await assert.rejects(
+    read(query),
+    (e) =>
+      e instanceof lib.ServiceVerification &&
+      /本科选课.*验证/.test(e.message) &&
+      !e.message.includes('未开放'),
+  )
+  assert.deepEqual(starts, [false, true, false])
+  assert.equal((await p.status(s)).connected, true)
+  assert.equal(reads, 1)
+  await read({ area: 'course', action: 'verify' })
+  assert.equal(reads, 1)
+  course = '选课系统尚未开放'
+  await assert.rejects(read(query), lib.ServiceClosed)
+  course = '<script>const note="选课系统尚未开放"</script>暂无已选'
+  assert.equal((await read({ ...query, action: 'timetable' })).serviceState, '查询已授权')
+  await p.hide(s)
+  const q = { area: 'space', action: 'search', people: 2, date: lib.beijing(1) }
+  const blocked = await read(q)
+  assert.equal(blocked.serviceState, '待本人验证')
+  assert.match(blocked.message, /绑定邮箱/)
+  assert.deepEqual(blocked.rows[0].actions, [])
+  assert.equal(b.refs.size, 0)
+  await read({ area: 'space', action: 'verify' })
+  assert.equal((await p.status(s)).background, undefined)
+  email = false
+  await (await p.tabs.get('space')).reload()
+  const verified = await read(q)
+  assert.equal(verified.serviceState, '查询已授权')
+  assert.match(verified.message, /资格/)
+  assert.deepEqual(verified.rows[0].actions, ['reserve'])
+  await p.logout()
+})
 test('dorm verification leaves a concurrent operation intact and remembers the correct manual tab', async (t) => {
   const { portal, s, starts, visit } = await externalFixture(t)
   const release = portal.hold()

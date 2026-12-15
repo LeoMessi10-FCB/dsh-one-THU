@@ -1,0 +1,285 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { lib } from './runtime.mjs'
+const date = '2026-12-16'
+const signal = new AbortController().signal
+const agent = {}
+function freeze(t) {
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-15T10:49:37+08:00'))
+}
+const library = (id, minUser, maxUser, ...available) => ({
+  devId: id,
+  devName: '北馆 ' + id,
+  kindName: '研讨间',
+  minUser,
+  maxUser,
+  available,
+})
+const spaces = [
+  library('1F', 1, 1, '14:00–17:00'),
+  library('2F-03', 3, 10, '14:00–17:00'),
+  library('2F-01', 2, 4, '13:00–14:30', '15:30–16:00', '16:30–19:00'),
+  library('2F-02', '2', '4', '13:30–15:00', '16:00–18:00'),
+  library('3F', undefined, 4, '14:00–17:00'),
+]
+const filter = {
+  area: 'space',
+  action: 'search',
+  date,
+  people: 2,
+  start: '14:00',
+  end: '17:00',
+  durationMinutes: 60,
+  limit: 2,
+}
+const sports = {
+  available: [
+    {
+      sceneUuid: 'school',
+      sceneName: '北体乒乓球',
+      court: '乒16',
+      date,
+      beginTime: '17:00',
+      endTime: '19:00',
+      sessionId: 'slot',
+    },
+  ],
+}
+const seats = {
+  libraries: [
+    {
+      name: '北馆',
+      floors: [
+        {
+          name: '三层',
+          sections: [
+            {
+              id: 1,
+              name: 'B 阅览区',
+              total: 140,
+              available: 140,
+              segment: 5,
+              valid: true,
+              from: '08:00',
+              to: '22:00',
+            },
+          ],
+        },
+      ],
+    },
+  ],
+}
+function fixture(read, campus = new lib.Campus(() => assert.fail('unexpected campus read'))) {
+  const tools = {}
+  const opened = []
+  const venues = new lib.Reservations({
+    openSport(...args) {
+      opened.push(args)
+    },
+  })
+  venues.access.read = read
+  const board = new lib.Board({ portal: {}, close() {} }, venues)
+  lib.register(
+    {
+      on() {},
+      tools: {
+        register(tool) {
+          tools[tool.name] = tool
+        },
+      },
+      connection: { fetch: { register() {} } },
+    },
+    board,
+    campus,
+  )
+  const run = async (name, args) => JSON.parse(await tools[name].execute(args, { agent, signal }))
+  return { search: (q) => run('one_thu_search', q), study: (q) => run('one_thu_campus', q), board, opened }
+}
+test('recording: two people need one continuous hour inside the window, rank distinct rooms after filtering', async (t) => {
+  freeze(t)
+  let rooms = spaces
+  const { search } = fixture(() => ({ rooms }))
+  const result = await search(filter)
+  assert.deepEqual(
+    result.rows.map((r) => [r.title, r.minPeople, r.maxPeople, r.start, r.end]),
+    [['北馆 2F-02', 2, 4, '14:00', '15:00']],
+  )
+  assert.match(result.message, /资格/)
+  rooms = spaces.filter((r) => r.devId !== '2F-02')
+  const none = await search(filter)
+  assert.deepEqual(none.rows, [])
+  assert.match(none.message, /没有匹配/)
+  rooms = [...spaces, library('4F', 2, 4, '15:00–16:30'), library('5F', 2, 4, '16:00–17:00')]
+  assert.deepEqual(
+    (await search(filter)).rows.map((r) => r.title),
+    ['北馆 2F-02', '北馆 4F'],
+  )
+  for (const patch of [
+    { people: 0 },
+    { durationMinutes: 0 },
+    { start: '17:00' },
+    { end: undefined },
+    { area: 'sport' },
+  ])
+    await assert.rejects(search({ ...filter, ...patch }))
+})
+test('recording: full sports period through summary, detail, approval, official handoff and manual receipt', async (t) => {
+  freeze(t)
+  const { search, board, opened } = fixture(() => sports)
+  const q = { area: 'sport', action: 'search', keyword: '乒乓球', date }
+  const overview = await search({ ...q, summaryOnly: true })
+  assert.match(overview.bookingRule, /整场/)
+  assert.equal(overview.summary[0].times[0].period, '17:00–19:00')
+  const detail = await search({ ...q, court: '乒16', start: '17:00' })
+  const [r] = detail.rows
+  assert.deepEqual(
+    [detail.date, r.title, r.court, r.start, r.end],
+    [date, '北体乒乓球', '乒16', '17:00', '19:00'],
+  )
+  assert.match(detail.bookingRule, /费用/)
+  await assert.rejects(
+    board.prepare(agent, { operation: 'sport', items: [{ ref: r.ref }], end: '18:00' }, signal),
+  )
+  const preview = await board.prepare(agent, { operation: 'sport', items: [{ ref: r.ref }] }, signal)
+  assert.match(preview.lines.join(' '), /北体.*2026-12-16.*17:00.*19:00.*乒16/)
+  assert.equal(opened.length, 0)
+  const done = await board.confirm(agent, preview.ticket, signal)
+  assert.deepEqual(opened[0].slice(1, 5), ['北体乒乓球', date, '17:00', '19:00'])
+  assert.equal(opened[0][6].court, '乒16')
+  assert.match(done.message, /插件未代为下单.*我的预约/)
+  assert.doesNotMatch(done.message, /30 元|18:00/)
+})
+test('recording: seat counts are timestamped snapshots, a segment is not an all-day guarantee', async (t) => {
+  freeze(t)
+  const { search } = fixture(() => seats)
+  const result = await search({ area: 'seat', action: 'search', library: '35', date })
+  assert.match(result.message, /快照.*目标时段/)
+  assert.equal(result.observedAt, '2026-12-15T10:49:37+08:00')
+  assert.deepEqual(result.rows[0].snapshot, { available: 140, total: 140 })
+  assert.match(result.rows[0].info, /查询时.*140.*140/)
+  assert.doesNotMatch(JSON.stringify(result.rows), /全天|08:00|22:00/)
+})
+test('recording: one read-only plan respects dependency order, partial branches and fixed homework dates', async (t) => {
+  freeze(t)
+  const calls = []
+  const campus = new lib.Campus(async (op, args) => {
+    calls.push(op)
+    if (op === 'schedule')
+      return [
+        { date, startTime: '14:00', endTime: '15:15', courseName: '课程' },
+        { date: '2026-12-17', courseName: '非当日课程' },
+      ]
+    if (op === 'courses') return { rows: [{ id: 'demo', name: '课' }] }
+    if (op === 'pending') {
+      assert.deepEqual(args, ['demo'])
+      return {
+        rows: [
+          { title: '本周待交', deadline: '2026-12-22 23:59' },
+          { title: '七天以外', deadline: '2026-12-23 00:00' },
+          { title: '已提交', submitted: true, deadline: date },
+        ],
+      }
+    }
+    assert.fail(op)
+  })
+  let fail = false
+  const { study, board } = fixture((q) => {
+    assert.equal(q.action, 'search')
+    assert.equal(q.date, date)
+    calls.push(q.library ?? q.area)
+    if (fail && q.library === '64') throw new Error('NetworkError private-detail')
+    if (q.area === 'sport') return sports
+    return { ...seats, libraries: [{ ...seats.libraries[0], name: q.library === '64' ? '西馆' : '北馆' }] }
+  }, campus)
+  const args = { topic: 'plan', date, libraries: ['北馆', '西馆', '35'], sport: '北体乒乓球' }
+  const result = await study(args)
+  assert.deepEqual(calls, ['schedule', 'courses', 'pending', '35', '64', 'sport'])
+  assert.deepEqual(result.failures, [])
+  assert.deepEqual(result.agenda.occupied, ['14:00–15:15'])
+  assert.deepEqual(
+    result.agenda.entries.map((r) => r.title),
+    ['课程', '本周待交'],
+  )
+  assert.equal(result.seats.length, 2)
+  assert.equal(result.seats[0].areas[0].available, 140)
+  assert.equal(result.sport.summary[0].times[0].period, '17:00–19:00')
+  assert.equal(result.sport.summary[0].times[0].scheduleConflict, false)
+  assert.equal(board.refs.size, 0)
+  fail = true
+  const partial = await study(args)
+  assert.equal(partial.seats.length, 1)
+  assert.match(partial.failures.join(''), /seat\/64.*连接失败/)
+  assert.doesNotMatch(JSON.stringify(partial), /private-detail|七天以外|非当日课程/)
+  assert.ok(partial.sport)
+  assert.equal(board.refs.size, 0)
+})
+test('tool validation gives a safe field name, tool, action and example without doing any I/O', async (t) => {
+  freeze(t)
+  let reads = 0
+  const { search, study } = fixture(() => {
+    reads++
+  })
+  for (const [fn, input, pattern] of [
+    [search, { area: 'seat', action: 'search' }, /one_thu_search seat\/search.*date.*library.*示例/],
+    [search, { area: 'seat', action: 'search', date, library: 'SECRET' }, /seat\/search.*library.*示例/],
+    [
+      search,
+      { area: 'course', action: 'timetable' },
+      /one_thu_search course\/timetable.*semester.*示例.*agenda/,
+    ],
+    [study, { topic: 'homework' }, /one_thu_campus homework.*courseId.*courses.*示例/],
+    [study, { topic: 'plan', libraries: ['北馆'], date }, /one_thu_campus plan.*sport.*示例/],
+    [study, { topic: 'agenda', SECRET: 'private' }, /one_thu_campus agenda.*示例/],
+  ])
+    await assert.rejects(fn(input), (e) => pattern.test(e.message) && !/SECRET|private/.test(e.message))
+  assert.equal(reads, 0)
+})
+test('plan checks the end of the full booking and never invents free time for a failed schedule', async (t) => {
+  freeze(t)
+  for (const startTime of ['18:15', '19:00', undefined]) {
+    const { study } = fixture(
+      (q) => (q.area === 'sport' ? sports : seats),
+      new lib.Campus(async (op) => {
+        if (op === 'schedule') {
+          if (!startTime) throw new Error('TimeoutError')
+          return [{ date, startTime, endTime: '20:00', courseName: '晚课' }]
+        }
+        return { rows: [] }
+      }),
+    )
+    const plan = await study({ topic: 'plan', libraries: ['北馆'], sport: '乒乓球', date })
+    const slot = plan.sport.summary[0].times[0]
+    assert.equal(slot.scheduleConflict, startTime === undefined ? undefined : startTime === '18:15')
+    if (!startTime) {
+      assert.match(plan.agenda.warning, /不可判定无冲突/)
+      assert.equal(plan.agenda.occupied, undefined)
+      assert.ok(plan.seats.length)
+    }
+  }
+})
+test('a session change mid-plan invalidates all prior data and stops further reads', async (t) => {
+  freeze(t)
+  const reads = []
+  const { study, board } = fixture(
+    (q) => {
+      reads.push(q.library)
+      board.invalidate()
+      return seats
+    },
+    new lib.Campus(async (op) => (op === 'schedule' ? [] : { rows: [] })),
+  )
+  await assert.rejects(study({ topic: 'plan', libraries: ['北馆', '西馆'], sport: '乒乓球', date }))
+  assert.deepEqual(reads, ['35'])
+  assert.equal(board.refs.size, 0)
+})
+test('an invalid seat count is not advertised as available, even when a booking segment exists', async (t) => {
+  freeze(t)
+  const inconsistent = structuredClone(seats)
+  inconsistent.libraries[0].floors[0].sections[0].available = 141
+  const { search } = fixture(() => inconsistent)
+  const [row] = (await search({ area: 'seat', action: 'search', library: '北馆', date })).rows
+  assert.equal(row.snapshot, undefined)
+  assert.match(row.info, /待核对/)
+  assert.deepEqual(row.actions, [])
+  assert.equal(row.ref, undefined)
+})

@@ -1,6 +1,15 @@
 import { load } from 'cheerio/slim'
 import { z } from 'zod'
-import { recordsSchema as many, check, hm, Notice, type Change, type Query } from './input.ts'
+import {
+  recordsSchema as many,
+  check,
+  hm,
+  Notice,
+  ServiceVerification,
+  LoginRequired,
+  type Change,
+  type Query,
+} from './input.ts'
 import { groupSessions, courtSessions, normalizeSport } from './sports-page.ts'
 import { beijing, libraries, sportServices } from './shared.ts'
 import type { Portal } from './portal.ts'
@@ -174,7 +183,7 @@ export class VenueAccess {
         successful++
       } catch (e) {
         signal.throwIfAborted()
-        if (!(e instanceof Notice)) throw e
+        if (!(e instanceof Notice) || e instanceof ServiceVerification || e instanceof LoginRequired) throw e
         failed++
         continue
       }
@@ -197,7 +206,7 @@ export class VenueAccess {
       }
     }
     check(!failed || successful, '没有房间类型返回可核对的时段，请检查学校服务和授权。')
-    return { rooms, failed }
+    return { rooms, failed, needsEmail: await this.portal.spaceNeedsEmail?.() }
   }
   private async seats(request: Query, signal: AbortSignal) {
     const selected = request.library ?? '35'
@@ -248,7 +257,10 @@ export class VenueAccess {
             id: seat.id,
             valid: seat.isValid === 1,
             total: seat.TotalCount,
-            available: seat.TotalCount - seat.UnavailableSpace,
+            available:
+              /^\d+$/.test(String(seat.TotalCount)) && /^\d+$/.test(String(seat.UnavailableSpace))
+                ? seat.TotalCount - seat.UnavailableSpace
+                : undefined,
             segment: period?.id,
             from: period?.startTime,
             to: period?.endTime,
@@ -474,27 +486,29 @@ export class VenueAccess {
       return '已打开校方入口，未接受须知或提交报名。'
     }
     if (operation === 'sport' || operation === 'open') {
-      if (!commit) return '将打开校方页面，请本人核对时段、选座、验证和付款。'
+      if (!commit)
+        return operation === 'sport'
+          ? '仅定位校方整场，插件不下单。费用以官网为准。'
+          : '仅打开选座页面，到场余量待确认，插件不会选座。'
       if (operation === 'sport') {
         check(row.start && row.end, '缺少预约时段，请重新查询。')
         await this.portal.openSport(key(id), row.title, date, row.start, row.end, signal, option.target)
         return (
-          '已打开学校页面并核对 ' +
+          '插件已打开校方页面并定位到整场 ' +
           date +
           ' ' +
           row.start +
           ' – ' +
           row.end +
           (row.court ? ' · ' + row.court : '') +
-          '，请本人选场、确认并按校方要求付款。未提交预约。'
+          '。插件未代为下单。之后在官网的操作以「我的预约」为准，可按需查询 sport/mine。'
         )
       } else {
         const params = new URLSearchParams({
           area: key(id),
           segment: key(option.segment),
           day: date,
-          startTime: option.from || '08:00',
-          endTime: option.to || '22:00',
+          ...(option.from && option.to ? { startTime: option.from, endTime: option.to } : {}),
         })
         await this.portal.show('seat', '/web/seat3?' + params, signal)
       }
@@ -546,12 +560,16 @@ export class VenueAccess {
     if (request.area === 'space') {
       const members = change.members ?? []
       check(new Set(members).size === members.length, '成员不能重复。')
-      check(minute(change.end) - minute(change.start) >= 30, '预约至少 30 分钟。')
+      check(
+        minute(change.end) - minute(change.start) >= Math.max(30, request.durationMinutes ?? 30),
+        '预约须满足所查连续时长，且至少 30 分钟。',
+      )
       check(
         option.min != null &&
           option.max != null &&
           members.length + 1 >= option.min &&
-          members.length + 1 <= option.max,
+          members.length + 1 <= option.max &&
+          (!request.people || members.length + 1 === request.people),
         '人数与房间要求不符。',
       )
       const self = await this.space('auth/userInfo', signal)

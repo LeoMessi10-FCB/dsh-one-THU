@@ -4,6 +4,19 @@ import { activities, titles, courseCategories, operations, libraries } from './s
 export class Notice extends Error {}
 export class LoginRequired extends Notice {}
 export class ServiceVerification extends Notice {}
+export class ServiceClosed extends Notice {}
+export function failureKind(error: unknown) {
+  if (error instanceof LoginRequired) return 'portal'
+  if (error instanceof ServiceVerification) return 'verification'
+  if (error instanceof ServiceClosed) return 'closed'
+  if (error instanceof z.ZodError || error instanceof SyntaxError) return 'response'
+  if (error instanceof Error) {
+    if (/TimeoutError|timed? ?out|timeout|超时/i.test(error.name + ' ' + error.message)) return 'timeout'
+    if (/NetworkError|Failed to fetch|ERR_(?:CONNECTION|NAME_NOT_RESOLVED)/i.test(error.message))
+      return 'network'
+  }
+  return 'other'
+}
 export function check(test: unknown, msg: string): asserts test {
   if (!test) throw new Notice(msg)
 }
@@ -14,6 +27,10 @@ export function message(e: unknown) {
       '请核对参数 ' +
       e.issues.map((i) => i.path.join('.') || ('keys' in i ? i.keys.join(',') : '') || '格式').join('、')
     )
+  const kind = failureKind(e)
+  if (kind === 'timeout') return '校园请求超时，请稍后重查。'
+  if (kind === 'response') return '校园响应格式异常，未取得可核对的数据。'
+  if (kind === 'network') return '校园请求连接失败，请检查网络。'
   return '服务未返回可验证的结果，请检查登录状态、校园网和浏览器。'
 }
 
@@ -46,11 +63,23 @@ const searchField = z.preprocess(
   (value) => (value === 'kcm' ? 'name' : value === 'kch' ? 'code' : value),
   z.enum(['name', 'teacher', 'code']),
 )
+const branchNames: Record<string, string> = {
+  北馆: '35',
+  西馆: '64',
+  文科: '89',
+  法律: '6',
+  美术: '19',
+  金融: '29',
+}
+export const libraryId = z
+  .enum([...Object.keys(libraries), ...Object.keys(branchNames)] as [string, ...string[]])
+  .transform((value) => branchNames[value] ?? value)
 export const query = z.strictObject({
   area: area.describe('course选课 sport体育 space研讨间 seat自习座位 room活动室'),
   action: z.enum([
     'login',
     'status',
+    'verify',
     'search',
     'mine',
     'drafts',
@@ -73,14 +102,15 @@ export const query = z.strictObject({
   by: searchField.optional().describe('课名/教师/课号'),
   keyword: field.optional().describe('课程或运动必填，也可筛房间'),
   court: field.optional().describe('官网场号如乒16'),
-  start: hm.optional().describe('开场HH:mm'),
+  start: hm.optional().describe('体育整场起点，或研讨间窗口起点HH:mm'),
+  end: hm.optional().describe('研讨间窗口终点，与start同填'),
+  people: z.int().min(1).max(1000).optional().describe('研讨间总人数，含本人，按需求必填'),
+  durationMinutes: z.int().min(1).max(1440).optional().describe('研讨间要求的连续分钟'),
+  limit: z.int().min(1).max(25).optional().describe('最多推荐几个不同研讨间'),
   summaryOnly: z.boolean().optional().describe('按时段列场号，无ref，不翻页'),
   page: z.int().min(1).max(200).optional().describe('课程或球场明细，从1起'),
   date: day.optional().describe('场地search必填，北京YYYY-MM-DD'),
-  library: z
-    .enum(Object.keys(libraries) as [string, ...string[]])
-    .optional()
-    .describe('座位仅今明，35北馆/64西/89文科/6法律/19美术/29金融'),
+  library: libraryId.optional().describe('seat/search必填，今明两天，填北馆、西馆等或字符串编号'),
   available: z.boolean().optional().describe('只查有余量的课程'),
 })
 const ref = z.string().uuid()

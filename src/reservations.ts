@@ -1,3 +1,4 @@
+import { emailPrompt } from './handoff.ts'
 import { VenueAccess } from './venues.ts'
 import type { Portal } from './portal.ts'
 import { z } from 'zod'
@@ -14,6 +15,11 @@ import {
 } from './shared.ts'
 import { recordsSchema as list, check, day, hm, type Query, type Change } from './input.ts'
 
+const minutes = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3))
+function count(raw: unknown) {
+  const value = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
 const compareVenue = new Intl.Collator('zh-CN').compare
 const safeId = z
   .union([z.string(), z.number().int()])
@@ -108,6 +114,7 @@ function entry(
 export function project(request: Query, data: any): Search {
   const options: Option[] = []
   let message: string | undefined
+  const context: Result = {}
   const grids = new Map<string, SportGrid>()
   if (request.area === 'sport' && (request.action === 'catalog' || Array.isArray(data.groups))) {
     const catalog = list
@@ -229,6 +236,9 @@ export function project(request: Query, data: any): Search {
       if (request.action === 'mine') message = '活动室接口列出申请中和被拒绝的记录。'
     }
   } else if (request.area === 'sport') {
+    context.date = request.date
+    context.bookingRule =
+      '按日期、场馆、场号和完整起止时间列校方整场，不可拆订。运动计划另列，费用未核实，勿推算。'
     const parseTime = parseRepeated(time),
       parseLabel = parseRepeated(label),
       parseId = parseRepeated(safeId)
@@ -335,24 +345,48 @@ export function project(request: Query, data: any): Search {
           : '所查日期暂无可预约时段。'
     if (data.webOnly) message = (message ?? '') + '仅列校方页面的普通时段，抽签请查看「抽签记录」。'
   } else if (request.area === 'seat') {
+    context.date = request.date
+    context.observedAt = new Date(Date.now() + 28800000).toISOString().slice(0, 19) + '+08:00'
+    message = '区域余量为查询时快照，目标时段实际余座待确认。正文和时间表均不得写成全天或到场保证。'
     for (const lib of list.parse(data.libraries))
       for (const floor of list.parse(lib.floors))
         for (const seat of list.parse(floor.sections)) {
-          const active = seat.valid && seat.segment && seat.available > 0
+          const available = count(seat.available),
+            total = count(seat.total)
+          const snapshot =
+            seat.valid && available !== undefined && total !== undefined && available <= total
+              ? { available, total }
+              : undefined
+          const active = seat.segment && snapshot && snapshot.available > 0
           options.push(
             entry(
               seat.id,
               seat.name,
               lib.name + ' · ' + floor.name + ' · ' + request.date,
-              seat.valid && seat.segment ? '空座 ' + seat.available + ' / ' + seat.total : '暂不可在线预约',
+              snapshot
+                ? '查询时空座 ' +
+                    snapshot.available +
+                    ' / ' +
+                    snapshot.total +
+                    ' · 到场余座待确认' +
+                    (!seat.segment ? ' · 暂不可在线预约' : '')
+                : '余量待核对',
               active ? ['open'] : [],
+              { snapshot, floor: label.parse(floor.name) },
             ),
           )
           Object.assign(options.at(-1)!, { segment: seat.segment, from: seat.from, to: seat.to })
         }
   } else {
+    const space = request.area === 'space'
+    const filtered = space && (request.people || request.start || request.durationMinutes || request.limit)
+    let unknown = 0
     for (const room of list.parse(data.rooms)) {
-      const space = request.area === 'space'
+      const min = count(room.minUser),
+        max = count(room.maxUser)
+      const known = min !== undefined && min > 0 && max !== undefined && max >= min
+      if (space && !known) unknown++
+      if (space && request.people && (!known || request.people < min! || request.people > max!)) continue
       const slots = space
         ? z
             .array(z.string())
@@ -363,28 +397,69 @@ export function project(request: Query, data: any): Search {
       if (!space && request.keyword && ![title, room.location].join(' ').includes(request.keyword)) continue
       const roomType = space ? label.parse(room.kindName) : ''
       const detail = space
-        ? roomType + ' · ' + room.minUser + '–' + room.maxUser + ' 人'
+        ? roomType + ' · ' + (known ? min + '–' + max + ' 人' : '人数限制待核对')
         : (room.location || '') + ' · ' + room.capacity + ' 人'
       for (const pair of slots) {
-        const start = hm.parse(pair[0]),
+        let start = hm.parse(pair[0]),
           end = pair[1] === '24:00' ? '23:59' : hm.parse(pair[1])
-        if (start >= end) continue
+        if (space && request.start && request.end) {
+          if (start < request.start) start = request.start
+          if (end > request.end) end = request.end
+        }
+        if (
+          start >= end ||
+          (space && minutes(end) - minutes(start) < Math.max(30, request.durationMinutes ?? 30))
+        )
+          continue
         const id = safeId.parse(space ? room.devId : room.id)
         options.push({
           id,
-          min: room.minUser,
-          max: space ? room.maxUser : room.capacity,
+          min: known ? min : undefined,
+          max: space ? (known ? max : undefined) : room.capacity,
           sysKind: room.sysKind,
           row: {
             ref: '',
             title,
             detail,
             info: request.date + ' · ' + start + ' – ' + end,
-            actions: ['reserve'],
+            actions: space && data.needsEmail ? [] : ['reserve'],
+            ...(space && known ? { minPeople: min, maxPeople: max } : {}),
             start,
             end,
           },
         })
+      }
+    }
+    if (space) {
+      context.date = request.date
+      if (filtered)
+        options.sort(
+          (a, b) =>
+            a.row.start!.localeCompare(b.row.start!) ||
+            b.row.end!.localeCompare(a.row.end!) ||
+            compareVenue(a.row.title, b.row.title),
+        )
+      if (request.limit) {
+        const rooms = new Set<string>()
+        const ranked: Option[] = []
+        for (const option of options) {
+          if (rooms.has(option.id)) continue
+          rooms.add(option.id)
+          ranked.push(option)
+          if (ranked.length === request.limit) break
+        }
+        options.splice(0, options.length, ...ranked)
+      }
+      message =
+        (!options.length ? '已核对的时段中没有匹配项。' : '') +
+        (unknown ? '部分房间人数限制不明，不能按人数推荐。' : '') +
+        (request.people
+          ? '已按含本人共 ' + request.people + ' 人筛选。'
+          : '推荐前须按含本人的总人数核对上下限。') +
+        '空闲不代表本人具备预约资格，若校方提示绑定邮箱须先处理。'
+      if (data.needsEmail) {
+        context.serviceState = '待本人验证'
+        message = emailPrompt + message
       }
     }
   }
@@ -397,8 +472,8 @@ export function project(request: Query, data: any): Search {
           : '结果仅展示部分匹配项，请输入更具体的名称。'
         : '当前仅显示一页记录，请在学校页面查看其余记录。')
   if (request.area === 'space' && data.failed)
-    message = data.failed + ' 类房间未返回可核对的时段，已显示其他类型的结果。'
-  return { options, message, ...(grids.size ? { grids: [...grids.values()] } : {}) }
+    message = (message ?? '') + data.failed + ' 类房间未返回可核对的时段，已显示其他类型的结果。'
+  return { ...context, options, message, ...(grids.size ? { grids: [...grids.values()] } : {}) }
 }
 
 export class Reservations {
@@ -423,7 +498,7 @@ export class Reservations {
     signal: AbortSignal,
   ): Promise<string> {
     if (commit && change.operation === 'reserve') {
-      const fresh = await this.query(request, signal)
+      const fresh = await this.query({ ...request, limit: undefined }, signal)
       const match = fresh.options?.find(
         (live) =>
           live.id === option.id &&

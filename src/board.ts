@@ -11,6 +11,7 @@ import {
   type Row,
   type Result,
   type SportGrid,
+  type SportPeriod,
 } from './shared.ts'
 import { check, mutation, query, message, type Change, type Query } from './input.ts'
 
@@ -69,11 +70,11 @@ function chatPage(options: Option[], { grids, ...rest }: Result, request: Query,
 }
 
 function courtSummary(grid: SportGrid, options: Option[], date?: string, schedule?: Schedule) {
-  const periods = new Map<string, { period: string; started?: boolean; warning?: string; courts: string[] }>()
+  const periods = new Map<string, SportPeriod>()
   for (const { row } of options) {
     if (!row.court || row.title !== grid.title || row.mode !== grid.mode) continue
     const period = row.start + '–' + row.end
-    const time = periods.get(period) ?? {
+    const time: SportPeriod = periods.get(period) ?? {
       period,
       started: row.started || undefined,
       warning: clashes(schedule, date, row.start, row.end) || undefined,
@@ -123,9 +124,13 @@ export class Board {
     for (const [key, p] of this.waiting)
       if (p.expires <= Date.now() || p.targets[0].request.area === area) this.waiting.delete(key)
   }
+  // A multi-service read must belong to one identity for its entire lifetime.
+  sessionSignal(signal: AbortSignal) {
+    return AbortSignal.any([signal, this.abort.signal, this.session.signal])
+  }
   private async locked<T>(area: Area, signal: AbortSignal, fn: (operationSignal: AbortSignal) => Promise<T>) {
     this.purge()
-    const operationSignal = AbortSignal.any([signal, this.abort.signal, this.session.signal])
+    const operationSignal = this.sessionSignal(signal)
     operationSignal.throwIfAborted()
     check(!this.busy.has(area), '该系统有操作进行中，请等待完成。')
     const release = this.courses.portal?.hold?.()
@@ -141,7 +146,7 @@ export class Board {
     owner: Owner,
     input: unknown,
     signal: AbortSignal,
-    view: 'panel' | 'chat' = 'panel',
+    view: 'panel' | 'chat' | 'snapshot' = 'panel',
   ): Promise<Result> {
     const request = query.parse(input)
     check(
@@ -151,9 +156,26 @@ export class Board {
     check(request.action !== 'ratings' || request.area === 'course', '仅课程支持评分查询。')
     check(request.action !== 'catalog' || request.area === 'sport', '仅体育场馆支持场馆目录。')
     check(
-      (!request.court && !request.start) || (request.area === 'sport' && request.action === 'search'),
-      '球台和开始时间仅适用于体育场馆查询。',
+      (!request.court && (!request.start || request.area === 'space')) ||
+        (request.area === 'sport' && request.action === 'search'),
+      'court 仅用于体育场馆，start 仅用于体育或研讨间搜索。',
     )
+    if (
+      request.people ||
+      request.durationMinutes ||
+      request.end ||
+      request.limit ||
+      (request.area === 'space' && request.start)
+    ) {
+      check(
+        request.area === 'space' && request.action === 'search',
+        'people、durationMinutes、end、limit 仅用于研讨间查询。',
+      )
+      check(
+        (!request.start && !request.end) || (request.start && request.end && request.start < request.end),
+        '研讨间 start 和 end 须同时填写，且起点早于终点。',
+      )
+    }
     check(request.action !== 'timetable' || request.area === 'course', '仅课程支持周课表。')
     check(request.action !== 'lotteries' || request.area === 'sport', '仅体育场馆支持抽签。')
     check(request.action !== 'drafts' || request.area === 'room', '仅活动室支持草稿。')
@@ -163,6 +185,11 @@ export class Board {
         'summaryOnly仅用于体育空闲汇总，请省略page。',
       )
     }
+    if (request.action === 'verify') {
+      const site = request.area
+      check(site === 'course' || site === 'space', '仅支持打开选课或研讨间验证页。')
+      return this.locked(site, signal, (s) => this.courses.portal.openVerification(site, s))
+    }
     if (request.action === 'login') {
       const operationSignal = AbortSignal.any([signal, this.abort.signal])
       operationSignal.throwIfAborted()
@@ -171,7 +198,7 @@ export class Board {
     // Status only inspects the portal. It does not operate a course or venue tab.
     if (request.action === 'status') {
       this.purge()
-      const operationSignal = AbortSignal.any([signal, this.abort.signal, this.session.signal])
+      const operationSignal = this.sessionSignal(signal)
       operationSignal.throwIfAborted()
       const status = await this.courses.portal.status(operationSignal)
       operationSignal.throwIfAborted()
@@ -196,6 +223,7 @@ export class Board {
           if (request.action === 'timetable')
             return {
               ...result,
+              serviceState: '查询已授权' as const,
               schedule: week(rows),
               message:
                 rows.length +
@@ -214,6 +242,18 @@ export class Board {
       }
       operationSignal.throwIfAborted()
       if (!options) return rest
+      if ((request.area === 'course' || request.area === 'space') && !rest.serviceState)
+        rest.serviceState = '查询已授权'
+      if (view === 'snapshot') {
+        check(
+          request.action === 'search' &&
+            (request.area === 'seat' || (request.area === 'sport' && request.summaryOnly)),
+          '仅座位和体育查询支持快照。',
+        )
+        // The combined plan already has the dated agenda. Never carry over a regular weekly timetable.
+        if (request.area === 'sport') return chatPage(options, rest, request).result
+        return { ...rest, rows: options.map((item) => ({ ...item.row, ref: '', actions: [] })) }
+      }
       const { result, visible } =
         view === 'chat'
           ? chatPage(options, rest, request, this.schedules.get(owner))

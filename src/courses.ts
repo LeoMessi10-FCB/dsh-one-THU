@@ -1,6 +1,6 @@
 import { load } from 'cheerio/slim'
 import iconv from 'iconv-lite'
-import { check, courseFormCodes, type Query, type Choice } from './input.ts'
+import { check, ServiceClosed, courseFormCodes, type Query, type Choice } from './input.ts'
 import {
   courseCategories,
   rankName,
@@ -131,6 +131,14 @@ export function courseList(html: string, semester: string, selected: boolean): R
       course,
       actions,
     })
+  }
+  if (!rows.length) {
+    if (
+      /(?:选课系统|选课服务|选课阶段|本轮选课|当前选课|选课时间)(?:目前|当前|暂时)?(?:尚未开放|未开放|已关闭|已结束|尚未开始)|不在选课时间(?:内|段)/.test(
+        $.root().clone().find('script,style').remove().end().text().replace(/\s/g, ''),
+      )
+    )
+      throw new ServiceClosed('本科选课未开放，校方页面明确提示该业务当前不可用。按日期查课表可用七日日程。')
   }
   const empty = /暂无记录|没有记录|共\s*0\s*条|没有符合|无匹配|未查到|暂无已选/.test($.root().text())
   check(

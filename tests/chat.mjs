@@ -6,18 +6,44 @@ import { join } from 'node:path'
 import assert from 'node:assert/strict'
 
 /** Deterministic Messages-compatible loopback model for a real Web chat turn. */
-export async function chatFixture(bundle, sport = false, pingpong = false) {
+export async function chatFixture(bundle, sport = false, pingpong = false, recording = false) {
   // Only the extracted copy uses offline school responses. Never touch the workstation's login.
   const now = new Date(Date.now() + 8 * 3600000)
-  const tomorrow = now.getUTCHours() >= 19
+  const tomorrow = recording || now.getUTCHours() >= 19
   const day = new Date(+now + (tomorrow ? 86400000 : 0)).toISOString().slice(0, 10)
   const chrome = pingpong
     ? await chromium.launchServer({ channel: 'chrome', headless: true, host: '127.0.0.1' })
     : null
   await appendFile(
     join(bundle, 'dist/index.js'),
-    pingpong
+    recording
       ? `
+const previousRead=VenueAccess.prototype.read,previousText=Portal.prototype.text,previousJson=Portal.prototype.json
+VenueAccess.prototype.read=async function(q){
+ if(q.action!=='search')throw Error('Unexpected operation')
+ if(q.area==='space')return {rooms:[[1,1],[3,10],[2,4]].map(([minUser,maxUser],i)=>({devName:'样例间'+i,devId:i+1,minUser,maxUser,kindName:'研讨间',available:['13:00–14:30','15:00–16:30']}))}
+ if(q.area==='seat')return {libraries:[{name:'样例馆',floors:[{name:'三层',sections:[{name:'B 阅览区',available:140,total:140,segment:1,valid:true,id:1}]}]}]}
+ if(q.area==='sport'){
+  // End the offline scenario before the general panel sign-in checks.
+  VenueAccess.prototype.read=previousRead
+  Portal.prototype.text=previousText
+  Portal.prototype.json=previousJson
+  return {available:[{sceneName:'北体乒乓球',sceneUuid:'test',date:q.date,court:'乒16',beginTime:'17:00',endTime:'19:00'}]}
+ }
+ throw Error('Unknown venue')
+}
+Portal.prototype.text=async function(site,path){
+ if(site!=='academic')throw Error('Unknown site')
+ return JSON.stringify([{nq:'${day}',kssj:'14:00',jssj:'15:15',nr:'离线课表'}])
+}
+Portal.prototype.json=async function(site,path){
+ if(site==='learn'&&path.endsWith('/getCurrentAndNextSemester'))return {result:{id:'2026-2027-1'}}
+ if(site==='learn'&&path.endsWith('/zh'))return {resultList:[]}
+ throw Error('Unexpected service')
+}
+`
+      : pingpong
+        ? `
 import { chromium as mockChrome } from 'playwright'
 import { pingpong as mockSchool } from '${new URL('./pingpong-fixture.mjs', import.meta.url).href}'
 Portal.prototype.launch=async function(){
@@ -26,7 +52,7 @@ Portal.prototype.launch=async function(){
   await mockSchool(this.context,'${day}',true)
 }
 `
-      : `
+        : `
 Portal.prototype.json=async function(site,path,signal,options={}){
   if(site==='sport'&&path.endsWith('/reserveRecord'))
     return {code:0,data:{records:[{resvUuid:'sample',sceneName:'测试羽毛球场',resvTime:'明天 08:00'}]}}
@@ -60,7 +86,53 @@ Portal.prototype.json=async function(site,path,signal,options={}){
       results.length,
     )
     if (tools.includes('one_thu_search')) {
-      if (pingpong) {
+      if (recording) {
+        const date = new Date(+now + 86400000).toISOString().slice(0, 10)
+        if (results.length < 2) {
+          name = results.length ? 'one_thu_campus' : 'one_thu_search'
+          input = results.length
+            ? { topic: 'plan', date, libraries: ['北馆', '西馆'], sport: '北体乒乓球' }
+            : {
+                area: 'space',
+                action: 'search',
+                people: 2,
+                start: '14:00',
+                end: '17:00',
+                durationMinutes: 60,
+                limit: 2,
+                date,
+              }
+        } else {
+          const room = JSON.stringify(results[0].content)
+          const ok =
+            results.length === 2 &&
+            !/样例间[01]|13:00/.test(room) &&
+            ['样例间2', '15:00', '16:30', 'minPeople', 'maxPeople'].every((k) => room.includes(k)) &&
+            [
+              '北馆',
+              '西馆',
+              '快照',
+              '140',
+              '17:00–19:00',
+              '北体乒乓球',
+              '乒16',
+              '整场',
+              '14:00–15:15',
+              'scheduleConflict',
+            ].every((k) => result.includes(k)) &&
+            !/is_error.*true|请核对参数|未能核对/.test(result)
+          text = ok ? '录屏场景工具结果已核对' : '录屏场景测试失败'
+          if (!ok) console.log('Offline recording test', room.slice(0, 300), result.slice(0, 750))
+          await writeFile(
+            '.smoke/recording-wire.json',
+            JSON.stringify(
+              results.map((r) => r.content),
+              null,
+              2,
+            ),
+          )
+        }
+      } else if (pingpong) {
         const definitions = data.tools.filter((t) => t.name.startsWith('one_thu_'))
         const search = definitions.find((t) => t.name === 'one_thu_search')
         if (!results.length) await writeFile('.smoke/venue-wire-tools.json', JSON.stringify(definitions))
@@ -138,6 +210,17 @@ Portal.prototype.json=async function(site,path,signal,options={}){
     baseURL: 'http://127.0.0.1:' + server.address().port,
     async exercise(page) {
       const input = page.locator('[contenteditable="true"]:visible, textarea:visible').first()
+      if (recording) {
+        await input.fill(
+          '只查询。明天14至17点两人讨论一小时，最多两个房间。另查课表、待交、北馆和西馆余座与北体乒乓球整场。',
+        )
+        await input.press('Enter')
+        const reply = page.getByText(/录屏场景工具结果已核对|录屏场景测试失败/).first()
+        await reply.waitFor({ timeout: 60000 })
+        assert.match(await reply.innerText(), /已核对/)
+        console.log('DSH chat → space/search + campus plan → offline recording contract verified')
+        return
+      }
       if (pingpong) {
         await input.fill('查' + day + '的乒乓球，按球台列出场次。')
         await input.press('Enter')

@@ -3,12 +3,14 @@ import { check, ServiceVerification } from './input.ts'
 import type { Site } from './portal.ts'
 
 export const prompts: Partial<Record<Site, string>> = {
+  course: '本科选课需要本人验证。请在校园窗口完成选课系统认证，再重查。教务日程授权与选课分开。',
+  academic: '教务日程需要本人验证。请在校园窗口完成教务认证后重查。',
   dorm: '宿舍电费需要本人验证。请在校园窗口的宿舍服务页完成学校验证，再点击「查询宿舍电费」。',
   network: '校园网需要单独验证。请在校园窗口的校园网自助服务页完成登录和验证码，再刷新查询。',
   rain: '雨课堂需要单独验证。请在校园窗口的雨课堂页面扫码，再刷新查询。',
   room: '当前会话没有活动室网页授权。C 楼及南区活动室请按校方说明在「学生清华」小程序内申请或取消。',
   sport: '体育场馆需要校方验证。请在当前窗口完成场馆页面的验证后重查。',
-  space: '研讨间需要图书馆授权。请在当前窗口确认后重查。',
+  space: '研讨间需要图书馆授权。请在校园窗口确认，若提示绑定邮箱，请本人完成后重查。',
   seat: '图书馆座位会话已到期，请在当前校园窗口完成学校验证后重查。',
   card: '校园卡需要本人验证。请在当前窗口完成学校要求的验证，再刷新查询。',
   learn: '网络学堂需要确认身份。请在当前窗口完成学校要求的验证，再刷新查询。',
@@ -16,12 +18,16 @@ export const prompts: Partial<Record<Site, string>> = {
 }
 // Only a known site key crosses the transition, never a page URL or its form.
 export const backgroundAuth = new WeakMap<BrowserContext, { site?: Site }>()
-export async function requireUser(page: Page, site: Site): Promise<never> {
+export const emailPrompt =
+  '研讨间系统要求绑定邮箱。请本人在校园窗口的个人中心核对并完成绑定后重查，尚未确认预约资格。'
+export const bindEmail =
+  /请(?:您)?(?:先|尽快|前往个人中心)?(?:完成)?绑定(?:电子)?邮箱|(?:未绑定|尚未绑定)(?:电子)?邮箱|邮箱(?:尚未|未)绑定/
+export async function requireUser(page: Page, site: Site, reason?: string): Promise<never> {
   const pending = backgroundAuth.get(page.context())
   if (pending) {
     pending.site = site
     throw new ServiceVerification(
-      '该服务需要本人验证，请点击「校园窗口」或使用 login 打开校方页面，完成验证后重新查询。',
+      (reason ?? prompts[site] ?? '该服务需要本人验证。') + ' 请点击「校园窗口」或使用 login 打开对应页面。',
     )
   }
   if (site === 'room' && new URL(page.url()).origin === 'https://student.tsinghua.edu.cn') {
@@ -53,7 +59,9 @@ export async function requireUser(page: Page, site: Site): Promise<never> {
     }
   }
   await page.bringToFront().catch(() => {})
-  throw new ServiceVerification(prompts[site] ?? '学校尚未授权该服务，请在同一校园窗口核对访问权限。')
+  throw new ServiceVerification(
+    reason ?? prompts[site] ?? '学校尚未授权该服务，请在同一校园窗口核对访问权限。',
+  )
 }
 
 // Only activate the site's own SSO entry. Do not fill identity forms, enter
@@ -100,6 +108,7 @@ export async function enterService(site: Site, page: Page, origin: string, signa
   if (site === 'space') {
     await page
       .getByText('个人中心', { exact: true })
+      .or(page.getByText(bindEmail))
       .first()
       .waitFor({ timeout: 8000 })
       .catch(() => {})

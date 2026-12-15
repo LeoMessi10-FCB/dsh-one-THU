@@ -1,8 +1,9 @@
 import React, { useState, useRef, useEffect } from 'react'
 import css from './panel.css'
 import { SportDirectory, CourtBoard, type CourtView } from './sport-panel.tsx'
+import { clearFilters, useFilter } from './panel-state.ts'
 import { Services } from './services.tsx'
-import type { CampusResult } from './shared.ts'
+import type { CampusResult, ReadTiming } from './shared.ts'
 import {
   beijing,
   courseCategories,
@@ -121,6 +122,7 @@ async function call<T = Result>(method: string, params: unknown): Promise<T> {
     window.dispatchEvent(new Event('one-thu-read'))
   if (
     method === 'confirm' ||
+    (method === 'query' && (result?.kind === 'verification' || (params as Query).action === 'verify')) ||
     (method === 'campus' &&
       [
         'rain',
@@ -139,6 +141,7 @@ async function call<T = Result>(method: string, params: unknown): Promise<T> {
   if (!res.ok || !result || result.error)
     throw Object.assign(Error(result?.error || '无法连接清华校园插件，请检查 DSH 连接。'), {
       loginRequired: result?.loginRequired === true,
+      kind: result?.kind,
     })
   return result
 }
@@ -226,13 +229,21 @@ function CourseRatings({ data, teacher, close }: { data: Ratings; teacher: strin
 }
 function Workspace({ area, active }: { area: Area; active: boolean }) {
   const course = area === 'course'
-  const [mode, setMode] = useState<Mode>('search')
-  const [selectedSemester, setSelectedSemester] = useState(() => semester())
-  const [date, setDate] = useState(() => beijing())
-  const [lib, setLib] = useState('35')
-  const [by, setBy] = useState<Query['by']>('name')
-  const [key, setKey] = useState('')
-  const [available, setAvailable] = useState(false)
+  const [mode, setMode] = useFilter<Mode>(area + '.tab', 'search')
+  const [selectedSemester, setSelectedSemester] = useFilter(area + '.term', semester())
+  const [date, setDate] = useFilter(area + '.date', beijing())
+  const [lib, setLib] = useFilter(area + '.library', '35')
+  const [by, setBy] = useFilter<Query['by']>(area + '.by', 'name')
+  const [key, setKey] = useFilter(area + '.keyword', '')
+  const [available, setAvailable] = useFilter(area + '.available', false)
+  const [room, setRoom] = useFilter(area + '.filters', {
+    people: '',
+    durationMinutes: '',
+    start: '',
+    end: '',
+  })
+  const [serviceState, setServiceState] = useState<Result['serviceState']>()
+  const [retry, setRetry] = useState<{ action: Mode; p: number; keyword: string }>()
   const [views, setViews] = useState<Record<number, CourtView>>({})
   const [results, setResults] = useState<Result>()
   const [page, setPage] = useState(1)
@@ -246,6 +257,15 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
   const [fields, setFields] = useState<Record<string, string>>({})
   const [receipt, setReceipt] = useState<Result>()
   const lock = useRef(false)
+  // Keep fast tab switching, but do not let an old availability table stand in for a fresh check.
+  useEffect(() => {
+    if (course || mode !== 'search' || !results) return
+    const timer = setTimeout(() => {
+      setResults(undefined)
+      setFeedback('空闲信息已过期，保留了筛选条件，请重新查询。')
+    }, 300000)
+    return () => clearTimeout(timer)
+  }, [course, mode, results])
   // Keep the hook state when switching sections, not a hidden DOM for every result.
   if (!active) return null
   const search = mode === 'search'
@@ -259,6 +279,8 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
         ? ['search', 'catalog', 'mine', 'lotteries']
         : ['search', 'mine']
   const empty = () => {
+    setRetry(undefined)
+    setServiceState(undefined)
     setViews({})
     setResults(undefined)
     setFeedback('')
@@ -301,10 +323,27 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
               ...(keyword.trim() ? { keyword: keyword.trim() } : {}),
               ...(course ? { by, page: p, available } : {}),
               ...(area === 'seat' ? { library: lib } : {}),
+              ...(area === 'space'
+                ? {
+                    people: room.people ? Number(room.people) : undefined,
+                    durationMinutes: room.durationMinutes ? Number(room.durationMinutes) : undefined,
+                    start: room.start || undefined,
+                    end: room.end || undefined,
+                  }
+                : {}),
             }
           : {}),
       }
-      const data = await call('query', params)
+      const data = await call('query', params).catch((error) => {
+        if (error.kind === 'closed') setServiceState('未开放')
+        if (error.kind === 'verification' && (course || area === 'space')) {
+          setServiceState('待本人验证')
+          setRetry({ action, p, keyword })
+        }
+        throw error
+      })
+      setServiceState(data.serviceState)
+      if (data.serviceState === '待本人验证') setRetry({ action, p, keyword })
       setResults(data)
       setPage(p)
       setFeedback(data.message ?? '')
@@ -428,6 +467,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
       {scores && <CourseRatings {...scores} close={() => setScores(undefined)} />}
       <div className="ot-row ot-head">
         <h2>{titles[area]}</h2>
+        {(course || area === 'space') && <small>本次业务 · {serviceState ?? '尚未核验'}</small>}
       </div>
       <fieldset disabled={!!loading}>
         <div className="ot-row ot-modes">
@@ -536,6 +576,36 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
                     />
                   </div>
                 )}
+                {area === 'space' && (
+                  <div className="ot-row ot-flex ot-room-filter">
+                    {(
+                      [
+                        ['people', '总人数'],
+                        ['durationMinutes', '连续分钟'],
+                        ['start', '最早开始'],
+                        ['end', '最晚结束'],
+                      ] as const
+                    ).map(([name, label]) => {
+                      const clock = name === 'start' || name === 'end'
+                      return (
+                        <label key={name}>
+                          {label}
+                          <input
+                            type={clock ? 'time' : 'number'}
+                            min={clock ? undefined : 1}
+                            max={clock ? undefined : name === 'people' ? 1000 : 1440}
+                            value={room[name]}
+                            placeholder={clock ? undefined : '不限'}
+                            onChange={(e) => {
+                              empty()
+                              setRoom({ ...room, [name]: e.target.value })
+                            }}
+                          />
+                        </label>
+                      )
+                    })}
+                  </div>
+                )}
                 <div className="ot-row ot-search">
                   {course && (
                     <select
@@ -633,6 +703,28 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
               <p className="ot-status" role="status">
                 {feedback}
               </p>
+            )}
+            {retry && (
+              <div className="ot-row ot-flex ot-retry">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void act('正在打开验证页…', async () => {
+                      const data = await call('query', { area, action: 'verify' })
+                      setFeedback(data.message ?? '请在校园窗口完成验证。')
+                    })
+                  }
+                >
+                  前往{titles[area]}验证
+                </button>
+                <button
+                  className="ot-primary"
+                  type="button"
+                  onClick={() => read(retry.action, retry.p, retry.keyword)}
+                >
+                  验证后重查
+                </button>
+              </div>
             )}
             {receipt && (
               <div className="ot-note">
@@ -968,8 +1060,48 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
   )
 }
 
+function Diagnostics() {
+  const [rows, setRows] = useState<ReadTiming[]>([])
+  const [error, setError] = useState('')
+  async function refresh() {
+    try {
+      setError('')
+      const result = await call<{ history: ReadTiming[] }>('diagnostics', {})
+      setRows(result.history)
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+  return (
+    <details
+      className="ot-history"
+      onToggle={(e) => {
+        if (e.currentTarget.open) void refresh()
+      }}
+    >
+      <summary>最近查询与耗时</summary>
+      <p>北京时间 · 仅统计插件调用，不含模型等待或记忆检索。仅保留本次运行最近 24 条。</p>
+      <button type="button" className="ot-text" onClick={refresh}>
+        刷新记录
+      </button>
+      {error && (
+        <p role="alert" className="ot-error">
+          {error}
+        </p>
+      )}
+      {rows.map((row, i) => (
+        <div className="ot-row ot-flex" key={i}>
+          <small>{row.time}</small>
+          <code>{row.method}</code>
+          <span>{row.outcome}</span>
+          <small>{row.ms} 毫秒</small>
+        </div>
+      ))}
+    </details>
+  )
+}
 function Panel({ t }: { t: (key: string) => string }) {
-  const [area, setArea] = useState<Area | 'study' | 'life'>('course')
+  const [area, setArea] = useFilter<Area | 'study' | 'life'>('panel.area', 'course')
   const [auth, setAuth] = useState<Result>()
   const [pending, setPending] = useState(false)
   const [reset, setReset] = useState(0)
@@ -977,6 +1109,11 @@ function Panel({ t }: { t: (key: string) => string }) {
   const [hide, setHide] = useState(false)
   const [remember, setRemember] = useState(false)
   const version = useRef(0)
+  const resetPanel = () => {
+    clearFilters()
+    setArea('course')
+    setReset((i) => i + 1)
+  }
   // Sync a login started in chat without opening a browser or disturbing a pending confirmation.
   useEffect(() => {
     let enabled = true
@@ -986,7 +1123,7 @@ function Panel({ t }: { t: (key: string) => string }) {
       try {
         const status = await call('query', { area: 'course', action: 'status' })
         if (!enabled || request !== version.current) return
-        if (auth?.opened && !status.opened) setReset((i) => i + 1)
+        if (auth?.opened && !status.opened) resetPanel()
         if (status.opened || auth?.opened || status.remembered || auth?.remembered) setAuth(status)
       } catch {}
     }
@@ -1015,7 +1152,7 @@ function Panel({ t }: { t: (key: string) => string }) {
             : await call('query', { area: 'course', action })
       setAuth(connection)
       if (action === 'close') setRemember(false)
-      if (action === 'close' || (auth?.opened && !connection.opened)) setReset((i) => i + 1)
+      if (action === 'close' || (auth?.opened && !connection.opened)) resetPanel()
     } catch (e) {
       setAuth({ ...auth, message: (e as Error).message })
     } finally {
@@ -1048,7 +1185,8 @@ function Panel({ t }: { t: (key: string) => string }) {
               onClick={() => connect('status')}
             >
               <Icon name="refresh" size={14} />
-              {auth?.connected ? (auth.background ? '后台已连接' : '门户已连接') : '检查连接'}
+              {auth?.connected && auth.background && <small>门户</small>}
+              <span>{auth?.connected ? (auth.background ? '后台已连接' : '门户已连接') : '检查连接'}</span>
             </button>
             <button className="ot-primary" disabled={pending} onClick={() => connect('login')}>
               <Icon name="login" />
@@ -1141,6 +1279,7 @@ function Panel({ t }: { t: (key: string) => string }) {
         {(Object.keys(titles) as Area[]).map((k) => (
           <Workspace area={k} key={k + reset} active={area === k} />
         ))}
+        <Diagnostics key={reset} />
       </div>
     </div>
   )

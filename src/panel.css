@@ -430,6 +430,26 @@
     padding-inline: 12px;
   }
 }
+.ot-room-filter,
+.ot-retry {
+  margin: 12px 0;
+}
+.ot-room-filter label {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--sub);
+  flex: 1 1 110px;
+  min-width: 0;
+}
+.ot-panel .ot-room-filter input {
+  width: 100%;
+  min-width: 0;
+  color: var(--ink);
+}
+.ot-panel .ot-retry {
+  justify-content: flex-start;
+}
 .ot-cal {
   --cal-accent: light-dark(#73418c, #d4a6f0);
   --cal-wash: color-mix(in srgb, var(--cal-accent) 9%, transparent);
@@ -772,5 +792,29 @@
 @container campus (max-width:630px) {
   .ot-cells:not(.ot-time-cells) {
     grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+.ot-history {
+  margin-top: 24px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--sub);
+}
+.ot-history summary {
+  cursor: pointer;
+}
+.ot-history .ot-row {
+  padding-block: 6px;
+}
+.ot-history code {
+  flex: 1 1 190px;
+  color: var(--ink);
+}
+@container campus (max-width: 580px) {
+  .ot-panel .ot-room-filter {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
   }
 }
