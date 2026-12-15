@@ -358,3 +358,38 @@ test('drains independent court metadata and skips lottery reads on exact search'
   assert.equal(switched, 1)
   assert.equal(draws, 1)
 })
+
+test('broad sports searches overlap slots and draw availability, drain before fallback, and keep partial results', async () => {
+  let inFlight = 0,
+    peak = 0,
+    fallback = 0,
+    rejectSlots = false
+  const venue = new lib.Reservations({
+    async json(_site, path) {
+      const ok = (data) => ({ code: 0, data })
+      if (path.endsWith('/scene/list')) return ok([{ uuid: 's', sceneName: '乒乓球' }])
+      const draw = path.includes('lottery/scene')
+      if (!draw && !path.endsWith('/current/page'))
+        return ok(path.includes('/scene/detail') ? { sceneUseType: 2 } : [])
+      peak = Math.max(peak, ++inFlight)
+      await new Promise((resolve) => setTimeout(resolve, draw ? 20 : 2))
+      inFlight--
+      if (draw) throw Error('lottery unavailable')
+      return rejectSlots ? { errorCode: '1130002' } : ok({ records: [], total: 0 })
+    },
+    async readSports() {
+      fallback++
+      assert.equal(inFlight, 0)
+      return { available: [], webOnly: true }
+    },
+  })
+  const query = { area: 'sport', action: 'search', keyword: '乒乓球', date: lib.beijing(1) }
+  const signal = AbortSignal.timeout(3000)
+  assert.match((await venue.query(query, signal)).message, /未能完整加载/)
+  assert.equal(peak, 2)
+  assert.equal(fallback, 0)
+  rejectSlots = true
+  await venue.query(query, signal)
+  assert.equal(fallback, 1)
+  assert.equal(inFlight, 0)
+})

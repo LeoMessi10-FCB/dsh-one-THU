@@ -32,6 +32,7 @@ export function periods(time: string): Span[] {
   for (const match of time.matchAll(
     /(?:周|星期)([一二三四五六日天])\s*(\d{1,2}):(\d{2})\s*[-至–]\s*(\d{1,2}):(\d{2})/g,
   )) {
+    if (+match[3] >= 60 || +match[5] >= 60) continue
     const day = '一二三四五六日'.indexOf(match[1]) + 1 || 7
     const begin = +match[2] * 60 + +match[3],
       end = +match[4] * 60 + +match[5]
@@ -91,7 +92,7 @@ export function courseList(html: string, semester: string, selected: boolean): R
     const teacher = field(/教师/, selected ? 7 : 5)
     const credits = Number.parseFloat(field(/学分/, selected ? 8 : 4)) || 0
     const flag = category(
-      field(/^(?:课程属性|课程类别|选课类别|课程性质)$/, header.length ? -1 : selected ? 1 : 11),
+      field(/^(?:课程属性|课程类别|选课类别|课程性质)$/, !header.length && selected ? 1 : -1),
     )
     const restriction = selected ? '' : field(/^选课文字说明$/, -1).slice(0, 140)
     const course: Course = { code, seq, name, teacher, credits, time, flag, spans: periods(time) }
@@ -210,8 +211,8 @@ export class Courses {
         jhzy_zy: String(item.rank),
       })
     }
-    const post = async (page: string, fields: Record<string, string>) => {
-      const $ = documentFor(page, semester)
+    const post = async (formPage: string, fields: Record<string, string>) => {
+      const $ = documentFor(formPage, semester)
       const token = $('input[name=token]').first().attr('value')
       check(token, '未读取到有效的教务表单。')
       if (fields.m === 'deleteYxk')
@@ -236,7 +237,7 @@ export class Courses {
       '教务未接受操作，请核对课程状态和学校提示。',
     )
     if (operation === 'rank') {
-      const updated = await this.query({ area: 'course', action: 'mine', semester: semester }, signal)
+      const updated = await this.query({ area: 'course', action: 'mine', semester }, signal)
       check(
         updated.rows?.some(
           (row) =>

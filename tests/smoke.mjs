@@ -177,6 +177,7 @@ try {
     await button('本科选课').click()
     const calls = []
     let signedIn = false,
+      savedProfile = false,
       background = false
     let card = 12
     const sportCalls = []
@@ -191,10 +192,13 @@ try {
         assert.deepEqual(params, { confirmed: true })
         background = true
       }
-      if (method === 'query' && params.action === 'login') background = false
+      if (method === 'query' && params.action === 'login') {
+        background = savedProfile && !signedIn
+        signedIn ||= savedProfile
+      }
       if (method === 'background' || (method === 'query' && ['status', 'login'].includes(params.action)))
         return r.fulfill({
-          json: { opened: signedIn, connected: signedIn, remembered: signedIn, background },
+          json: { opened: signedIn, connected: signedIn, remembered: signedIn || savedProfile, background },
         })
       if (params.area === 'sport') {
         sportCalls.push(params.action)
@@ -463,6 +467,18 @@ try {
     await page.getByText('已退出校园登录。', { exact: true }).waitFor()
     await button('校园登录').waitFor()
     assert.equal(await page.getByText('35 元').count(), 0)
+    // Simulate a cold restart with only a saved profile. Status must stay passive.
+    savedProfile = true
+    background = false
+    await button('检查连接').click()
+    await button('恢复登录').waitFor()
+    assert.equal(signedIn, false)
+    await button('恢复登录').click()
+    await page.getByText('后台已连接', { exact: true }).waitFor()
+    assert.equal(background, true)
+    await button('校园窗口').click()
+    await page.getByText('门户已连接', { exact: true }).waitFor()
+    assert.equal(background, false)
     assert.ok(!errors.some((m) => /one-thu|slot entry crashed/i.test(m)))
     console.log(
       'DSH ' +

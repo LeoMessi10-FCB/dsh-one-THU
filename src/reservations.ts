@@ -57,13 +57,12 @@ const dateTime = (v: unknown) => {
 const windows = (start: unknown, end: unknown) => dateTime(start) + ' – ' + dateTime(end)
 // The sports service returns Beijing wall time, sometimes as a legacy label.
 // Never apply the machine's timezone to timestamps without an offset.
-function sportsOrderTime(value: unknown): string {
-  const unknown = '预约时间待核对'
+function sportsOrderTime(value: unknown): string | undefined {
   if (typeof value === 'string') {
     const text = value.trim()
-    return text && text !== '[object Object]' ? text : unknown
+    return text !== '[object Object]' && label.safeParse(text).success ? text : undefined
   }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return unknown
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const { startTime, endTime } = value as Record<string, unknown>
   const stamp = (raw: unknown) => {
     if (typeof raw !== 'string') return
@@ -73,7 +72,7 @@ function sportsOrderTime(value: unknown): string {
   }
   const start = stamp(startTime),
     end = stamp(endTime)
-  if (!start || !end || start >= end) return unknown
+  if (!start || !end || start >= end) return undefined
   return start + ' – ' + (start.slice(0, 10) === end.slice(0, 10) ? end.slice(11) : end)
 }
 export type Option = {
@@ -155,16 +154,18 @@ export function project(request: Query, data: any): Search {
     }
   } else if (request.action === 'mine' || request.action === 'drafts') {
     if (request.area === 'sport') {
-      for (const order of list.parse(data.webOnly ? data.orders : data))
+      for (const order of list.parse(data.webOnly ? data.orders : data)) {
+        const detail = sportsOrderTime(order.resvTime)
         options.push(
           entry(
             order.resvUuid,
             order.sceneName || '体育场馆',
-            sportsOrderTime(order.resvTime),
+            detail ?? '预约时间待核对',
             '订单 ' + order.resvUuid + ' · 状态 ' + (order.resvStatusName ?? order.resvStatus ?? '待核对'),
-            data.webOnly || order.webOnly ? [] : ['cancel'],
+            data.webOnly || order.webOnly || !detail ? [] : ['cancel'],
           ),
         )
+      }
       if (options.length === 50) message = '只显示最近 50 条记录。'
       if (data.webOnly || data.some((item: any) => item.webOnly))
         message = '已读取学校页面的预约记录。取消操作请在该页面核对并完成。'

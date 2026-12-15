@@ -317,11 +317,12 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
   }
   function add(row: Row) {
     const flag = row.course!.flag
-    const rank = !draft.some((d) => d.flag === flag && d.rank === 1)
-      ? 1
-      : draft.filter((d) => d.flag === flag && d.rank === 2).length < (flag === 'sports' ? 1 : 2)
-        ? 2
-        : 3
+    const rank =
+      !flag || !draft.some((d) => d.flag === flag && d.rank === 1)
+        ? 1
+        : draft.filter((d) => d.flag === flag && d.rank === 2).length < (flag === 'sports' ? 1 : 2)
+          ? 2
+          : 3
     setDraft([...draft, { row, flag, rank }])
   }
   function edit(index: number, patch: Partial<Draft>) {

@@ -264,16 +264,32 @@ export class VenueAccess {
         throw e
       return this.portal.readSports(request, signal, false)
     }
-    const scenes = records(catalog).filter((r) =>
-      normalizeSport(String(r.sceneName)).includes(normalizeSport(request.keyword!)),
+    const keyword = normalizeSport(request.keyword)
+    const scenes = records(catalog).filter((scene) =>
+      normalizeSport(String(scene.sceneName)).includes(keyword),
     )
+    const includeDraws = !request.court && !request.start
     let completed = 0
     for (const scene of scenes.slice(0, 10)) {
       const sceneUuid = key(scene.uuid),
         sceneName = scene.sceneName
+      const checkDraw = () => this.sport('lottery/scene?sceneUuid=' + sceneUuid, signal)
+      let drawStatus: PromiseSettledResult<unknown> | undefined
+      // Only after successful metadata reads. Both calls must settle before
+      // switching to the school page, even when one of the two fails.
+      const readSlots = async (path: string, params: object) => {
+        const [slots, draw] = await Promise.allSettled([
+          this.sport(path, signal, params),
+          includeDraws ? checkDraw() : undefined,
+        ])
+        signal.throwIfAborted()
+        drawStatus = draw
+        if (slots.status === 'rejected') throw slots.reason
+        return slots.value
+      }
       try {
         if (/游泳/.test(sceneName) || scene.resvKind === 'CROSS_RESERVE') {
-          const cross = await this.sport('reserve/cross/detail', signal, {
+          const cross = await readSlots('reserve/cross/detail', {
             siteUuid: sceneUuid,
             siteType: scene.siteType || scene.relatedType || 'DEV',
             reserveStartDate: request.date,
@@ -300,7 +316,7 @@ export class VenueAccess {
           const devices = records(deviceList),
             buildings = records(buildingList)
           const mask = Number(detail.sceneUseType)
-          const slots = await this.sport('reserve/current/page', signal, {
+          const slots = await readSlots('reserve/current/page', {
             sceneUuid,
             reserveDate: request.date,
             pageNum: 1,
@@ -331,11 +347,11 @@ export class VenueAccess {
         if (e instanceof WebSportsRequired) throw e
         errors.push(sceneName)
       }
-      // Draws do not identify an exact court or start and are not shown for these filters.
-      if (request.court || request.start) continue
+      if (!includeDraws) continue
       try {
-        if (!(await this.sport('lottery/scene?sceneUuid=' + sceneUuid, signal))) continue
-        const catalog = await this.sport('lottery/plans', signal, {
+        if (drawStatus?.status === 'rejected') throw drawStatus.reason
+        if (!(drawStatus ? drawStatus.value : await checkDraw())) continue
+        const drawCatalog = await this.sport('lottery/plans', signal, {
           sceneUuid,
           siteIds: [],
           pageNum: 1,
@@ -344,7 +360,7 @@ export class VenueAccess {
           orderRule: 'asc',
         })
         const plans = []
-        for (const item of records(catalog)) {
+        for (const item of records(drawCatalog)) {
           const plan = await this.draw(item.lotteryUuid, request.date!, signal)
           if (plan.choice)
             plans.push({

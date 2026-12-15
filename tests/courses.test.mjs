@@ -127,6 +127,7 @@ test('one offline browser context handles portal, academics, seats, learning and
   assert.equal(r.title, '程序设计')
   assert.equal(r.course.spans[0].day, 1)
   assert.equal(r.course.remaining, 24)
+  assert.equal(r.course.flag, undefined) // Headerless column 12 can also be free text.
   const [mine] = (await c.query({ ...q, action: 'mine' }, signal)).rows
   assert.equal(mine.course.rank, 1)
   const run = (operation, waitlist = false) =>
@@ -153,6 +154,7 @@ test('one offline browser context handles portal, academics, seats, learning and
 })
 test('course time parsing, Chinese encoding, semester mismatch and locked rows', () => {
   assert.equal(encodeSchool('中'), '%D6%D0')
+  assert.deepEqual(periods('周二 8:71-10:00 周二 08:31-10:72'), [])
   assert.deepEqual(periods('2-2(单周) 2-2(双周) 周六 12:15-14:00'), [
     { day: 2, begin: 590, end: 735 },
     { day: 6, begin: 735, end: 840 },

@@ -258,16 +258,17 @@ export class Board {
       check(request.semester === semester && course, '不可混合学期。')
       if (change.operation === 'enroll') {
         check(item.flag && item.rank, '请逐门指定课程类别和志愿。')
-        if (!course.flag) conflicts.push(course.name + ' 的类别由本次选择指定，请核对教务要求。')
+        if (!course.flag) conflicts.push(clean(course.name) + ' 的类别由本次选择指定，请核对教务要求。')
+        else if (course.flag !== item.flag)
+          conflicts.push(clean(course.name) + ' 的所选类别与教务显示不同，请确认。')
         check(
           !seen.has(course.code) && !mine.some((existing) => existing.course!.code === course.code),
           '同一课号重复或已有选课，请核对 ' + course.code,
         )
         const rankCount =
-          change.items.slice(0, i + 1).filter((x) => x.flag === item.flag && x.rank === item.rank).length +
-          mine.filter(
-            (existing) => existing.course!.flag === item.flag && existing.course!.rank === item.rank,
-          ).length
+          present.filter(
+            ({ course: existing }) => existing?.flag === item.flag && existing?.rank === item.rank,
+          ).length + 1
         if (item.rank < 3 && rankCount > (item.rank === 1 || item.flag === 'sports' ? 1 : 2))
           conflicts.push(courseCategories[item.flag] + rankName(item.rank) + ' 数量可能超限，请核对。')
         seen.add(course.code)
@@ -275,7 +276,7 @@ export class Board {
           if (overlaps(course, existing.course!))
             conflicts.push(clean(row.title) + ' 与 ' + clean(existing.title) + ' 可能冲突')
         if (!course.spans.length) conflicts.push(clean(row.title) + ' 的上课时间需手动核对')
-        present.push(row)
+        present.push({ ...row, course: { ...course, flag: item.flag, rank: item.rank } })
       } else {
         const live = mine.find((existing) => match(row, existing))
         check(

@@ -204,6 +204,12 @@ test('cold queries share one headless launch, status stays passive, expired port
   await assert.rejects(read(), /后台未能确认/)
   assert.equal((await p.status(s)).connected, false)
   assert.deepEqual(starts, [false, true, true])
+  await p.close()
+  const prompt = await p.login(s)
+  assert.ok(prompt.opened)
+  assert.equal((await p.status(s)).connected, false)
+  assert.equal((await p.status(s)).background, undefined)
+  assert.deepEqual(starts, [false, true, true, true, false])
   await p.logout()
 })
 

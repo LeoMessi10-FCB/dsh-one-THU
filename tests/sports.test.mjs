@@ -438,10 +438,10 @@ test('group sessions require the same venue and day on both transports', () => {
 
 test('sports orders read nested Beijing intervals without coercing objects or leaking unknown fields', () => {
   const request = { area: 'sport', action: 'mine' }
-  const detail = (resvTime, webOnly = false) => {
+  const detail = (resvTime, webOnly = false, valid = true) => {
     const row = { resvUuid: 'order', sceneName: '乒乓球馆', resvTime }
     const order = lib.project(request, webOnly ? { webOnly, orders: [row] } : [row]).options[0].row
-    assert.deepEqual(order.actions, webOnly ? [] : ['cancel'])
+    assert.deepEqual(order.actions, webOnly || !valid ? [] : ['cancel'])
     return order.detail
   }
   const startTime = '2026-12-15 09:00:00'
@@ -454,12 +454,14 @@ test('sports orders read nested Beijing intervals without coercing objects or le
     null,
     {},
     [range],
+    '[object Object]',
+    '2026-12-15\u202e10:00',
     { startTime },
     { startTime, endTime: startTime },
     { ...range, startTime: '2026-02-30 09:00:00' },
     { ...range, endTime: '2026-12-15 08:00:00' },
   ])
-    assert.equal(detail(invalid), '预约时间待核对')
+    assert.equal(detail(invalid, false, false), '预约时间待核对')
 })
 
 test('sports projection validates repeated fields and refuses ambiguous online sessions', () => {
