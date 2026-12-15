@@ -205,6 +205,209 @@ test('cold queries share one headless launch, status stays passive, expired port
   assert.deepEqual(starts, [false, true, true])
   await p.logout()
 })
+
+test('closing the last temporary tab allows a fresh opt-in without transferring temporary data', async (t) => {
+  const { portal: p, s, starts } = await browserFixture(t)
+  const launch = chromium.launch.bind(chromium)
+  t.mock.method(chromium, 'launch', async (opts) => {
+    const b = await launch({
+      ...opts,
+      headless: process.env.ONE_THU_WINDOW_TEST === '1' ? opts.headless : true,
+    })
+    t.after(() => b.close().catch(() => {}))
+    const create = b.newContext.bind(b)
+    t.mock.method(b, 'newContext', async (settings) => {
+      const ctx = await create({ ...settings, offline: true })
+      await ctx.route('**/*', (r) =>
+        r.fulfill({ contentType: 'text/html', body: '<a href="/logout">退出</a>' }),
+      )
+      return ctx
+    })
+    return b
+  })
+  let resets = 0
+  p.onReset = () => {
+    resets++
+  }
+  for (let cycle = 0; cycle < 2; cycle++) {
+    await p.login(s)
+    const old = p.browser
+    const page = await p.tabs.get('home')
+    await page.evaluate(() => {
+      localStorage.mock = 'yes'
+      document.cookie = 'demo=verified; Secure; Path=/'
+    })
+    await assert.rejects(p.login(s, true), /临时窗口/)
+    const before = resets
+    const extra = await p.context.newPage()
+    await extra.close()
+    assert.equal(p.active, true)
+    assert.equal(resets, before)
+    await page.close()
+    assert.equal(p.active, false)
+    const auth = await p.login(s, true)
+    assert.ok(auth.remembered)
+    assert.equal(old.isConnected(), false)
+    assert.equal(resets, before + 1)
+    assert.equal((await p.status(s)).connected, false)
+    await p.logout()
+  }
+  assert.deepEqual(starts, [false, false])
+})
+
+async function externalFixture(t) {
+  let rainError = { errcode: 401000, data: { list: [] } },
+    ojError = 401,
+    sso = 0
+  const fixture = await browserFixture(t, (ctx) =>
+    ctx.route('**/*', async (route) => {
+      const req = route.request(),
+        url = new URL(req.url())
+      const html = (body) => route.fulfill({ contentType: 'text/html;charset=utf-8', body })
+      if (url.hostname === 'info.tsinghua.edu.cn') return html('<a href="/logout">退出</a>')
+      if (url.hostname === 'pro.yuketang.cn') {
+        if (req.isNavigationRequest()) return html('雨课堂扫码登录')
+        if (rainError === 'redirect')
+          return route.fulfill({ status: 302, headers: { location: 'https://example.org/not-followed' } })
+        if (typeof rainError === 'string') return html(rainError)
+        return route.fulfill({ json: rainError ?? { data: { list: [] } } })
+      }
+      if (url.hostname === 'ai.tuoj.thusaac.com') {
+        if (req.isNavigationRequest()) return html('OJ')
+        if (url.pathname === '/api/user/oauth/info') {
+          sso++
+          return route.fulfill({
+            json: {
+              tsinghua: { enable: true, url: 'https://id.tsinghua.edu.cn/do/off/ui/auth/login/form/oj' },
+            },
+          })
+        }
+        if (url.pathname === '/api/course/list')
+          return route.fulfill({ status: ojError, json: ojError === 200 ? { courses: [] } : {} })
+      }
+      if (url.hostname === 'id.tsinghua.edu.cn') return html('<input type="password">')
+      return route.abort()
+    }),
+  )
+  const { portal: p, s } = fixture
+  const board = new lib.Board(new lib.Courses(p), new lib.Reservations(p))
+  const campus = new lib.Campus(lib.schoolReader(p))
+  p.onReset = () => {
+    board.invalidate()
+    campus.invalidate()
+  }
+  const tools = {}
+  let panel
+  lib.register(
+    {
+      on() {},
+      tools: {
+        register(tool) {
+          tools[tool.name] = tool
+        },
+      },
+      connection: {
+        fetch: {
+          register(route) {
+            panel = route
+          },
+        },
+      },
+    },
+    board,
+    campus,
+  )
+  const visit = (topic) => tools.one_thu_campus.execute({ topic }, { agent: {}, signal: s }).then(JSON.parse)
+  const post = async (topic) =>
+    panel.fetch(
+      new Request('http://localhost' + panel.path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-one-thu': 'panel' },
+        body: JSON.stringify({ method: 'campus', params: { topic } }),
+      }),
+    )
+  await p.login(s, true)
+  await p.hide(s)
+  return {
+    ...fixture,
+    visit,
+    post,
+    setRain: (v) => {
+      rainError = v
+    },
+    setOJ: (v) => {
+      ojError = v
+    },
+    sso: () => sso,
+  }
+}
+
+test('rain first use opens the visible QR page from a background chat or panel even on HTTP 200 auth errors', async (t) => {
+  const { portal: p, s, visit, post, setRain, starts } = await externalFixture(t)
+  await assert.rejects(visit('rain'), /雨课堂.*扫码/)
+  assert.equal((await p.status(s)).background, undefined)
+  assert.equal((await p.tabs.get('rain')).url(), lib.sites.rain)
+  setRain(null)
+  assert.equal((await visit('rain')).entries.length, 0)
+  await p.hide(s)
+  assert.equal((await visit('rain')).entries.length, 0)
+  assert.equal((await p.status(s)).background, true)
+  setRain({ code: 50000, message: 'UNAUTHENTICATED' })
+  const out = await post('rain')
+  assert.equal(out.status, 400)
+  assert.match((await out.json()).error, /雨课堂.*扫码/)
+  assert.deepEqual(starts, [false, true, false, true, false])
+  await p.logout()
+})
+
+test('OJ opens official verification on demand, with no new SSO on an already signed-in background read', async (t) => {
+  const { portal: p, s, visit, setOJ, starts, sso } = await externalFixture(t)
+  await assert.rejects(visit('oj'), /OJ.*验证/)
+  assert.equal((await p.status(s)).background, undefined)
+  const oj = await p.tabs.get('oj')
+  assert.equal(new URL(oj.url()).hostname, 'id.tsinghua.edu.cn')
+  assert.equal(sso(), 1)
+  setOJ(200)
+  await oj.goto(lib.sites.oj)
+  await p.hide(s)
+  assert.equal((await visit('oj')).entries.length, 0)
+  assert.equal((await visit('oj')).entries.length, 0)
+  assert.equal(sso(), 1)
+  assert.deepEqual(starts, [false, true, false, true])
+  setOJ(403)
+  await assert.rejects(visit('oj'), /OJ.*验证/)
+  assert.equal(sso(), 2)
+  assert.equal((await p.status(s)).background, undefined)
+  await p.logout()
+})
+test('hidden authorization defers while another operation is active and the manual window opens the right service', async (t) => {
+  const { portal: p, s, starts, visit, setRain } = await externalFixture(t)
+  const release = p.hold()
+  setRain('<html><body>登录</body></html>')
+  try {
+    await assert.rejects(visit('rain'), /校园窗口/)
+    assert.equal((await p.status(s)).background, true)
+    assert.deepEqual(starts, [false, true])
+  } finally {
+    release()
+  }
+  await p.login(s)
+  assert.equal((await p.tabs.get('rain')).url(), lib.sites.rain)
+  assert.deepEqual(starts, [false, true, false])
+  await p.logout()
+})
+test('hidden authorization ignores service errors and never navigates to an API redirect target', async (t) => {
+  const { portal: p, s, visit, setRain, starts } = await externalFixture(t)
+  setRain({ errcode: 12000, data: { list: [] } })
+  await assert.rejects(visit('rain'), /雨课堂未能提供数据/)
+  assert.equal((await p.status(s)).background, true)
+  setRain('redirect')
+  await assert.rejects(visit('rain'), /雨课堂.*扫码/)
+  assert.equal((await p.tabs.get('rain')).url(), lib.sites.rain)
+  assert.deepEqual(starts, [false, true, false])
+  await p.logout()
+})
+
 test('ping pong preview stays hidden and only the confirmed court opens visibly without submitting', async (t) => {
   const date = lib.beijing(1)
   const audits = []

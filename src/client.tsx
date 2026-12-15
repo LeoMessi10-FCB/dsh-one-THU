@@ -119,7 +119,11 @@ async function call<T = Result>(method: string, params: unknown): Promise<T> {
   const result = await res.json().catch(() => null)
   if (method === 'campus' || (method === 'query' && !['status', 'login'].includes((params as Query).action)))
     window.dispatchEvent(new Event('one-thu-read'))
-  if (method === 'confirm') window.dispatchEvent(new Event('one-thu-handoff'))
+  if (
+    method === 'confirm' ||
+    (method === 'campus' && ['rain', 'oj', 'network', 'agenda'].includes((params as { topic: string }).topic))
+  )
+    window.dispatchEvent(new Event('one-thu-handoff'))
   if (!res.ok || !result || result.error)
     throw Error(result?.error || '无法连接清华校园插件，请检查 DSH 连接。')
   return result
@@ -963,11 +967,17 @@ function Panel({ t }: { t: (key: string) => string }) {
     }
     if (!version.current) void sync()
     window.addEventListener('focus', sync)
+    document.addEventListener('visibilitychange', sync)
+    if (auth?.remembered && !auth.opened) window.addEventListener('one-thu-read', sync)
+    if (auth?.background) window.addEventListener('one-thu-handoff', sync)
     return () => {
       enabled = false
       window.removeEventListener('focus', sync)
+      document.removeEventListener('visibilitychange', sync)
+      window.removeEventListener('one-thu-read', sync)
+      window.removeEventListener('one-thu-handoff', sync)
     }
-  }, [pending, auth?.opened, auth?.remembered])
+  }, [pending, auth?.opened, auth?.remembered, auth?.background])
   async function connect(action: 'login' | 'status' | 'close' | 'background') {
     version.current++
     setPending(true)

@@ -35,6 +35,7 @@ function trustedCookieDomain(domain: string) {
   )
   return parent && [...serviceHosts].some((site) => site.endsWith('.' + host))
 }
+const interactive = (site: Site) => site === 'rain' || site === 'oj' || site === 'network'
 const reauth = '后台未能确认校园登录，请点击「校园窗口」或使用 login 完成认证。'
 // Some campus servers still publish HTTP links. Permit a same-host HTTPS upgrade only.
 function matches(site: Site, actual: URL) {
@@ -75,6 +76,7 @@ export class Portal {
   private sportsWebTab?: Page
   private generation = 0
   private background = false
+  private restoring = false
   private releasing?: Promise<void>
   private users = 0
   private switching = false
@@ -96,6 +98,7 @@ export class Portal {
     this.sportsWebTab = undefined
     this.remembered = false
     this.background = false
+    this.restoring = false
     this.tabs.clear()
     this.context = undefined
     this.browser = undefined
@@ -177,7 +180,18 @@ export class Portal {
           this.browser = browser
           this.remembered = saved
           this.background = headless
+          this.restoring = !!current
           if (headless) backgroundAuth.set(context, {})
+          // An incognito context can outlive its final window. Retire it before
+          // the next login so no temporary data crosses the opt-in boundary.
+          if (!saved)
+            context.on('page', (page) =>
+              page.once('close', () => {
+                if (this.context !== context || context.pages().length) return
+                this.releasing = this.stop()
+                this.onReset?.()
+              }),
+            )
           browser.on('disconnected', () => {
             if (this.browser === browser) {
               this.detach()
@@ -243,6 +257,24 @@ export class Portal {
   }
   private async foreground(signal: AbortSignal) {
     if (this.background) await this.changeMode(signal, false, true)
+  }
+  // Only a requested, read-only service may bring its own verification page
+  // back. A concurrent operation keeps its browser and the manual handoff.
+  private async verify(page: Page, site: Site, signal: AbortSignal): Promise<never> {
+    signal.throwIfAborted()
+    check(this.context === page.context(), reminder)
+    if (this.background && interactive(site) && this.users <= 1 && !this.switching) {
+      await this.foreground(signal)
+      const home = await this.tab('home', signal, true)
+      if (!(await this.status(signal)).connected) {
+        await home.bringToFront()
+        this.onReset?.()
+        throw new Notice('请在校园窗口完成门户认证，再重新查询所需服务。')
+      }
+      const visible = await this.tab(site, signal, true)
+      return requireUser(visible, site)
+    }
+    return requireUser(page, site)
   }
   async login(signal: AbortSignal, remember = false) {
     check(!this.closing && !this.switching, '校园会话正在切换，请稍后再试。')
@@ -324,8 +356,11 @@ export class Portal {
     if (!auth && !this.context) await this.start(signal, false, true)
     const context = this.context
     check(context, reminder)
-    if (!auth && (site !== 'home' || this.background))
-      check((await this.status(signal)).connected, this.background ? reauth : reminder)
+    if (!auth && (site !== 'home' || this.background) && !(await this.status(signal)).connected) {
+      if (this.background && interactive(site))
+        return this.verify(await this.tab('home', signal, true), site, signal)
+      throw new Notice(this.background ? reauth : reminder)
+    }
     const existing = this.tabs.get(site)
     let page = existing ? await existing : undefined
     if (!page || page.isClosed()) {
@@ -346,13 +381,16 @@ export class Portal {
           await p.close().catch(() => {})
           throw new Notice('学校页面未能打开，请检查校园网和系统开放时间。')
         }
-        await enterService(site, p, new URL(sites[site]).origin, signal).catch(async (e) => {
-          if (context === this.context && !p.isClosed()) this.tabs.set(site, Promise.resolve(p))
-          if (e instanceof Notice) throw e
-          signal.throwIfAborted()
-          return requireUser(p, site)
-        })
-        if (site === 'home' && this.background) {
+        // Try the existing OJ authorization before starting an interactive SSO flow.
+        if (!(site === 'oj' && this.background))
+          await enterService(site, p, new URL(sites[site]).origin, signal).catch(async (e) => {
+            if (context === this.context && !p.isClosed()) this.tabs.set(site, Promise.resolve(p))
+            if (e instanceof Notice) throw e
+            signal.throwIfAborted()
+            return requireUser(p, site)
+          })
+        if (site === 'home' && (this.background || this.restoring)) {
+          this.restoring = false
           // Wait once after automatic SSO redirects, never on a warm status poll.
           await p
             .waitForFunction(portalVerified, new URL(sites.home).origin, { timeout: 3000, signal })
@@ -380,10 +418,10 @@ export class Portal {
       signal.throwIfAborted()
     }
     if (!auth && !matches(site, new URL(page.url()))) {
-      return requireUser(page, site)
+      return this.verify(page, site, signal)
     }
     if (!auth && site === 'network' && new URL(page.url()).pathname === '/login')
-      return requireUser(page, site)
+      return this.verify(page, site, signal)
     return page
   }
   async show(site: Site, path: string, signal: AbortSignal) {
@@ -513,9 +551,9 @@ export class Portal {
     const p = await this.tab('network', signal)
     await p.goto(sites.network, { waitUntil: 'domcontentloaded', timeout: 18000 })
     signal.throwIfAborted()
-    if (!matches('network', new URL(p.url()))) return requireUser(p, 'network')
+    if (!matches('network', new URL(p.url()))) return this.verify(p, 'network', signal)
     const grid = p.locator('#w3-container table').first()
-    if (!(await grid.count())) return requireUser(p, 'network')
+    if (!(await grid.count())) return this.verify(p, 'network', signal)
     // Only return the account summary, never the table of connected devices.
     return grid.evaluate((el) => '<div id="w3-container">' + el.outerHTML + '</div>')
   }
@@ -533,7 +571,7 @@ export class Portal {
     try {
       signal.throwIfAborted()
       const result = await p.evaluate(
-        async ({ path, origin, opts, timeout }) => {
+        async ({ path, origin, opts, timeout, external }) => {
           if (location.origin !== origin) throw Error()
           const target = new URL(path, origin)
           const headers: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest' }
@@ -576,7 +614,7 @@ export class Portal {
             headers,
             credentials: 'same-origin',
             mode: 'same-origin',
-            redirect: 'error',
+            redirect: external ? 'manual' : 'error',
             signal: AbortSignal.timeout(timeout),
             body: opts.form
               ? new URLSearchParams(opts.form)
@@ -584,6 +622,7 @@ export class Portal {
                 ? JSON.stringify(opts.body)
                 : undefined,
           })
+          if (external && resp.type === 'opaqueredirect') return { code: 401, text: '' }
           if (
             target.pathname === '/v2/api/activity/room-tickets' &&
             [200, 201].includes(resp.status) &&
@@ -603,7 +642,13 @@ export class Portal {
               : 'utf-8'
           return { code: resp.status, text: new TextDecoder(encoding).decode(data) }
         },
-        { origin, path, opts, timeout },
+        {
+          origin,
+          path,
+          opts,
+          timeout,
+          external: (site === 'rain' || site === 'oj') && !opts.body && !opts.form,
+        },
       )
       signal.throwIfAborted()
       if (
@@ -612,7 +657,7 @@ export class Portal {
           result.text.slice(0, 12000),
         )
       ) {
-        return requireUser(p, site)
+        return this.verify(p, site, signal)
       }
       if (site === 'room' && !opts.body && [400, 404].includes(result.code)) return requireUser(p, site)
       check(
@@ -627,10 +672,23 @@ export class Portal {
   async json(site: Site, path: string, signal: AbortSignal, opts: Options = {}): Promise<any> {
     const raw = await this.text(site, path, signal, opts)
     if (!raw && opts.body) throw new Notice('学校没有返回操作回执，请核对记录。')
+    const external = site === 'rain' || site === 'oj'
+    if (external && /^\s*<(?:!doctype\s+html|html|form|script)\b/i.test(raw))
+      return this.verify(await this.tab(site, signal, true), site, signal)
+    let data
     try {
-      return JSON.parse(raw)
+      data = JSON.parse(raw)
     } catch {
       throw new Notice(site === 'room' ? roomAccess : '学校未返回可读取的数据，请检查校园窗口中的授权状态。')
     }
+    if (
+      external &&
+      ([401, 403].includes(Number(data?.code)) ||
+        (site === 'rain' && (Number(data?.errcode) === 401000 || Number(data?.code) === 50000)))
+    )
+      return this.verify(await this.tab(site, signal, true), site, signal)
+    if (site === 'rain' && data?.errcode != null && Number(data.errcode) !== 0)
+      throw new Notice('雨课堂未能提供数据，请稍后重查。')
+    return data
   }
 }

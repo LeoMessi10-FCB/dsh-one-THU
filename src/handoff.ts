@@ -3,15 +3,15 @@ import { check, Notice } from './input.ts'
 import type { Site } from './portal.ts'
 
 export const prompts: Partial<Record<Site, string>> = {
-  network: '校园网需要单独验证。请在当前窗口的校园网自助服务页完成登录和验证码，再刷新查询。',
-  rain: '雨课堂需要单独验证。请在当前窗口的雨课堂页面扫码，再刷新查询。',
+  network: '校园网需要单独验证。请在校园窗口的校园网自助服务页完成登录和验证码，再刷新查询。',
+  rain: '雨课堂需要单独验证。请在校园窗口的雨课堂页面扫码，再刷新查询。',
   room: '当前会话没有活动室网页授权。C 楼及南区活动室请按校方说明在「学生清华」小程序内申请或取消。',
   sport: '体育场馆需要校方验证。请在当前窗口完成场馆页面的验证后重查。',
   space: '研讨间需要图书馆授权。请在当前窗口确认后重查。',
   seat: '图书馆座位会话已到期，请在当前校园窗口完成学校验证后重查。',
   card: '校园卡需要本人验证。请在当前窗口完成学校要求的验证，再刷新查询。',
   learn: '网络学堂需要确认身份。请在当前窗口完成学校要求的验证，再刷新查询。',
-  oj: 'OJ 需要课程平台授权。请在当前窗口完成清华身份验证后重查。',
+  oj: 'OJ 需要课程平台授权。请在校园窗口的 OJ 标签页完成清华身份验证后重查。',
 }
 // Only a known site key crosses the transition, never a page URL or its form.
 export const backgroundAuth = new WeakMap<BrowserContext, { site?: Site }>()

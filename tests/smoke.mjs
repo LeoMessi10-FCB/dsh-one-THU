@@ -240,6 +240,13 @@ try {
         return r.fulfill({ json: { message: '已退出校园登录。' } })
       }
       if (method === 'campus') {
+        if (params.topic === 'rain' || params.topic === 'oj') {
+          background = false
+          return r.fulfill({
+            status: 400,
+            json: { error: params.topic === 'rain' ? '雨课堂需要扫码验证。' : 'OJ 需要身份验证。' },
+          })
+        }
         if (params.topic === 'card') {
           const balance = card
           card = 35
@@ -380,6 +387,18 @@ try {
       await page.getByText('七天内待交或待核对 1 项').waitFor()
     }
     await page.screenshot({ path: '.smoke/agenda.png' })
+    for (const service of ['雨课堂', 'OJ 作业']) {
+      await button('转入后台').click()
+      await button('确认转入后台').click()
+      await page.getByText('后台已连接', { exact: true }).waitFor()
+      await button(service).click()
+      await page
+        .getByRole('alert')
+        .filter({ hasText: service === '雨课堂' ? '扫码验证' : 'OJ 需要身份验证' })
+        .waitFor()
+      await page.getByText('门户已连接', { exact: true }).waitFor()
+      assert.equal(background, false)
+    }
     await button('校园生活').click()
     await button('查询校园卡').click()
     await page.getByText(/校园卡余额偏低/).waitFor()
