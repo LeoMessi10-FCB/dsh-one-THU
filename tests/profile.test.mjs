@@ -82,7 +82,7 @@ test('only a local opt-in persists a dedicated browser, normal shutdown keeps it
   await a.board.close()
   assert.equal((await b.portal.status(s)).remembered, true)
   assert.equal(starts, 1)
-  await b.portal.login(s)
+  assert.equal((await b.portal.login(s)).background, true)
   assert.equal(starts, 2)
   assert.equal((await b.portal.status(s)).connected, true)
   assert.equal((await b.post('close', { confirmed: false })).status, 400)
@@ -263,6 +263,8 @@ async function externalFixture(t) {
     reads = 0
   let rainError = { errcode: 401000, data: { list: [] } },
     ojError = 401,
+    redirectOJ = false,
+    ojReads = 0,
     sso = 0
   const fixture = await browserFixture(t, (ctx) =>
     ctx.route('**/*', async (route) => {
@@ -308,7 +310,10 @@ async function externalFixture(t) {
         return route.fulfill({ json: rainError ?? { data: { list: [] } } })
       }
       if (url.hostname === 'ai.tuoj.thusaac.com') {
-        if (req.isNavigationRequest()) return html('OJ')
+        if (req.isNavigationRequest()) {
+          if (url.pathname === '/success') ojError = 200
+          return html('OJ')
+        }
         if (url.pathname === '/api/user/oauth/info') {
           sso++
           return route.fulfill({
@@ -317,10 +322,20 @@ async function externalFixture(t) {
             },
           })
         }
-        if (url.pathname === '/api/course/list')
+        if (url.pathname === '/api/course/list') {
+          ojReads++
+          if (ojError === 'json') return route.fulfill({ json: { code: 401 } })
+          if (ojError === 'html') return html('<html>请登录</html>')
           return route.fulfill({ status: ojError, json: ojError === 200 ? { courses: [] } : {} })
+        }
       }
-      if (url.hostname === 'id.tsinghua.edu.cn') return html('<input type="password">')
+      if (url.hostname === 'id.tsinghua.edu.cn') {
+        if (redirectOJ && url.pathname.endsWith('/oj'))
+          return html(
+            '<input type="password"><script>setTimeout(()=>location.replace("https://ai.tuoj.thusaac.com/success"),120)</script>',
+          )
+        return html('<input type="password">')
+      }
       return route.abort()
     }),
   )
@@ -382,6 +397,10 @@ async function externalFixture(t) {
       ojError = v
     },
     sso: () => sso,
+    autoOJ: () => {
+      redirectOJ = true
+    },
+    ojReads: () => ojReads,
   }
 }
 
@@ -479,23 +498,52 @@ test('rain first use opens the visible QR page from a background chat or panel e
   await p.logout()
 })
 
+test('OJ renews in the same hidden tab once for an expired read, even with a transient sign-in form', async (t) => {
+  const { portal, s, starts, visit, autoOJ, sso, ojReads, setOJ } = await externalFixture(t)
+  autoOJ()
+  for (const [index, challenge] of [401, 'json', 'html'].entries()) {
+    setOJ(challenge)
+    assert.deepEqual((await visit('oj')).entries, [])
+    assert.equal(ojReads(), index * 3 + 2)
+    assert.deepEqual((await visit('oj')).entries, [])
+    assert.equal(ojReads(), index * 3 + 3)
+    assert.equal(sso(), index + 1)
+  }
+  assert.deepEqual(starts, [false, true])
+  assert.equal((await portal.status(s)).background, true)
+  await portal.close()
+  assert.equal((await portal.login(s)).background, true)
+  assert.deepEqual(starts, [false, true, true])
+})
+test('OJ authentication failures never replay a POST or trigger SSO on a server error', async (t) => {
+  const { portal, s, starts, autoOJ, sso, ojReads, setOJ } = await externalFixture(t)
+  autoOJ()
+  setOJ(503)
+  await assert.rejects(portal.json('oj', '/api/course/list', s), /HTTP 503/)
+  assert.equal(sso(), 0)
+  setOJ(401)
+  await assert.rejects(portal.json('oj', '/api/course/list', s, { body: {} }), /OJ.*验证/)
+  assert.equal(ojReads(), 2)
+  assert.equal(sso(), 1) // Only the new, visible tab starts a login.
+  assert.deepEqual(starts, [false, true, false])
+})
 test('OJ opens official verification on demand, with no new SSO on an already signed-in background read', async (t) => {
   const { portal: p, s, visit, setOJ, starts, sso } = await externalFixture(t)
   await assert.rejects(visit('oj'), /OJ.*验证/)
   assert.equal((await p.status(s)).background, undefined)
   const oj = await p.tabs.get('oj')
   assert.equal(new URL(oj.url()).hostname, 'id.tsinghua.edu.cn')
-  assert.equal(sso(), 1)
+  assert.equal(sso(), 2) // One silent attempt, then an independent interactive handoff.
   setOJ(200)
   await oj.goto(lib.sites.oj)
   await p.hide(s)
   assert.equal((await visit('oj')).entries.length, 0)
   assert.equal((await visit('oj')).entries.length, 0)
-  assert.equal(sso(), 1)
+  assert.equal(sso(), 2)
   assert.deepEqual(starts, [false, true, false, true])
   setOJ(403)
   await assert.rejects(visit('oj'), /OJ.*验证/)
-  assert.equal(sso(), 2)
+  assert.equal(sso(), 4)
   assert.equal((await p.status(s)).background, undefined)
   await p.logout()
 })

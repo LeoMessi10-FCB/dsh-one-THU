@@ -91,8 +91,8 @@ export async function enterService(site: Site, page: Page, origin: string, signa
       'OJ 未提供清华统一认证入口。',
     )
     signal.throwIfAborted()
-    await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 20000 })
-    return
+    await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 20000, signal })
+    return true
   }
   if (site === 'space') {
     await page

@@ -92,7 +92,7 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
   ctx.tools.register({
     name: 'one_thu_search',
     description:
-      '清华查询。search查课/场地，mine查已选/预约。course用semester，ratings用完整课名keyword、courseCode和section查该班教评(7分)与社区分(5分)，省略section逐教师列示，禁混算，timetable周课表提示后续撞课。sport查空闲直接search。只问余量用summaryOnly，不按球台逐个查。要操作时省略summaryOnly，用court+start精查取ref，started表示已开始。catalog仅查体育目录，lotteries查本人抽签，drafts查活动室草稿。保留登录直接查。login/status开前台/查连接。本人验证，勿索取凭据。',
+      '清华。search查课/场地，mine已选/预约。course填semester。ratings填完整课名keyword、courseCode及section，省略课序按教师列，教评7分/社区5分禁混算。timetable周课表与撞课。sport直接search，概览用summaryOnly，勿逐台查。要ref省略summaryOnly，用court+start精查，started已开始。catalog体育目录，lotteries抽签，drafts活动室草稿。已登录直接查，status查连接，login恢复或开窗。仅本人验证，勿索取凭据。',
     parameters: toolSchema(query),
     output,
     async execute(args: unknown, exec: Execution) {
@@ -135,7 +135,7 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
   ctx.tools.register({
     name: 'one_thu_action',
     description:
-      '仅用本对话one_thu_search返回的ref和actions，本人逐次批准，未知结果勿重试。每次1项，enroll至多12项，填flag(required必修/restricted限选/elective任选/sports体育)和rank(1–3)，类别未知先问本人。reserve填start/end(HH:mm)及members或活动信息。sport复核并打开官网，guide/open打开入口/选座，均不代提交。drop退课，remove删草稿，revoke撤销并删草稿。',
+      '仅用本对话查询所得ref及actions，逐次本人批准，结果未知勿重试。单项，enroll最多12项，填flag(required必修/restricted限选/elective任选/sports体育)和rank(1–3)，类别缺失先问本人。reserve填start/end(HH:mm)及members或活动信息。sport/guide/open仅开官网场次/入口/选座。drop退课，remove删草稿，revoke撤销并删草稿。',
     parameters: toolSchema(mutation),
     output,
     async execute(args: unknown, exec: Execution) {

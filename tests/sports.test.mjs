@@ -461,3 +461,32 @@ test('sports orders read nested Beijing intervals without coercing objects or le
   ])
     assert.equal(detail(invalid), '预约时间待核对')
 })
+
+test('sports projection validates repeated fields and refuses ambiguous online sessions', () => {
+  const date = lib.beijing(1)
+  const query = { area: 'sport', action: 'search', date }
+  const slot = {
+    date,
+    beginTime: '09:00:00',
+    endTime: '10:00:00',
+    sceneName: '甲馆',
+    sceneUuid: 'venue',
+    court: '乒1',
+    sessionId: 'a',
+    siteId: 'table',
+  }
+  const project = (...available) => lib.project(query, { available })
+  assert.equal(project(slot, { ...slot }).options.length, 1)
+  assert.throws(() => project(slot, { ...slot, sessionId: 'b' }), /多条场次/)
+  assert.throws(() => project(slot, { ...slot, siteId: 'table2' }), /同名场地/)
+  for (const invalid of [
+    null,
+    [],
+    Object.create(slot),
+    { ...slot, court: '乒\u00001' },
+    { ...slot, endTime: '08:77' },
+    { ...slot, sessionId: 'bad/id' },
+  ])
+    assert.throws(() => project(slot, invalid))
+  assert.equal(project(slot, { ...slot, court: '乒2', siteId: 'other', sessionId: 'b' }).options.length, 2)
+})

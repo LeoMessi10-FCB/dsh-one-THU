@@ -59,6 +59,7 @@ type Options = {
   gbk?: boolean
   client?: boolean
 }
+const needsSignIn = Symbol('sign-in required')
 const reminder = '请先点击「校园登录」，在学校统一认证窗口完成验证。'
 const roomAccess = prompts.room!
 const rejected = '学校尚未授权该服务，请在同一校园窗口核对访问权限。'
@@ -297,7 +298,16 @@ export class Portal {
   }
   async login(signal: AbortSignal, remember = false) {
     check(!this.closing && !this.switching, '校园会话正在切换，请稍后再试。')
-    if (!this.active) await this.start(signal, remember, false)
+    if (!this.active) {
+      // A saved profile can re-enter the protected dashboard without a visible window.
+      // An explicit request to open an already active window still brings it forward.
+      const restore = !remember && (await this.profile.enabled())
+      await this.start(signal, remember, restore)
+      if (restore && this.background) {
+        const status = await this.status(signal)
+        if (status.connected) return status
+      }
+    }
     const pending = this.context && backgroundAuth.get(this.context)?.site
     if (this.background) {
       await this.changeMode(signal, false)
@@ -325,7 +335,7 @@ export class Portal {
         ? {
             connected: false,
             remembered: true,
-            message: '本机已保留校园资料，查询时会尝试后台连接。需要验证时请点击「校园登录」。',
+            message: '本机已保留校园资料，查询时会尝试后台连接。可点「恢复登录」检查授权。',
           }
         : { connected: false, message: loggedOut }
     const page = await this.tab('home', signal, true)
@@ -434,19 +444,30 @@ export class Portal {
     }
     signal.throwIfAborted()
     check(context === this.context, reminder)
-    if (!auth && !matches(site, new URL(page.url())) && !(await onLoginForm(page))) {
-      // SSO can render a short-lived interstitial before returning to the service.
-      await page
-        .waitForURL((url) => matches(site, url), { waitUntil: 'domcontentloaded', timeout: 6500 })
-        .catch(() => {})
-      signal.throwIfAborted()
-    }
-    if (!auth && !matches(site, new URL(page.url()))) {
-      return this.verify(page, site, signal)
-    }
+    if (!auth && !(await this.serviceReady(page, site, signal))) return this.verify(page, site, signal)
     if (!auth && site === 'network' && new URL(page.url()).pathname === '/login')
       return this.verify(page, site, signal)
     return page
+  }
+  private async serviceReady(page: Page, site: Site, signal: AbortSignal) {
+    signal.throwIfAborted()
+    if (!matches(site, new URL(page.url()))) {
+      // A short-lived sign-in form may still redirect automatically.
+      const form = await onLoginForm(page).catch(() => false)
+      if (!form || this.background)
+        await page
+          .waitForURL((url) => matches(site, url), {
+            waitUntil: 'domcontentloaded',
+            timeout: form ? 1500 : 6500,
+            signal,
+          })
+          .catch((error) => {
+            if (error.name !== 'TimeoutError') throw error
+          })
+    }
+    signal.throwIfAborted()
+    check(!page.isClosed() && this.context === page.context(), reminder)
+    return matches(site, new URL(page.url()))
   }
   async show(site: Site, path: string, signal: AbortSignal) {
     const url = new URL(path, sites[site])
@@ -581,7 +602,16 @@ export class Portal {
     // Only return the account summary, never the table of connected devices.
     return grid.evaluate((el) => '<div id="w3-container">' + el.outerHTML + '</div>')
   }
-  async text(site: Site, path: string, signal: AbortSignal, opts: Options = {}) {
+  text(site: Site, path: string, signal: AbortSignal, opts: Options = {}) {
+    return this.read(site, path, signal, opts, (text) => text)
+  }
+  private async read<T>(
+    site: Site,
+    path: string,
+    signal: AbortSignal,
+    opts: Options,
+    decode: (raw: string) => T | typeof needsSignIn,
+  ): Promise<T> {
     check(path.startsWith('/') && !path.startsWith('//') && !path.includes('\\'), '无效的校园地址。')
     const page = await this.tab(site, signal)
     const current = new URL(page.url())
@@ -675,7 +705,7 @@ export class Portal {
             external: (site === 'rain' || site === 'oj') && !opts.body && !opts.form,
           },
         )
-      const result = await request().catch(async (error) => {
+      const first = await request().catch(async (error) => {
         // A signed-in Rain landing page redirects while the first GET is in flight.
         // Only replay a read interrupted by navigation, on this exact page and origin.
         if (
@@ -705,45 +735,69 @@ export class Portal {
           throw error
         return request()
       })
-      signal.throwIfAborted()
-      if (
-        [401, 403].includes(result.code) ||
-        /电子身份服务系统|id\.tsinghua\.edu\.cn\/f\/login|type\s*=\s*["']password["']/i.test(
-          result.text.slice(0, 12000),
+      const parse = (result: Awaited<typeof first>) => {
+        signal.throwIfAborted()
+        if (
+          [401, 403].includes(result.code) ||
+          /电子身份服务系统|id\.tsinghua\.edu\.cn\/f\/login|type\s*=\s*["']password["']/i.test(
+            result.text.slice(0, 12000),
+          )
+        ) {
+          return needsSignIn
+        }
+        if (site === 'room' && !opts.body && [400, 404].includes(result.code)) return requireUser(page, site)
+        check(
+          result.code >= 200 && result.code < 300,
+          '学校未确认请求（HTTP ' + result.code + '），请检查服务权限和开放时间。',
         )
-      ) {
-        return this.verify(page, site, signal)
+        return decode(result.text)
       }
-      if (site === 'room' && !opts.body && [400, 404].includes(result.code)) return requireUser(page, site)
-      check(
-        result.code >= 200 && result.code < 300,
-        '学校未确认请求（HTTP ' + result.code + '），请检查服务权限和开放时间。',
-      )
-      return result.text
+      const value = parse(first)
+      if (value !== needsSignIn) return value
+      // Retry only this read, once, after the official OJ entry redirects back.
+      // Never navigate to a redirect supplied by an API response or replay a write.
+      if (
+        site === 'oj' &&
+        path === '/api/course/list' &&
+        !opts.body &&
+        !opts.form &&
+        this.background &&
+        this.context === page.context() &&
+        this.users <= 1 &&
+        !this.switching &&
+        (await enterService(site, page, origin, signal)) &&
+        (await this.serviceReady(page, site, signal))
+      ) {
+        const retried = parse(await request())
+        if (retried !== needsSignIn) return retried
+      }
+      return this.verify(page, site, signal)
     } finally {
       signal.removeEventListener('abort', stop)
     }
   }
   async json(site: Site, path: string, signal: AbortSignal, opts: Options = {}): Promise<any> {
-    const raw = await this.text(site, path, signal, opts)
-    if (!raw && opts.body) throw new Notice('学校没有返回操作回执，请核对记录。')
-    const external = site === 'rain' || site === 'oj'
-    if (external && /^\s*<(?:!doctype\s+html|html|form|script)\b/i.test(raw))
-      return this.verify(await this.tab(site, signal, true), site, signal)
-    let data
-    try {
-      data = JSON.parse(raw)
-    } catch {
-      throw new Notice(site === 'room' ? roomAccess : '学校未返回可读取的数据，请检查校园窗口中的授权状态。')
-    }
-    if (
-      external &&
-      ([401, 403].includes(Number(data?.code)) ||
-        (site === 'rain' && (Number(data?.errcode) === 401000 || Number(data?.code) === 50000)))
-    )
-      return this.verify(await this.tab(site, signal, true), site, signal)
-    if (site === 'rain' && data?.errcode != null && Number(data.errcode) !== 0)
-      throw new Notice('雨课堂未能提供数据，请稍后重查。')
-    return data
+    return this.read(site, path, signal, opts, (raw) => {
+      if (!raw && opts.body) throw new Notice('学校没有返回操作回执，请核对记录。')
+      const external = site === 'rain' || site === 'oj'
+      if (external && /^\s*<(?:!doctype\s+html|html|form|script)\b/i.test(raw)) return needsSignIn
+      let data
+      try {
+        data = JSON.parse(raw)
+      } catch {
+        throw new Notice(
+          site === 'room' ? roomAccess : '学校未返回可读取的数据，请检查校园窗口中的授权状态。',
+        )
+      }
+      if (
+        external &&
+        ([401, 403].includes(Number(data?.code)) ||
+          (site === 'rain' && (Number(data?.errcode) === 401000 || Number(data?.code) === 50000)))
+      )
+        return needsSignIn
+      if (site === 'rain' && data?.errcode != null && Number(data.errcode) !== 0)
+        throw new Notice('雨课堂未能提供数据，请稍后重查。')
+      return data
+    })
   }
 }

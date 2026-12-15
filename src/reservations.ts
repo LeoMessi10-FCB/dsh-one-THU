@@ -29,6 +29,26 @@ const time = z
   .string()
   .transform((v) => (v.length === 8 && v.endsWith(':00') ? v.slice(0, 5) : v))
   .pipe(hm)
+// Read only the projected fields. Avoid cloning every untrusted field on each
+// court/time pair. Check plain records here and validate values before use.
+const slots = z.array(
+  z.custom<Record<string, unknown>>(
+    (value) =>
+      value != null &&
+      typeof value === 'object' &&
+      (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null),
+  ),
+)
+function parseRepeated(schema: z.ZodType<string>) {
+  const values = new Map<unknown, string>()
+  return (raw: unknown) => {
+    const known = values.get(raw)
+    if (known !== undefined) return known
+    const parsed = schema.parse(raw)
+    values.set(raw, parsed)
+    return parsed
+  }
+}
 const dateTime = (v: unknown) => {
   if (!v) return ''
   const date = new Date(/^\d{13}$/.test(String(v)) ? Number(v) : Date.parse(String(v)))
@@ -208,30 +228,35 @@ export function project(request: Query, data: any): Search {
       if (request.action === 'mine') message = '活动室接口列出申请中和被拒绝的记录。'
     }
   } else if (request.area === 'sport') {
-    const seen = new Set<string>()
+    const parseTime = parseRepeated(time),
+      parseLabel = parseRepeated(label),
+      parseId = parseRepeated(safeId)
+    const seen = new Map<string, string | undefined>()
     const identities = new Map<string, string>()
     // All rows refer to a single Beijing day. Comparing canonical HH:mm
     // also handles future and past dates without parsing each boundary.
     const now = new Date(Date.now() + 28800000).toISOString().slice(0, 16)
-    for (const slot of list.parse(data.available)) {
+    for (const slot of slots.parse(data.available)) {
       if (slot.date !== request.date) continue
-      const start = time.parse(slot.beginTime),
-        end = time.parse(slot.endTime)
-      const title = label.parse(slot.sceneName)
-      const court = slot.court == null ? undefined : label.parse(slot.court)
-      const mode = slot.mode ? label.parse(slot.mode) : ''
+      const start = parseTime(slot.beginTime),
+        end = parseTime(slot.endTime)
+      const title = parseLabel(slot.sceneName)
+      const court = slot.court == null ? undefined : parseLabel(slot.court)
+      const mode = slot.mode ? parseLabel(slot.mode) : ''
       if ((request.court && court !== request.court) || (request.start && request.start !== start)) continue
+      const id = parseId(slot.sceneUuid)
       const target: CourtTarget = {
         court,
         mode,
-        siteId: slot.siteId == null ? undefined : safeId.parse(slot.siteId),
+        siteId: slot.siteId == null ? undefined : parseId(slot.siteId),
         sessionId: slot.sessionId == null ? undefined : safeId.parse(slot.sessionId),
       }
       if (court) {
-        const group = JSON.stringify([title, mode])
+        // Validated labels and IDs exclude NUL, so compound keys cannot overlap.
+        const group = title + '\0' + mode
         const grid: SportGrid = grids.get(group) ?? { title, mode, courts: [], periods: [] }
-        const key = JSON.stringify([group, court])
-        const identity = JSON.stringify([slot.sceneUuid, target.siteId])
+        const key = group + '\0' + court
+        const identity = id + '\0' + (target.siteId ?? '')
         const previous = identities.get(key)
         check(!previous || previous === identity, '同名场地无法唯一识别，请在校方页面核对。')
         if (!previous) {
@@ -243,9 +268,12 @@ export function project(request: Query, data: any): Search {
         grids.set(group, grid)
       }
       if (slot.blocked || start >= end || request.date + 'T' + end <= now) continue
-      const key = JSON.stringify([slot.sceneUuid, mode, court, start, end])
-      if (seen.has(key)) continue
-      seen.add(key)
+      const key = [id, mode, court, start, end].join('\0')
+      if (seen.has(key)) {
+        check(seen.get(key) === target.sessionId, '同一场地时段对应多条场次，请在校方页面核对。')
+        continue
+      }
+      seen.set(key, target.sessionId)
       const started = request.date + 'T' + start <= now
       const info = [
         mode,
@@ -255,15 +283,20 @@ export function project(request: Query, data: any): Search {
         .filter(Boolean)
         .join(' · ')
       options.push({
-        ...entry(
-          slot.sceneUuid,
-          title,
-          request.date + ' · ' + start + ' – ' + end + (court ? ' · ' + court : ''),
-          info,
-          ['sport'],
-          { start, end, court, mode, started },
-        ),
+        id,
         target,
+        row: {
+          ref: '',
+          title,
+          start,
+          end,
+          court,
+          mode,
+          started,
+          info,
+          actions: ['sport'],
+          detail: request.date + ' · ' + start + ' – ' + end + (court ? ' · ' + court : ''),
+        },
       })
     }
     options.sort(

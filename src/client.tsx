@@ -1042,7 +1042,7 @@ function Panel({ t }: { t: (key: string) => string }) {
             </button>
             <button className="ot-primary" disabled={pending} onClick={() => connect('login')}>
               <Icon name="login" />
-              {auth?.opened ? '校园窗口' : '校园登录'}
+              {auth?.opened ? '校园窗口' : auth?.remembered ? '恢复登录' : '校园登录'}
             </button>
             {auth?.remembered && auth.connected && !auth.background && (
               <button disabled={pending} onClick={() => setHide(true)}>
