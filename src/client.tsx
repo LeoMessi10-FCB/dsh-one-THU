@@ -121,11 +121,16 @@ async function call<T = Result>(method: string, params: unknown): Promise<T> {
     window.dispatchEvent(new Event('one-thu-read'))
   if (
     method === 'confirm' ||
-    (method === 'campus' && ['rain', 'oj', 'network', 'agenda'].includes((params as { topic: string }).topic))
+    (method === 'campus' &&
+      ['rain', 'oj', 'network', 'agenda', 'courses', 'homework', 'notices', 'files'].includes(
+        (params as { topic: string }).topic,
+      ))
   )
     window.dispatchEvent(new Event('one-thu-handoff'))
   if (!res.ok || !result || result.error)
-    throw Error(result?.error || '无法连接清华校园插件，请检查 DSH 连接。')
+    throw Object.assign(Error(result?.error || '无法连接清华校园插件，请检查 DSH 连接。'), {
+      loginRequired: result?.loginRequired === true,
+    })
   return result
 }
 function Dialog({ children, close }: { children: React.ReactNode; close: () => void }) {
@@ -1109,6 +1114,7 @@ function Panel({ t }: { t: (key: string) => string }) {
             key={k + reset}
             mode={k}
             active={area === k}
+            connected={!!auth?.connected}
             load={(params) => call<CampusResult>('campus', params)}
           />
         ))}

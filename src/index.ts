@@ -5,7 +5,7 @@ import { Campus, campusQuery } from './campus.ts'
 import { Courses } from './courses.ts'
 import { Reservations } from './reservations.ts'
 import { route } from './shared.ts'
-import { config, check, message, mutation, query, confirmation, toolSchema } from './input.ts'
+import { config, check, LoginRequired, message, mutation, query, confirmation, toolSchema } from './input.ts'
 
 export const name = 'one-thu'
 export const inject = ['connection', 'tools', 'approval']
@@ -85,7 +85,7 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
         check(method === 'confirm', '操作不受支持。')
         return response(await board.confirm(ui, ticket, signal))
       } catch (e) {
-        return response({ error: message(e) }, 400)
+        return response({ error: message(e), loginRequired: e instanceof LoginRequired || undefined }, 400)
       }
     },
   })

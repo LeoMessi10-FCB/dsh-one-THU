@@ -131,7 +131,7 @@ export async function enterService(site: Site, page: Page, origin: string, signa
   await button.click({ timeout: 4500 })
   if (site === 'learn')
     await page
-      .waitForURL((u) => u.origin === origin && u.pathname.includes('/student/'), {
+      .waitForURL((u) => u.origin !== origin || u.pathname.includes('/student/'), {
         timeout: 8500,
         waitUntil: 'domcontentloaded',
       })

@@ -4,7 +4,7 @@ import { BrowserProfile } from './browser-profile.ts'
 import type { SportService } from './shared.ts'
 import { sportsPage, openSport, openSportService, type CourtTarget } from './sports-page.ts'
 import type { Query } from './input.ts'
-import { check, Notice, type Settings } from './input.ts'
+import { check, LoginRequired, Notice, type Settings } from './input.ts'
 
 // Links and endpoints are fixed by the host. Tools never take URLs or session data.
 export const sites = {
@@ -35,8 +35,15 @@ function trustedCookieDomain(domain: string) {
   )
   return parent && [...serviceHosts].some((site) => site.endsWith('.' + host))
 }
-const interactive = (site: Site) => site === 'rain' || site === 'oj' || site === 'network'
+const dashboard = new URL('/f/info/gxfw_fg/common/index', sites.home).href
+const interactive = (site: Site) => site === 'learn' || site === 'rain' || site === 'oj' || site === 'network'
 const reauth = '后台未能确认校园登录，请点击「校园窗口」或使用 login 完成认证。'
+async function onLoginForm(page: Page) {
+  return (
+    new URL(page.url()).origin === 'https://id.tsinghua.edu.cn' &&
+    (await page.locator('input[type="password"]').count()) > 0
+  )
+}
 // Some campus servers still publish HTTP links. Permit a same-host HTTPS upgrade only.
 function matches(site: Site, actual: URL) {
   const expected = new URL(sites[site])
@@ -58,12 +65,11 @@ const rejected = '学校尚未授权该服务，请在同一校园窗口核对�
 export const loggedOut = '校园尚未连接，请先点击「校园登录」。'
 
 // The public welcome page shares the portal origin. Check authenticated UI.
-function portalVerified(origin: string) {
+function portalVerified(target: string) {
+  const { origin, pathname } = new URL(target)
   if (location.origin !== origin || document.querySelector('input[type=password]')) return false
   if (document.querySelector('a[href*="logout"],[aria-label="退出登录"]')) return true
-  return (
-    location.pathname === '/f/info/gxfw_fg/common/index' && /退\s*出|注\s*销/.test(document.body.innerText)
-  )
+  return location.pathname === pathname && /退\s*出|注\s*销/.test(document.body.innerText)
 }
 export class Portal {
   private readonly profile = new BrowserProfile()
@@ -136,7 +142,7 @@ export class Portal {
     check(!this.closing, '正在退出，请稍后再试。')
     const current = this.context
     const saved = remember || (await this.profile.enabled())
-    check(!headless || saved, reminder)
+    if (headless && !saved) throw new LoginRequired(reminder)
     // Chromium owns persistent data. For a live mode change only, bridge
     // session cookies in memory while retaining the same profile lock.
     let session: Awaited<ReturnType<BrowserContext['cookies']>> = []
@@ -156,7 +162,11 @@ export class Portal {
         signal.throwIfAborted()
         let browser: Browser | undefined
         try {
-          const launch = { channel: channel === 'chromium' ? undefined : channel, headless }
+          const launch = {
+            channel: channel === 'chromium' ? undefined : channel,
+            headless,
+            chromiumSandbox: true,
+          }
           const settings = {
             acceptDownloads: false,
             serviceWorkers: 'block' as const,
@@ -252,8 +262,17 @@ export class Portal {
   async hide(signal: AbortSignal) {
     if (!this.background) await this.changeMode(signal, true)
     const status = await this.status(signal)
-    if (!status.connected) this.onReset?.()
-    return status
+    if (status.connected) return status
+    // A failed handover must never leave the user at an invisible sign-in page.
+    this.onReset?.()
+    await this.changeMode(signal, false)
+    const visible = await this.status(signal)
+    return {
+      ...visible,
+      message: visible.connected
+        ? '已恢复前台连接，请再次转入后台。'
+        : '后台未能恢复校园登录。请在已打开的校园窗口完成门户验证。',
+    }
   }
   private async foreground(signal: AbortSignal) {
     if (this.background) await this.changeMode(signal, false, true)
@@ -263,13 +282,13 @@ export class Portal {
   private async verify(page: Page, site: Site, signal: AbortSignal): Promise<never> {
     signal.throwIfAborted()
     check(this.context === page.context(), reminder)
-    if (this.background && interactive(site) && this.users <= 1 && !this.switching) {
+    if (this.background && (site === 'home' || interactive(site)) && this.users <= 1 && !this.switching) {
       await this.foreground(signal)
       const home = await this.tab('home', signal, true)
-      if (!(await this.status(signal)).connected) {
+      if (site === 'home' || !(await this.status(signal)).connected) {
         await home.bringToFront()
         this.onReset?.()
-        throw new Notice('请在校园窗口完成门户认证，再重新查询所需服务。')
+        throw new LoginRequired('请在校园窗口完成门户认证，再重新查询所需服务。')
       }
       const visible = await this.tab(site, signal, true)
       return requireUser(visible, site)
@@ -310,7 +329,7 @@ export class Portal {
           }
         : { connected: false, message: loggedOut }
     const page = await this.tab('home', signal, true)
-    const verified = await page.evaluate(portalVerified, new URL(sites.home).origin).catch(() => false)
+    const verified = await page.evaluate(portalVerified, dashboard).catch(() => false)
     return {
       opened: true,
       connected: verified,
@@ -328,6 +347,10 @@ export class Portal {
   // Use only the university's own handoffs in the current browser context.
   private async landing(site: Site, signal: AbortSignal) {
     switch (site) {
+      case 'home':
+        // INFO's public root can return its news page even for a valid session.
+        // Re-enter the protected dashboard so the school can resume SSO.
+        return this.remembered ? dashboard : sites.home
       case 'seat':
         return new URL('/cas/index.php?callback=' + encodeURIComponent(sites.seat), sites.seat).href
       case 'learn':
@@ -356,10 +379,10 @@ export class Portal {
     if (!auth && !this.context) await this.start(signal, false, true)
     const context = this.context
     check(context, reminder)
-    if (!auth && (site !== 'home' || this.background) && !(await this.status(signal)).connected) {
-      if (this.background && interactive(site))
-        return this.verify(await this.tab('home', signal, true), site, signal)
-      throw new Notice(this.background ? reauth : reminder)
+    if (!auth && !(await this.status(signal)).connected) {
+      if (this.background && (interactive(site) || site === 'academic') && this.users <= 1)
+        return this.verify(await this.tab('home', signal, true), 'home', signal)
+      throw new LoginRequired(this.background ? reauth : reminder)
     }
     const existing = this.tabs.get(site)
     let page = existing ? await existing : undefined
@@ -393,7 +416,7 @@ export class Portal {
           this.restoring = false
           // Wait once after automatic SSO redirects, never on a warm status poll.
           await p
-            .waitForFunction(portalVerified, new URL(sites.home).origin, { timeout: 3000, signal })
+            .waitForFunction(portalVerified, dashboard, { timeout: 3000, signal })
             .then((handle) => handle.dispose())
             .catch(() => {})
           signal.throwIfAborted()
@@ -410,7 +433,7 @@ export class Portal {
     }
     signal.throwIfAborted()
     check(context === this.context, reminder)
-    if (!auth && !matches(site, new URL(page.url()))) {
+    if (!auth && !matches(site, new URL(page.url())) && !(await onLoginForm(page))) {
       // SSO can render a short-lived interstitial before returning to the service.
       await page
         .waitForURL((url) => matches(site, url), { waitUntil: 'domcontentloaded', timeout: 6500 })
@@ -570,86 +593,116 @@ export class Portal {
     signal.addEventListener('abort', stop, { once: true })
     try {
       signal.throwIfAborted()
-      const result = await p.evaluate(
-        async ({ path, origin, opts, timeout, external }) => {
-          if (location.origin !== origin) throw Error()
-          const target = new URL(path, origin)
-          const headers: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest' }
-          if (opts.csrf) {
-            const el = document.querySelector<HTMLInputElement>('input[name="_csrf"]')
-            const meta = document.querySelector<HTMLMetaElement>('meta[name="_csrf"]')
-            const anchor = document.querySelector<HTMLAnchorElement>('a[href*="_csrf="]')
-            // INFO and Learn can supply the anti-CSRF field only through the
-            // page's XSRF-TOKEN. Use it in this same-origin request only.
-            const field = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/)?.[1]
-            const csrf =
-              el?.value ||
-              meta?.content ||
-              (anchor ? new URL(anchor.href).searchParams.get('_csrf') : null) ||
-              (field && decodeURIComponent(field))
-            if (!csrf) return { code: 401, text: '' }
-            target.searchParams.set('_csrf', csrf)
-          }
-          const method = opts.body || opts.form ? 'POST' : 'GET'
-          if (opts.client) {
-            // When a site provides its own request client, let the site's code handle its session.
-            await Promise.race([
-              new Promise((resolve) => {
-                if (document.readyState === 'complete') resolve(true)
-                else window.addEventListener('load', resolve, { once: true })
-              }),
-              new Promise((resolve) => setTimeout(resolve, 2500)),
-            ])
-            const app = (document.querySelector('#app') as any)?.__vue__
-            const http = app?.$http ?? app?.$axios
-            if (typeof http?.request === 'function') {
-              const response = await http.request({ url: target.href, method, data: opts.body, timeout })
-              const value = response?.config && response?.status ? response.data : response
-              return { code: 200, text: JSON.stringify(value) ?? '' }
+      const request = () =>
+        p.evaluate(
+          async ({ path, origin, opts, timeout, external }) => {
+            if (location.origin !== origin) throw Error()
+            const target = new URL(path, origin)
+            const headers: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest' }
+            if (opts.csrf) {
+              const el = document.querySelector<HTMLInputElement>('input[name="_csrf"]')
+              const meta = document.querySelector<HTMLMetaElement>('meta[name="_csrf"]')
+              const anchor = document.querySelector<HTMLAnchorElement>('a[href*="_csrf="]')
+              // INFO and Learn can supply the anti-CSRF field only through the
+              // page's XSRF-TOKEN. Use it in this same-origin request only.
+              const field = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/)?.[1]
+              const csrf =
+                el?.value ||
+                meta?.content ||
+                (anchor ? new URL(anchor.href).searchParams.get('_csrf') : null) ||
+                (field && decodeURIComponent(field))
+              if (!csrf) return { code: 401, text: '' }
+              target.searchParams.set('_csrf', csrf)
             }
-          }
-          if (opts.body) headers['Content-Type'] = 'application/json'
-          const resp = await fetch(target, {
-            method,
-            headers,
-            credentials: 'same-origin',
-            mode: 'same-origin',
-            redirect: external ? 'manual' : 'error',
-            signal: AbortSignal.timeout(timeout),
-            body: opts.form
-              ? new URLSearchParams(opts.form)
-              : opts.body
-                ? JSON.stringify(opts.body)
-                : undefined,
-          })
-          if (external && resp.type === 'opaqueredirect') return { code: 401, text: '' }
-          if (
-            target.pathname === '/v2/api/activity/room-tickets' &&
-            [200, 201].includes(resp.status) &&
-            method === 'POST'
-          ) {
-            const id = resp.headers.get('location')?.split('/').at(-1)
-            if (id) return { code: 201, text: JSON.stringify({ id }) }
-          }
-          if (resp.status === 204)
-            return { code: 204, text: method === 'POST' && opts.body ? '{"empty":true}' : '' }
-          const contentType = resp.headers.get('content-type') || ''
-          const data = await resp.arrayBuffer()
-          if (data.byteLength > 8 * 1024 * 1024) throw Error()
-          const encoding =
-            /gbk|gb2312|gb18030/i.test(contentType) || (opts.gbk && !/utf-?8/i.test(contentType))
-              ? 'gb18030'
-              : 'utf-8'
-          return { code: resp.status, text: new TextDecoder(encoding).decode(data) }
-        },
-        {
-          origin,
-          path,
-          opts,
-          timeout,
-          external: (site === 'rain' || site === 'oj') && !opts.body && !opts.form,
-        },
-      )
+            const method = opts.body || opts.form ? 'POST' : 'GET'
+            if (opts.client) {
+              // When a site provides its own request client, let the site's code handle its session.
+              await Promise.race([
+                new Promise((resolve) => {
+                  if (document.readyState === 'complete') resolve(true)
+                  else window.addEventListener('load', resolve, { once: true })
+                }),
+                new Promise((resolve) => setTimeout(resolve, 2500)),
+              ])
+              const app = (document.querySelector('#app') as any)?.__vue__
+              const http = app?.$http ?? app?.$axios
+              if (typeof http?.request === 'function') {
+                const response = await http.request({ url: target.href, method, data: opts.body, timeout })
+                const value = response?.config && response?.status ? response.data : response
+                return { code: 200, text: JSON.stringify(value) ?? '' }
+              }
+            }
+            if (opts.body) headers['Content-Type'] = 'application/json'
+            const resp = await fetch(target, {
+              method,
+              headers,
+              credentials: 'same-origin',
+              mode: 'same-origin',
+              redirect: external ? 'manual' : 'error',
+              signal: AbortSignal.timeout(timeout),
+              body: opts.form
+                ? new URLSearchParams(opts.form)
+                : opts.body
+                  ? JSON.stringify(opts.body)
+                  : undefined,
+            })
+            if (external && resp.type === 'opaqueredirect') return { code: 401, text: '' }
+            if (
+              target.pathname === '/v2/api/activity/room-tickets' &&
+              [200, 201].includes(resp.status) &&
+              method === 'POST'
+            ) {
+              const id = resp.headers.get('location')?.split('/').at(-1)
+              if (id) return { code: 201, text: JSON.stringify({ id }) }
+            }
+            if (resp.status === 204)
+              return { code: 204, text: method === 'POST' && opts.body ? '{"empty":true}' : '' }
+            const contentType = resp.headers.get('content-type') || ''
+            const data = await resp.arrayBuffer()
+            if (data.byteLength > 8 * 1024 * 1024) throw Error()
+            const encoding =
+              /gbk|gb2312|gb18030/i.test(contentType) || (opts.gbk && !/utf-?8/i.test(contentType))
+                ? 'gb18030'
+                : 'utf-8'
+            return { code: resp.status, text: new TextDecoder(encoding).decode(data) }
+          },
+          {
+            origin,
+            path,
+            opts,
+            timeout,
+            external: (site === 'rain' || site === 'oj') && !opts.body && !opts.form,
+          },
+        )
+      const result = await request().catch(async (error) => {
+        // A signed-in Rain landing page redirects while the first GET is in flight.
+        // Only replay a read interrupted by navigation, on this exact page and origin.
+        if (
+          site !== 'rain' ||
+          opts.body ||
+          opts.form ||
+          !(error instanceof Error) ||
+          !/execution context was destroyed|cannot find context with specified id/i.test(error.message)
+        )
+          throw error
+        signal.throwIfAborted()
+        // The old execution context can disappear before Playwright observes
+        // the new document. A load-state check alone can still see the old one.
+        if (p.url() === current.href)
+          await p
+            .waitForEvent('framenavigated', {
+              predicate: (frame) => frame === p.mainFrame(),
+              timeout: 1500,
+              signal,
+            })
+            .catch((e) => {
+              if (e.name !== 'TimeoutError') throw e
+            })
+        await p.waitForLoadState('domcontentloaded', { timeout: 5000, signal })
+        signal.throwIfAborted()
+        if (p.isClosed() || p.context() !== this.context || !matches(site, new URL(p.url()))) throw error
+        return request()
+      })
       signal.throwIfAborted()
       if (
         [401, 403].includes(result.code) ||

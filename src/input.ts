@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { activities, titles, flags, operations, libraries } from './shared.ts'
 
 export class Notice extends Error {}
+export class LoginRequired extends Notice {}
 export function check(test: unknown, msg: string): asserts test {
   if (!test) throw new Notice(msg)
 }

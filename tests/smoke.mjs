@@ -240,6 +240,11 @@ try {
         return r.fulfill({ json: { message: '已退出校园登录。' } })
       }
       if (method === 'campus') {
+        if (!signedIn)
+          return r.fulfill({
+            status: 400,
+            json: { error: '请先点击「校园登录」，在学校统一认证窗口完成验证。', loginRequired: true },
+          })
         if (params.topic === 'rain' || params.topic === 'oj') {
           background = false
           return r.fulfill({
@@ -325,6 +330,14 @@ try {
               : { lines: ['模拟提交完成'] },
       })
     })
+    await button('学习日程').click()
+    const rainBox = page.getByRole('checkbox', { name: '雨课堂', exact: true })
+    const ojBox = page.getByRole('checkbox', { name: 'OJ', exact: true })
+    await rainBox.check()
+    await ojBox.check()
+    await button('查询七日日程').click()
+    const oldPrompt = page.getByRole('alert').filter({ hasText: '请先点击「校园登录」' })
+    await oldPrompt.waitFor()
     const save = page.getByRole('checkbox', { name: '在本机保留登录' })
     assert.equal(await save.isChecked(), false)
     await save.check()
@@ -341,6 +354,10 @@ try {
     await button('确认转入后台').click()
     await page.getByText('后台已连接', { exact: true }).waitFor()
     assert.equal(await button('转入后台').count(), 0)
+    await oldPrompt.waitFor({ state: 'hidden' })
+    assert.ok(await rainBox.isChecked())
+    assert.ok(await ojBox.isChecked())
+    await button('本科选课').click()
     await button('校园窗口').click()
     await page.getByText('门户已连接', { exact: true }).waitFor()
     assert.equal(background, false)

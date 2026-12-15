@@ -21,9 +21,14 @@ const storedLimit = () => {
   }
 }
 type Topic = CampusQuery['topic']
-type Props = { mode: 'study' | 'life'; active: boolean; load: (q: CampusQuery) => Promise<CampusResult> }
+type Props = {
+  mode: 'study' | 'life'
+  active: boolean
+  connected: boolean
+  load: (q: CampusQuery) => Promise<CampusResult>
+}
 
-export function Services({ mode, active, load }: Props) {
+export function Services({ mode, active, connected, load }: Props) {
   const academic = mode === 'study'
   const [topic, setTopic] = useState<Topic>(academic ? 'agenda' : 'card')
   const [date, setDate] = useState(() => beijing())
@@ -34,7 +39,10 @@ export function Services({ mode, active, load }: Props) {
   const [balance, setBalance] = useState<number>()
   const [result, setResult] = useState<CampusResult>()
   const [busy, setBusy] = useState(false)
-  const [failure, setFailure] = useState('')
+  const [failure, setFailure] = useState<Error & { loginRequired?: boolean }>()
+  useEffect(() => {
+    if (connected) setFailure((previous) => (previous?.loginRequired ? undefined : previous))
+  }, [connected])
   const [scope, setScope] = useState<CampusQuery>({ topic })
   const [caption, setCaption] = useState('')
   const last = useRef(0)
@@ -44,7 +52,7 @@ export function Services({ mode, active, load }: Props) {
   const agenda = topic === 'agenda'
   const clear = () => {
     setResult(undefined)
-    setFailure('')
+    setFailure(undefined)
   }
   async function query(q: CampusQuery, caption = '') {
     if (working.current) return
@@ -74,7 +82,7 @@ export function Services({ mode, active, load }: Props) {
       setResult(data)
       if (q.topic === 'card') setBalance(data.balance)
     } catch (e) {
-      setFailure((e as Error).message)
+      setFailure(e as Error)
     } finally {
       setBusy(false)
       working.current = false
@@ -263,7 +271,7 @@ export function Services({ mode, active, load }: Props) {
       )}
       {failure && (
         <p role="alert" className="ot-error">
-          {failure}
+          {failure.message}
         </p>
       )}
       {!busy && !result && (
@@ -276,7 +284,7 @@ export function Services({ mode, active, load }: Props) {
           </p>
           <small>
             {academic
-              ? '雨课堂或 OJ 需要验证时会打开校园窗口。完成扫码或身份验证后，请重新查询。'
+              ? '网络学堂、雨课堂或 OJ 需要验证时会打开校园窗口。请核对各标签页，完成验证后重新查询。'
               : '校园网需要单独验证时会打开校园窗口。请在自助服务页完成验证，再刷新查询。'}
           </small>
         </div>

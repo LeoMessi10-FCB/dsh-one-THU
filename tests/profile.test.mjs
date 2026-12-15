@@ -111,6 +111,7 @@ async function browserFixture(t, setup) {
   const s = AbortSignal.timeout(60000)
   t.after(() => portal.close())
   t.mock.method(chromium, 'launchPersistentContext', async (path, options) => {
+    assert.equal(options.chromiumSandbox, true)
     starts.push(options.headless)
     const ctx = await launch(path, {
       ...options,
@@ -210,6 +211,7 @@ test('closing the last temporary tab allows a fresh opt-in without transferring 
   const { portal: p, s, starts } = await browserFixture(t)
   const launch = chromium.launch.bind(chromium)
   t.mock.method(chromium, 'launch', async (opts) => {
+    assert.equal(opts.chromiumSandbox, true)
     const b = await launch({
       ...opts,
       headless: process.env.ONE_THU_WINDOW_TEST === '1' ? opts.headless : true,
@@ -256,6 +258,9 @@ test('closing the last temporary tab allows a fresh opt-in without transferring 
 })
 
 async function externalFixture(t) {
+  let expired = false,
+    learnLogin = false,
+    reads = 0
   let rainError = { errcode: 401000, data: { list: [] } },
     ojError = 401,
     sso = 0
@@ -264,9 +269,39 @@ async function externalFixture(t) {
       const req = route.request(),
         url = new URL(req.url())
       const html = (body) => route.fulfill({ contentType: 'text/html;charset=utf-8', body })
-      if (url.hostname === 'info.tsinghua.edu.cn') return html('<a href="/logout">退出</a>')
+      if (url.hostname === 'info.tsinghua.edu.cn') {
+        if (url.pathname === '/b/yyfw/vyyfwxx/info/portal_fg/common/onlineAppRedirect')
+          return route.fulfill({ json: { object: { roamingurl: lib.sites.academic } } })
+        if (url.pathname !== '/f/info/gxfw_fg/common/index') return html('<a>登录</a>')
+        if (expired) return html('<input type="password">')
+        return html('<a>退出</a><input name="_csrf" value="test">')
+      }
+      if (url.hostname === 'zhjw.cic.tsinghua.edu.cn') {
+        if (req.isNavigationRequest()) return html('教务')
+        return route.fulfill({ body: 'm([{"kcm":"calculus","nq":"20261215","kssj":"08:00"}])' })
+      }
+      if (url.hostname === 'learn.tsinghua.edu.cn') {
+        if (learnLogin)
+          return html(
+            `<input type="button" value="登 录" onclick="location.assign('https://id.tsinghua.edu.cn/do/off/ui/auth/login/form/learn')">`,
+          )
+        if (req.isNavigationRequest()) return html('<input name="_csrf" value="test">')
+        return route.fulfill({
+          json: url.pathname.endsWith('Semester') ? { result: '2026-2027-1' } : { resultList: [] },
+        })
+      }
       if (url.hostname === 'pro.yuketang.cn') {
         if (req.isNavigationRequest()) return html('雨课堂扫码登录')
+        reads++
+        if (rainError === 'reload') {
+          rainError = null
+          await req
+            .frame()
+            .page()
+            .goto('https://pro.yuketang.cn/courses', { waitUntil: 'domcontentloaded' })
+            .catch(() => {})
+          return route.abort().catch(() => {})
+        }
         if (rainError === 'redirect')
           return route.fulfill({ status: 302, headers: { location: 'https://example.org/not-followed' } })
         if (typeof rainError === 'string') return html(rainError)
@@ -317,13 +352,14 @@ async function externalFixture(t) {
     board,
     campus,
   )
-  const visit = (topic) => tools.one_thu_campus.execute({ topic }, { agent: {}, signal: s }).then(JSON.parse)
-  const post = async (topic) =>
+  const visit = (topic, extra = {}) =>
+    tools.one_thu_campus.execute({ topic, ...extra }, { agent: {}, signal: s }).then(JSON.parse)
+  const post = async (topic, extra = {}) =>
     panel.fetch(
       new Request('http://localhost' + panel.path, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-one-thu': 'panel' },
-        body: JSON.stringify({ method: 'campus', params: { topic } }),
+        body: JSON.stringify({ method: 'campus', params: { topic, ...extra } }),
       }),
     )
   await p.login(s, true)
@@ -332,6 +368,13 @@ async function externalFixture(t) {
     ...fixture,
     visit,
     post,
+    askLearn: () => {
+      learnLogin = true
+    },
+    rainReads: () => reads,
+    expire: () => {
+      expired = true
+    },
     setRain: (v) => {
       rainError = v
     },
@@ -341,6 +384,82 @@ async function externalFixture(t) {
     sso: () => sso,
   }
 }
+
+test('protected INFO dashboard survives background, dual-source agenda and a visible handoff', async (t) => {
+  const { portal: p, s, starts, post, setRain, setOJ, visit, sso } = await externalFixture(t)
+  const args = { date: '2026-12-15', rain: true, oj: true }
+  assert.ok((await p.status(s)).connected)
+  const pending = await post('agenda', args)
+  assert.equal(pending.status, 200)
+  const partial = await pending.json()
+  assert.equal(partial.entries[0].title, 'calculus')
+  assert.match(partial.notes.join(' '), /雨课堂.*扫码/)
+  assert.match(partial.notes.join(' '), /OJ.*验证/)
+  assert.equal((await p.status(s)).connected, true)
+  assert.equal((await p.tabs.get('rain')).url(), lib.sites.rain)
+  const oj = await p.tabs.get('oj')
+  await oj.goto(lib.sites.oj)
+  setRain(null)
+  setOJ(200)
+  assert.ok((await p.hide(s)).connected)
+  const result = await visit('agenda', args)
+  assert.equal(result.entries[0].title, 'calculus')
+  assert.doesNotMatch(result.notes.join(' '), /未完整加载|扫码|验证/)
+  assert.equal(sso(), 1)
+  assert.deepEqual(starts, [false, true, false, true])
+  await p.close()
+  assert.equal((await visit('agenda', args)).entries[0].title, 'calculus')
+  assert.ok((await p.status(s)).background)
+  assert.equal(sso(), 1)
+})
+
+test('background agenda surfaces Learn SSO, then retains the successful schedule when services need verification', async (t) => {
+  const { portal: p, s, post, askLearn, starts } = await externalFixture(t)
+  askLearn()
+  const r = await post('agenda', { rain: true, oj: true })
+  assert.equal(r.status, 200)
+  const result = await r.json()
+  assert.equal(result.entries[0].title, 'calculus')
+  assert.match(result.notes.join(' '), /网络学堂需要确认身份/)
+  assert.equal(new URL((await p.tabs.get('learn')).url()).hostname, 'id.tsinghua.edu.cn')
+  assert.equal((await p.tabs.get('rain')).url(), lib.sites.rain)
+  assert.equal(new URL((await p.tabs.get('oj')).url()).hostname, 'id.tsinghua.edu.cn')
+  assert.deepEqual(starts, [false, true, false])
+  assert.equal((await p.status(s)).connected, true)
+})
+test('expired portal during a dual-source agenda stops with a visible sign-in prompt, not an abort or partial data', async (t) => {
+  const { portal: p, s, post, expire, starts } = await externalFixture(t)
+  expire()
+  await (await p.tabs.get('home')).reload()
+  const r = await post('agenda', { rain: true, oj: true })
+  assert.equal(r.status, 400)
+  const result = await r.json()
+  assert.ok(result.loginRequired)
+  assert.match(result.error, /门户认证/)
+  assert.ok(!result.entries)
+  assert.deepEqual(starts, [false, true, false])
+  assert.equal((await p.status(s)).background, undefined)
+  assert.deepEqual([...p.tabs.keys()], ['home'])
+})
+test('failed background verification returns to a visible sign-in page', async (t) => {
+  const { portal: p, s, expire, starts } = await externalFixture(t)
+  await p.login(s)
+  expire()
+  const state = await p.hide(s)
+  assert.equal(state.connected, false)
+  assert.equal(state.background, undefined)
+  assert.match(state.message, /后台未能恢复/)
+  assert.deepEqual(starts, [false, true, false, true, false])
+})
+test('Rain replaces its document during first read without losing the background session', async (t) => {
+  const { portal: p, s, visit, setRain, rainReads, starts } = await externalFixture(t)
+  setRain('reload')
+  const out = await visit('rain')
+  assert.equal(out.entries.length, 0)
+  assert.equal(rainReads(), 2)
+  assert.deepEqual(starts, [false, true])
+  assert.equal((await p.status(s)).connected, true)
+})
 
 test('rain first use opens the visible QR page from a background chat or panel even on HTTP 200 auth errors', async (t) => {
   const { portal: p, s, visit, post, setRain, starts } = await externalFixture(t)

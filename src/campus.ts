@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { beijing, type CampusEntry, type CampusResult } from './shared.ts'
-import { recordsSchema as list, check, day, Notice, message } from './input.ts'
+import { recordsSchema as list, check, day, LoginRequired, message } from './input.ts'
 
 export const campusQuery = z.strictObject({
   topic: z.enum([
@@ -103,8 +103,8 @@ export class Campus {
             try {
               entries.push(...(await load()))
             } catch (e) {
+              if (e instanceof LoginRequired) throw e
               s.throwIfAborted()
-              if (e instanceof Notice && e.message.includes('请先点击')) throw e
               notes.push(label + '未完整加载。' + message(e))
             }
           }
