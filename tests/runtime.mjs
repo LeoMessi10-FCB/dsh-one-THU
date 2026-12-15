@@ -15,6 +15,7 @@ await build({
       'portal',
       'school',
       'venues',
+      'sports-page',
     ]
       .map((n) => "export * from './src/" + n + ".ts'")
       .join('\n'),

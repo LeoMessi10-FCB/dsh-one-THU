@@ -72,11 +72,14 @@ export function seatBookings(html: string) {
   return { bookings }
 }
 
+class WebSportsRequired extends Notice {}
 export class VenueAccess {
   constructor(private readonly portal: Portal) {}
   private async venue(site: 'space' | 'sport', path: string, s: AbortSignal, body?: object) {
     const base = site === 'space' ? '/ic-web/' : '/venue/site/api/'
     const envelope = await this.portal.json(site, base + path, s, { body, client: true })
+    if (site === 'sport' && envelope?.errorCode === 1130002)
+      throw new WebSportsRequired('学校仅允许通过场馆页面操作，请在校园窗口核对。')
     check(
       envelope?.code === 0 && !envelope.errorCode,
       '校方场馆服务未确认请求，请检查校园窗口的授权和开放状态。',
@@ -147,6 +150,8 @@ export class VenueAccess {
   private async spaces(q: Query, s: AbortSignal) {
     const rooms = []
     const menu = records(await this.space('roomMenu', s))
+    let failed = 0,
+      successful = 0
     for (const kind of menu) {
       if (q.keyword && !kind.kindName?.includes(q.keyword)) continue
       const sysKind = Number(kind.kindClass) || 1
@@ -155,8 +160,17 @@ export class VenueAccess {
         kindIds: key(kind.kindId ?? kind.uuid),
         sysKind: String(sysKind),
       })
-      const result = await this.space('reserve?' + params, s)
-      for (const r of records(result)) {
+      let devices: Data[]
+      try {
+        devices = records(await this.space('reserve?' + params, s))
+        successful++
+      } catch (e) {
+        s.throwIfAborted()
+        if (!(e instanceof Notice)) throw e
+        failed++
+        continue
+      }
+      for (const r of devices) {
         const hours =
           Array.isArray(r.openTimes) && r.openTimes.length
             ? r.openTimes.map((s: Data) => [s.openStartTime, s.openEndTime])
@@ -174,12 +188,21 @@ export class VenueAccess {
         })
       }
     }
-    return { rooms }
+    check(!failed || successful, '没有房间类型返回可核对的时段，请检查学校服务和授权。')
+    return { rooms, failed }
   }
   private async seats(q: Query, s: AbortSignal) {
     const selected = q.library ?? '35'
+    let refreshed = false
     const areas = async (path: string) => {
-      const result = await this.portal.json('seat', '/api.php/v3areas/' + path, s)
+      const get = () => this.portal.json('seat', '/api.php/v3areas/' + path, s)
+      let result = await get()
+      // Only repeat this read if the server explicitly expired the seat session.
+      if (!refreshed && result?.status === 0 && /登录.*(超时|过期|失效)/.test(result.msg)) {
+        refreshed = true
+        await this.portal.reconnectSeat(s)
+        result = await get()
+      }
       check(result?.status === 1, '无法加载图书馆楼层。')
       return many.parse(result.data?.list?.childArea)
     }
@@ -307,7 +330,15 @@ export class VenueAccess {
     )
     return { available, lottery, errors, partial: scenes.length > 10 }
   }
-  async read(q: Query, s: AbortSignal): Promise<any> {
+  async read(q: Query, s: AbortSignal) {
+    try {
+      return await this.query(q, s)
+    } catch (e) {
+      if (e instanceof WebSportsRequired && q.area === 'sport') return this.portal.readSports(q, s)
+      throw e
+    }
+  }
+  private async query(q: Query, s: AbortSignal): Promise<any> {
     if (q.action === 'lotteries') {
       const rows = records(await this.sport('lottery/instance/list?pageNum=1&pageSize=50', s))
       return { mine: rows.map((r) => ({ ...r, title: r.lotteryTitle, venue: r.reserveSiteName })) }

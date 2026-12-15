@@ -199,9 +199,18 @@ export function buildings(html: string) {
 }
 export function roomTable(html: string) {
   const $ = load(html)
+  // The live page selects a week in its initialization script. Read the
+  // literal, never execute school HTML or infer the week from the request.
+  const assigned = $('script')
+    .text()
+    .match(/\bweeknumber\.value\s*=\s*["']?(\d{1,2})\b/)?.[1]
   const week = Number(
-    $('#weeknumber option[selected]').attr('value') ?? $('input[name=weeknumber]').attr('value'),
+    assigned ?? $('#weeknumber option[selected]').attr('value') ?? $('input[name=weeknumber]').attr('value'),
   )
+  const offered = $('#weeknumber option')
+    .toArray()
+    .map((el) => Number($(el).attr('value')))
+  check(!offered.length || offered.includes(week), '无法确认教学周，请重新选择。')
   const dates = $('td[colspan="6"],th[colspan="6"]')
     .slice(0, 7)
     .toArray()
@@ -215,10 +224,19 @@ export function roomTable(html: string) {
   for (const tr of $('#scrollContent tr').toArray()) {
     const cells = $(tr).children('td').toArray()
     if (cells.length !== 43) continue
-    const status = cells
-      .slice(1)
-      .map((cell) => ($(cell).attr('class')?.trim() || $(cell).text().trim() ? 0 : 5))
-    rooms.push({ name: $(cells[0]).text().trim(), status })
+    const status = cells.slice(1).map((cell) => {
+      // colBound is the separator at the end of a day, not a reservation.
+      const classes = ($(cell).attr('class') ?? '').split(/\s+/)
+      const occupied = classes.some((c) => c && c !== 'colBound') || $(cell).text().trim()
+      return occupied ? 0 : 5
+    })
+    rooms.push({
+      name: $(cells[0])
+        .text()
+        .replace(/\s*[:：]\s*$/, '')
+        .trim(),
+      status,
+    })
   }
   check(week && rooms.length, '无法确认教学周或教室空闲状态。')
   return { currentWeekNumber: week, classroomStates: rooms, datesOfCurrentWeek: dates }
@@ -284,7 +302,7 @@ export function schoolReader(p: Portal): Read {
         }
       }
       case 'network': {
-        const $ = load(await p.text('network', '/home', s))
+        const $ = load(await p.network(s))
         const first = $('#w3-container tbody tr').first()
         const field = (seq: number) =>
           first

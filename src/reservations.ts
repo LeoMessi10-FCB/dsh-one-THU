@@ -81,10 +81,12 @@ export function project(q: Query, data: any): Search {
             o.sceneName || '体育场馆',
             String(o.resvTime ?? ''),
             '订单 ' + o.resvUuid + ' · 状态 ' + (o.resvStatusName ?? o.resvStatus ?? '待核对'),
-            ['cancel'],
+            o.webOnly ? [] : ['cancel'],
           ),
         )
       if (options.length === 50) message = '只显示最近 50 条记录。'
+      if (data.some((item: any) => item.webOnly))
+        message = '已读取学校页面的预约记录。取消操作请在该页面核对并完成。'
     } else if (q.area === 'space') {
       for (const o of list.parse(data.orders)) {
         const room = o.resvDevInfoList?.[0] ?? o
@@ -172,6 +174,8 @@ export function project(q: Query, data: any): Search {
         }
       }
     if (data.errors?.length) message = '部分场馆查询失败，结果可能不完整。'
+    if (data.webOnly)
+      message = (message ?? '') + '当前为学校页面的普通时段，抽签请查看「抽签记录」或校方公告。'
   } else if (q.area === 'seat') {
     for (const lib of list.parse(data.libraries))
       for (const f of list.parse(lib.floors))
@@ -227,7 +231,9 @@ export function project(q: Query, data: any): Search {
       }
     }
   }
-  if (data.partial) message = '结果仅展示部分匹配项，请输入更具体的名称。'
+  if (data.partial) message = (message ?? '') + '结果仅展示部分匹配项，请输入更具体的名称。'
+  if (q.area === 'space' && data.failed)
+    message = data.failed + ' 类房间未返回可核对的时段，已显示其他类型的结果。'
   return { options, message }
 }
 

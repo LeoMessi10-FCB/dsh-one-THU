@@ -21,6 +21,11 @@ test('one offline browser context handles portal, academics, seats, learning and
     const u = new URL(route.request().url())
     const html =
       '<html><body><input name="_csrf" value="local-probe"><a href="/logout">退出</a></body></html>'
+    if (route.request().isNavigationRequest() && u.hostname === 'student.tsinghua.edu.cn')
+      return route.fulfill({
+        contentType: 'text/html;charset=utf-8',
+        body: '<section><div>C楼-南区预约</div><a href="#" onclick="guide.hidden=false;return false">说明</a></section><p id="guide" hidden>微信小程序</p>',
+      })
     if (route.request().isNavigationRequest()) return route.fulfill({ contentType: 'text/html', body: html })
     if (u.pathname.endsWith('onlineAppRedirect'))
       return route.fulfill({
@@ -56,7 +61,9 @@ test('one offline browser context handles portal, academics, seats, learning and
   const campus = new Campus(schoolReader(portal))
   assert.equal((await campus.query({ topic: 'courses' }, signal)).entries[0].title, '数学')
   assert.deepEqual(await schoolReader(portal)('schedule', ['2026-12-01', '2026-12-06'], signal), [])
-  await assert.rejects(portal.json('room', '/forbidden', signal), /未向当前校园会话/)
+  await assert.rejects(portal.json('room', '/forbidden', signal), /学生清华/)
+  const room = await portal.tabs.get('room')
+  assert.equal(await room.locator('#guide').isVisible(), true)
   await assert.rejects(portal.json('room', '/empty', signal, { body: {} }), /回执/)
   assert.equal((await portal.json('room', '/done', signal, { body: {} })).empty, true)
   const ref = (await board.read(owner, { area: 'seat', action: 'mine' }, signal)).rows[0].ref

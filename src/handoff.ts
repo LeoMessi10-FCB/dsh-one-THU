@@ -1,0 +1,139 @@
+import type { Page } from 'playwright'
+import { check, Notice } from './input.ts'
+import type { Site } from './portal.ts'
+
+export const prompts: Partial<Record<Site, string>> = {
+  network: '校园网需要单独验证。请在当前窗口的校园网自助服务页完成登录和验证码，再刷新查询。',
+  rain: '雨课堂需要单独验证。请在当前窗口的雨课堂页面扫码，再刷新查询。',
+  room: '当前会话没有活动室网页授权。C 楼及南区活动室请按校方说明在「学生清华」小程序内申请或取消。',
+  sport: '体育场馆需要校方验证。请在当前窗口完成场馆页面的验证后重查。',
+  space: '研讨间需要图书馆授权。请在当前窗口确认后重查。',
+  seat: '图书馆座位会话已到期，请在当前校园窗口完成学校验证后重查。',
+  card: '校园卡需要本人验证。请在当前窗口完成学校要求的验证，再刷新查询。',
+  learn: '网络学堂需要确认身份。请在当前窗口完成学校要求的验证，再刷新查询。',
+  oj: 'OJ 需要课程平台授权。请在当前窗口完成清华身份验证后重查。',
+}
+export async function requireUser(page: Page, site: Site): Promise<never> {
+  if (site === 'room' && new URL(page.url()).origin === 'https://student.tsinghua.edu.cn') {
+    // Use the official service guide (including the university's own QR code).
+    // The signed-in web portal may still lack access to mobile reservations.
+    const link = page
+      .locator('div:visible')
+      .filter({ hasText: /^C楼.南区预约$/ })
+      .last()
+      .locator('..')
+      .locator('a')
+    const target = await link
+      .evaluateAll((nodes) => (nodes.length === 1 ? (nodes[0] as HTMLAnchorElement).href : ''))
+      .catch(() => '')
+    if (target && new URL(target).origin === 'https://student.tsinghua.edu.cn') {
+      if (
+        !(await page
+          .getByText(/微信小程序/)
+          .first()
+          .isVisible())
+      ) {
+        await link.click({ timeout: 3500 }).catch(() => {})
+        await page
+          .getByText(/微信小程序/)
+          .first()
+          .waitFor({ timeout: 3000 })
+          .catch(() => {})
+      }
+    }
+  }
+  await page.bringToFront().catch(() => {})
+  throw new Notice(prompts[site] ?? '学校尚未授权该服务，请在同一校园窗口核对访问权限。')
+}
+
+// Only activate the site's own SSO entry. Do not fill identity forms, enter
+// verification codes or accept terms. These all remain in the user's window.
+export async function enterService(site: Site, page: Page, origin: string, signal: AbortSignal) {
+  const here = () => new URL(page.url()).origin === origin
+  if (!here()) return
+  signal.throwIfAborted()
+  if (site === 'room') {
+    const enter = page.getByText('去登录', { exact: true })
+    await enter.waitFor({ timeout: 2200 }).catch(() => {})
+    if (here() && (await enter.count()) === 1 && (await enter.isVisible())) {
+      signal.throwIfAborted()
+      await enter.click({ timeout: 4000 })
+      await page.waitForURL((u) => u.origin !== origin, { timeout: 2500 }).catch(() => {})
+    }
+    return
+  }
+  if (site === 'oj') {
+    const entry = await page
+      .evaluate(async () => {
+        const res = await fetch('/api/user/oauth/info', {
+          mode: 'same-origin',
+          redirect: 'error',
+          signal: AbortSignal.timeout(8000),
+        })
+        const { tsinghua } = await res.json()
+        return tsinghua?.enable ? tsinghua.url : null
+      })
+      .catch(() => null)
+    if (typeof entry !== 'string') return
+    const url = new URL(entry)
+    check(
+      url.origin === 'https://id.tsinghua.edu.cn' &&
+        !url.username &&
+        !url.password &&
+        url.pathname.startsWith('/do/off/ui/auth/login/form/'),
+      'OJ 未提供清华统一认证入口。',
+    )
+    signal.throwIfAborted()
+    await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 20000 })
+    return
+  }
+  if (site === 'space') {
+    await page
+      .getByText('个人中心', { exact: true })
+      .first()
+      .waitFor({ timeout: 8000 })
+      .catch(() => {})
+    return
+  }
+  if (!['sport', 'card', 'learn'].includes(site)) return
+  const entry =
+    site === 'sport'
+      ? page.getByText('统一身份认证登录', { exact: true })
+      : site === 'learn'
+        ? page.locator('input[type="button"][value*="登"],input[type="submit"][value*="登"]')
+        : page.locator('a').filter({ hasText: /^\s*登\s*录\s*$/ })
+  const button = entry.filter({ visible: true })
+  if (site === 'sport')
+    await button
+      .first()
+      .waitFor({ timeout: 3000 })
+      .catch(() => {})
+  if (
+    !here() ||
+    (await button.count()) !== 1 ||
+    (await page.locator('input[type="password"]:visible').count())
+  )
+    return
+  if (site === 'learn' && !/^登\s*录$/.test((await button.inputValue()).trim())) return
+  signal.throwIfAborted()
+  await button.click({ timeout: 4500 })
+  if (site === 'learn')
+    await page
+      .waitForURL((u) => u.origin === origin && u.pathname.includes('/student/'), {
+        timeout: 8500,
+        waitUntil: 'domcontentloaded',
+      })
+      .catch(() => {})
+  if (site === 'card')
+    await page
+      .getByText(/退\s*出/)
+      .first()
+      .waitFor({ timeout: 8500 })
+      .catch(() => {})
+  if (site === 'sport')
+    await page
+      .getByText('场地预约', { exact: true })
+      .first()
+      .waitFor({ timeout: 8500, state: 'attached' })
+      .catch(() => {})
+}

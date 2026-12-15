@@ -36,6 +36,23 @@ test('the classroom grid requires a known week and a full set of periods', async
   assert.equal(result.entries[0].detail, '第 3、4、5、6 大节空闲')
   await assert.rejects(campus.query({ ...q, week: 4 }, signal), /教学周/)
 })
+test('school timetable honors the assigned week and the last period separator', () => {
+  const page =
+    '<select id="weeknumber"><option value="13">第13周</option><option value="14">第14周</option></select>' +
+    '<script>weeknumber.value = "14";</script><table id="scrollContent"><tr><td>六教6A001 : </td>' +
+    '<td></td>'.repeat(5) +
+    '<td class="colBound"></td>' +
+    '<td></td>'.repeat(5) +
+    '<td class="onteaching colBound"></td>' +
+    '<td></td>'.repeat(30) +
+    '</tr></table>'
+  const r = roomTable(page)
+  assert.equal(r.currentWeekNumber, 14)
+  assert.equal(r.classroomStates[0].name, '六教6A001')
+  assert.equal(r.classroomStates[0].status[5], 5)
+  assert.equal(r.classroomStates[0].status[11], 0)
+  assert.throws(() => roomTable(page.replace('= "14"', '= "19"')), /教学周/)
+})
 test('course files, announcements and homework are read from the same course with a bounded projection', async () => {
   const campus = campusWith({
     async json(site, path, s, options) {

@@ -76,7 +76,7 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
   ctx.tools.register({
     name: 'one_thu_search',
     description:
-      '清华校园。login 统一校园登录，status 检查全局连接，这两项均可用 area=course，search 查本科课程或场地，mine 查询已选课或预约，timetable 查周课表并在本对话后续预约时提示撞课，drafts 列活动室草稿，lotteries 查体育抽签。course 需要学期，sport 搜索需场景关键词，查空闲需北京日期。可操作结果带本对话 ref。不要索取登录凭证。',
+      '清华校园。login 统一校园登录，status 仅检查门户连接，这两项均可用 area=course。search 查本科课程或场地，mine 查询已选课或预约，timetable 查周课表并在本对话后续预约时提示撞课，drafts 列活动室草稿，lotteries 查体育抽签记录。course 需要学期，sport 搜索需运动名称，查空闲需北京日期。仅按返回的 actions 使用本对话 ref。网页只读订单不能在插件取消。额外验证由本人在校园窗口完成，不要索取登录凭证。',
     parameters: toolSchema(query),
     output,
     async execute(args: unknown, exec: Execution) {

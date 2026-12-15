@@ -1,4 +1,7 @@
 import { chromium, type BrowserContext, type Browser, type Page } from 'playwright'
+import { enterService, requireUser, prompts } from './handoff.ts'
+import { sportsPage } from './sports-page.ts'
+import type { Query } from './input.ts'
 import { check, Notice, type Settings } from './input.ts'
 
 // Links and endpoints are fixed by the host. Tools never take URLs or session data.
@@ -33,7 +36,7 @@ type Options = {
   client?: boolean
 }
 const reminder = '请先点击「校园登录」，在学校统一认证窗口完成验证。'
-const roomAccess = '活动室未向当前校园会话开放网页访问，无法查询或提交。'
+const roomAccess = prompts.room!
 const rejected = '学校尚未授权该服务，请在同一校园窗口核对访问权限。'
 export const loggedOut = '校园尚未连接，请先点击「校园登录」。'
 
@@ -109,20 +112,24 @@ export class Portal {
   async status(signal: AbortSignal) {
     if (!this.active) return { connected: false, message: loggedOut }
     const page = await this.tab('home', signal, true)
-    const current = new URL(page.url())
-    const verified =
-      matches('home', current) &&
-      (await page.locator('input[type=password]:visible').count()) === 0 &&
-      (current.pathname.startsWith('/f/info/') ||
-        (await page
-          .locator(
-            'a[href*="logout"],a[href*="/b/info/"],a:has-text("退出"),a:has-text("注销"),button:has-text("退出"),[aria-label="退出登录"]',
-          )
-          .count()) > 0)
+    // The public welcome page is also under /f/info/. Only an authenticated
+    // dashboard, or a genuine sign-out control, counts as an active portal.
+    const verified = await page
+      .evaluate((origin) => {
+        if (location.origin !== origin || document.querySelector('input[type=password]')) return false
+        if (document.querySelector('a[href*="logout"],[aria-label="退出登录"]')) return true
+        return (
+          location.pathname === '/f/info/gxfw_fg/common/index' &&
+          /退\s*出|注\s*销/.test(document.body.innerText)
+        )
+      }, new URL(sites.home).origin)
+      .catch(() => false)
     return {
       opened: true,
       connected: verified,
-      message: verified ? '校园门户已连接。' : '校园窗口已打开，请完成学校认证后重试。',
+      message: verified
+        ? '校园门户已连接。校园网、雨课堂等服务可能需要本人补充验证。'
+        : '校园窗口已打开，请完成学校认证后重试。',
     }
   }
   // Use only the university's own handoffs in the current browser context.
@@ -131,7 +138,7 @@ export class Portal {
       case 'seat':
         return new URL('/cas/index.php?callback=' + encodeURIComponent(sites.seat), sites.seat).href
       case 'learn':
-        return new URL('/f/login', sites.learn).href
+        return new URL('/', sites.learn).href
       case 'dorm':
         return 'https://id.tsinghua.edu.cn/do/off/ui/auth/login/form/0a993de7e533cd43a594459abdcab27d/1'
       case 'academic': {
@@ -168,11 +175,17 @@ export class Portal {
             waitUntil: 'domcontentloaded',
             timeout: Math.min(30000, this.config.queryTimeoutMs),
           })
-          return p
         } catch {
           await p.close().catch(() => {})
           throw new Notice('学校页面未能打开，请检查校园网和系统开放时间。')
         }
+        await enterService(site, p, new URL(sites[site]).origin, signal).catch(async (e) => {
+          if (context === this.context && !p.isClosed()) this.tabs.set(site, Promise.resolve(p))
+          if (e instanceof Notice) throw e
+          signal.throwIfAborted()
+          return requireUser(p, site)
+        })
+        return p
       })()
       this.tabs.set(site, pending)
       try {
@@ -185,9 +198,17 @@ export class Portal {
     signal.throwIfAborted()
     check(context === this.context, reminder)
     if (!auth && !matches(site, new URL(page.url()))) {
-      await page.bringToFront()
-      throw new Notice(site === 'room' ? roomAccess : rejected)
+      // SSO can render a short-lived interstitial before returning to the service.
+      await page
+        .waitForURL((url) => matches(site, url), { waitUntil: 'domcontentloaded', timeout: 6500 })
+        .catch(() => {})
+      signal.throwIfAborted()
     }
+    if (!auth && !matches(site, new URL(page.url()))) {
+      return requireUser(page, site)
+    }
+    if (!auth && site === 'network' && new URL(page.url()).pathname === '/login')
+      return requireUser(page, site)
     return page
   }
   async show(site: Site, path: string, signal: AbortSignal) {
@@ -196,6 +217,21 @@ export class Portal {
     const p = await this.tab(site, signal)
     await p.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 30000 })
     await p.bringToFront()
+  }
+  async readSports(q: Query, s: AbortSignal) {
+    return sportsPage(await this.tab('sport', s), q, s)
+  }
+  async reconnectSeat(signal: AbortSignal) {
+    const page = await this.tab('seat', signal)
+    await page.goto(await this.landing('seat', signal), { waitUntil: 'domcontentloaded', timeout: 20000 })
+    await page
+      .waitForURL((url) => matches('seat', url) && !url.pathname.includes('/cas/'), {
+        waitUntil: 'domcontentloaded',
+        timeout: 9000,
+      })
+      .catch(() => {})
+    signal.throwIfAborted()
+    if (!matches('seat', new URL(page.url()))) return requireUser(page, 'seat')
   }
   async cancelSeat(id: string, signal: AbortSignal) {
     check(/^\d+$/.test(id), '无法核对座位编号。')
@@ -223,16 +259,38 @@ export class Portal {
       page.off('dialog', handle)
     }
   }
-  async visible(site: Site, signal: AbortSignal) {
+  async visible(site: 'card', signal: AbortSignal) {
     const p = await this.tab(site, signal)
-    await p.reload({ waitUntil: 'domcontentloaded', timeout: 20000 })
-    check(new URL(p.url()).origin === new URL(sites[site]).origin, rejected)
-    await p
-      .getByText(/余额/)
-      .first()
-      .waitFor({ timeout: 8000 })
-      .catch(() => {})
-    return p.locator('body').innerText({ timeout: 5000 })
+    const url = new URL('/userinfo', sites.card)
+    await p.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 20000 })
+    if (!matches(site, new URL(p.url()))) return requireUser(p, site)
+    // A skeleton with a balance label appears before the numeric amount.
+    const value = await p
+      .waitForFunction(
+        () => {
+          const found = document.body.innerText.match(
+            /(?:校园卡余额|卡余额|账户余额|可用余额|余额)\s*[：:]?\s*[￥¥]?\s*-?\d+(?:\.\d{1,2})?(?![\d.])\s*元?/,
+          )
+          return found?.[0] || false
+        },
+        undefined,
+        { timeout: 9500 },
+      )
+      .then((h) => h.jsonValue())
+      .catch(() => false)
+    signal.throwIfAborted()
+    if (typeof value !== 'string') return requireUser(p, site)
+    return value
+  }
+  async network(signal: AbortSignal) {
+    const p = await this.tab('network', signal)
+    await p.goto(sites.network, { waitUntil: 'domcontentloaded', timeout: 18000 })
+    signal.throwIfAborted()
+    if (!matches('network', new URL(p.url()))) return requireUser(p, 'network')
+    const grid = p.locator('#w3-container table').first()
+    if (!(await grid.count())) return requireUser(p, 'network')
+    // Only return the account summary, never the table of connected devices.
+    return grid.evaluate((el) => '<div id="w3-container">' + el.outerHTML + '</div>')
   }
   async text(site: Site, path: string, signal: AbortSignal, opts: Options = {}) {
     check(path.startsWith('/') && !path.startsWith('//') && !path.includes('\\'), '无效的校园地址。')
@@ -256,8 +314,14 @@ export class Portal {
             const el = document.querySelector<HTMLInputElement>('input[name="_csrf"]')
             const meta = document.querySelector<HTMLMetaElement>('meta[name="_csrf"]')
             const anchor = document.querySelector<HTMLAnchorElement>('a[href*="_csrf="]')
+            // INFO and Learn can supply the anti-CSRF field only through the
+            // page's XSRF-TOKEN. Use it in this same-origin request only.
+            const field = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/)?.[1]
             const csrf =
-              el?.value || meta?.content || (anchor ? new URL(anchor.href).searchParams.get('_csrf') : null)
+              el?.value ||
+              meta?.content ||
+              (anchor ? new URL(anchor.href).searchParams.get('_csrf') : null) ||
+              (field && decodeURIComponent(field))
             if (!csrf) return { code: 401, text: '' }
             target.searchParams.set('_csrf', csrf)
           }
@@ -321,9 +385,9 @@ export class Portal {
           result.text.slice(0, 12000),
         )
       ) {
-        if (site === 'room') throw new Notice(roomAccess)
-        throw new Notice(rejected)
+        return requireUser(p, site)
       }
+      if (site === 'room' && !opts.body && [400, 404].includes(result.code)) return requireUser(p, site)
       check(result.code >= 200 && result.code < 300, '学校未确认请求，请检查服务权限和开放时间。')
       return result.text
     } finally {
