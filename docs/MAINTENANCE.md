@@ -41,6 +41,12 @@ npm run chat:pingpong
 
 测试生成的文件位于 `.smoke/`，不随插件发布。更新文档截图时使用 `smoke` 产生的 `desktop.png`、`agenda.png` 和 `chat` 产生的 `approval.png`，分别保存到 `docs/images/panel.png`、`docs/images/agenda.png` 和 `docs/images/approval.png`。球台截图由 `chat:pingpong` 生成，将 `courts.png` 保存到 `docs/images/courts.png`。确认只含测试数据，更新截图后重新打包。
 
+## 离线性能基准
+
+运行 `npm run benchmark`。使用与测试相同的 Node 和本机依赖，单独运行，避免与其他写入 `.smoke/runtime.mjs` 的命令并行。基准离线构造 80 和 2560 个场次，走真实的结果整理、分页、引用分配、对话工具序列化及结果校验。七日日程场景使用 12 门课和每门 10 毫秒的合成等待，最多两条待交作业读取并行。基准不连接学校。
+
+每个场景预热 3 次，场地测 15 次，日程测 9 次。输出耗时中位数、P95、进程平均 CPU 毫秒、操作引用数和 UTF-8 返回字节。文本估算沿用本机 DSH 固定密度估算方式，不能代表实际计费。日程主要在等待，短测 CPU 可能低于系统计时精度。
+
 ## 真实账户联调记录
 
 ### 0.4.0 体育场馆与球台

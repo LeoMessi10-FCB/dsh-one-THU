@@ -207,3 +207,51 @@ test('seat map is scoped to the selected segment, no automatic seat selection', 
   await confirm(b, p)
   assert.match(opened[0][1], /^\/web\/seat3\?area=2&segment=45/)
 })
+test('negative sport cancellation receipts never report success or retry', async () => {
+  for (const failure of [
+    { code: 0, data: false },
+    { code: 0, data: { success: false } },
+    { code: 0, success: false },
+  ]) {
+    let writes = 0
+    const b = boardFor({
+      async json(site, path) {
+        if (path.endsWith('/reserveRecord'))
+          return success([{ resvUuid: 'u', sceneName: '篮球', resvTime: date }])
+        writes++
+        return failure
+      },
+    })
+    const [entry] = await read(b, 'sport', 'mine')
+    const result = await confirm(b, await plan(b, entry.ref, 'cancel'))
+    assert.equal(writes, 1)
+    assert.equal(result.completed.length, 0)
+    assert.equal(result.uncertain, true)
+  }
+})
+test('preserves exact library device IDs including leading zeros and long integers', async () => {
+  for (const [id, expected] of [
+    ['0042', '0042'],
+    ['9007199254740993', '9007199254740993'],
+    ['42', 42],
+    ['2e3', '2e3'],
+  ]) {
+    let posted
+    const b = boardFor({
+      async json(site, path, s, opts) {
+        if (path.endsWith('roomMenu')) return success([{ kindId: 1, kindName: '研讨间' }])
+        if (path.includes('/reserve?'))
+          return success([
+            { devId: id, devName: 'A', openStart: '08:00', openEnd: '20:00', minUser: 1, maxUser: 3 },
+          ])
+        if (path.endsWith('/auth/userInfo')) return success({ accNo: 12 })
+        posted = opts.body
+        return success(1)
+      },
+    })
+    const [r] = await read(b, 'space', 'search')
+    const done = await confirm(b, await plan(b, r.ref, 'reserve', { start: '10:00', end: '11:00' }))
+    assert.equal(done.completed.length, 1)
+    assert.deepEqual(posted.resvDev, [expected])
+  }
+})

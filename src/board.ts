@@ -18,7 +18,7 @@ import { week, clashes, type Schedule } from './week.ts'
 
 type Owner = object
 type Target = { owner: Owner; q: Query; option: Option; expires: number }
-type Plan = { targets: Target[]; change: Change; expires: number; preview: string; lines: string[] }
+type Plan = { targets: Target[]; change: Change; expires: number; warnings: string[] }
 const match = (a: Row, b: Row) =>
   a.course!.code === b.course!.code && Number(a.course!.seq) === Number(b.course!.seq)
 const clean = (s: string) => s.replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 260)
@@ -123,8 +123,16 @@ export class Board {
       s.throwIfAborted()
       return this.courses.portal.login(s)
     }
+    // Status only inspects the portal. It does not operate a course or venue tab.
+    if (q.action === 'status') {
+      this.purge()
+      const s = AbortSignal.any([signal, this.abort.signal, this.session.signal])
+      s.throwIfAborted()
+      const status = await this.courses.portal.status(s)
+      s.throwIfAborted()
+      return status
+    }
     return this.locked(q.area, signal, async (s) => {
-      if (q.action === 'status') return this.courses.portal.status(s)
       let options: Option[] | undefined, rest: Result
       if (q.area === 'course') {
         const { rows, ...result } = await this.courses.query(
@@ -213,7 +221,10 @@ export class Board {
       } else {
         const live = mine.find((y) => match(row, y))
         check(
-          live?.actions.includes(c.operation) && live.title === row.title && live.info === row.info,
+          live?.actions.includes(c.operation) &&
+            live.title === row.title &&
+            live.info === row.info &&
+            live.detail === row.detail,
           '已选状态已变化，请重新查询。',
         )
         if (c.operation === 'rank') check(item.rank && item.rank !== course.zy, '请选择不同的普通志愿。')
@@ -272,8 +283,9 @@ export class Board {
           .filter(Boolean)
           .join(' / ')
       })
+      const warnings = q.area === 'course' ? await this.verifyCourses(targets, change, s) : []
       if (q.area === 'course') {
-        lines.push(...(await this.verifyCourses(targets, change, s)))
+        lines.push(...warnings)
         if (op === 'enroll')
           lines.push(
             change.waitlist ? '满员时允许自动候补。' : '不自动加入候补。',
@@ -312,12 +324,25 @@ export class Board {
       s.throwIfAborted()
       check(this.waiting.size < 50, '待确认操作过多，请稍后再试。')
       const ticket = randomUUID()
-      this.waiting.set(ticket, { targets, change, expires: Date.now() + 120000, preview, lines })
+      this.assertCurrent(targets)
+      this.waiting.set(ticket, {
+        targets,
+        change,
+        expires: Math.min(Date.now() + 120000, ...targets.map((t) => t.expires)),
+        warnings,
+      })
       return { ticket, preview, lines }
     })
   }
   discard(owner: Owner, ticket: string) {
     if (this.waiting.get(ticket)?.targets[0].owner === owner) this.waiting.delete(ticket)
+  }
+  private assertCurrent(targets: Target[]) {
+    const now = Date.now()
+    check(
+      targets.every((t) => t.expires > now && this.refs.get(t.option.row.ref) === t),
+      '查询结果已过期，请重新查询。',
+    )
   }
   async confirm(owner: Owner, ticket: string, signal: AbortSignal): Promise<Result> {
     this.purge()
@@ -326,12 +351,15 @@ export class Board {
     this.waiting.delete(ticket)
     const { targets, change: c } = plan,
       { q, option } = targets[0]
-    check(
-      targets.every((t) => this.refs.get(t.option.row.ref) === t),
-      '查询结果已过期。',
-    )
+    this.assertCurrent(targets)
     return this.locked(q.area, signal, async (s) => {
-      if (q.area === 'course') await this.verifyCourses(targets, c, s)
+      if (q.area === 'course') {
+        const warnings = await this.verifyCourses(targets, c, s)
+        check(
+          warnings.every((w) => plan.warnings.includes(w)),
+          '新增选课冲突或志愿限制，请重新预览。',
+        )
+      }
       if (['cancel', 'remove', 'revoke'].includes(c.operation)) {
         const current = await this.venues.query(q, s)
         check(
@@ -346,6 +374,7 @@ export class Board {
           '找不到相同记录，请重新查询。',
         )
       }
+      this.assertCurrent(targets)
       check(plan.expires > Date.now(), '确认超时，请重新预览。')
       s.throwIfAborted()
       this.purge(q.area)
@@ -353,6 +382,12 @@ export class Board {
         lines: string[] = []
       for (const [i, t] of targets.entries()) {
         const { row } = t.option
+        if (plan.expires <= Date.now())
+          return {
+            completed,
+            lines: [...lines, '确认单已过期，剩余操作未执行。'],
+            message: '确认超时，请重新核对。',
+          }
         try {
           s.throwIfAborted()
           const note =

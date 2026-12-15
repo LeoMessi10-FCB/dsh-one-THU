@@ -78,13 +78,22 @@ export class VenueAccess {
     if (site === 'sport' && String(envelope?.errorCode) === '1130002')
       throw new WebSportsRequired('学校仅允许通过场馆页面操作，请在校园窗口核对。')
     check(
-      envelope?.code === 0 && !envelope.errorCode,
+      envelope?.code === 0 && !envelope.errorCode && envelope.success !== false && !envelope.error,
       '校方场馆服务未确认请求，请检查校园窗口的授权和开放状态。',
     )
     return envelope.data
   }
-  private space(path: string, s: AbortSignal, body?: object) {
-    return this.venue('space', path, s, body)
+  private space(path: string, s: AbortSignal) {
+    return this.venue('space', path, s)
+  }
+  // A false read is legitimate for e.g. lottery/scene. A negative receipt
+  // must never be treated as success, even under an outer code of zero.
+  private async submit(site: 'sport' | 'space', path: string, s: AbortSignal, body: object) {
+    const receipt = await this.venue(site, path, s, body)
+    check(
+      receipt !== false && receipt?.success !== false && !receipt?.error && !receipt?.errorCode,
+      '校方未确认操作成功，请核对最新记录。',
+    )
   }
   private sport(path: string, s: AbortSignal, body?: object) {
     return this.venue('sport', path, s, body)
@@ -436,8 +445,9 @@ export class VenueAccess {
     if (op === 'cancel') {
       if (!commit) return ''
       if (q.area === 'seat') await this.portal.cancelSeat(key(id), s)
-      else if (q.area === 'sport') await this.sport('reserve/cancelReserve', s, { resvUuid: key(id) })
-      else if (q.area === 'space') await this.space('reserve/delete', s, { uuid: key(id) })
+      else if (q.area === 'sport')
+        await this.submit('sport', 'reserve/cancelReserve', s, { resvUuid: key(id) })
+      else if (q.area === 'space') await this.submit('space', 'reserve/delete', s, { uuid: key(id) })
       else throw new Notice('不支持的取消操作。')
       return '已取消预约'
     }
@@ -457,7 +467,7 @@ export class VenueAccess {
       const { title, choice } = await this.draw(id, date, s)
       check(choice && title === row.title && choice.instanceUuid === o.instance, '抽签场次已变化。')
       if (!commit) return '出签时间 ' + choice.lotteryTime + '，中签缴费期限 ' + choice.paymentTime
-      await this.sport('lottery/plan/instance', s, { instanceUuids: [key(choice.instanceUuid)] })
+      await this.submit('sport', 'lottery/plan/instance', s, { instanceUuids: [key(choice.instanceUuid)] })
       return '已报名抽签，等待出签。'
     }
     check(
@@ -485,8 +495,9 @@ export class VenueAccess {
       }
       check(new Set(people).size === people.length, '请勿重复填写本人或同一成员。')
       if (!commit) return '已核对 ' + people.length + ' 名参与人。'
-      await this.space('reserve', s, {
-        resvDev: [Number(id) || id],
+      const numeric = Number(id)
+      await this.submit('space', 'reserve', s, {
+        resvDev: [Number.isSafeInteger(numeric) && String(numeric) === id ? numeric : id],
         sysKind: o.sysKind,
         memberKind: 1,
         appAccNo: people[0],

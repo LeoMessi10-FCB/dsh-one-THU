@@ -167,3 +167,44 @@ test('all four availability payloads become distinct actions', () => {
     assert.ok(!JSON.stringify(result).includes('synthetic'))
   }
 })
+test('declines a new course conflict that was absent from the approved preview', async () => {
+  const { board, owner, change, state, written } = await fixture()
+  const preview = await board.prepare(owner, { operation: 'enroll', items: [change.items[0]] }, signal)
+  state.mine = [row('2001')]
+  await assert.rejects(board.confirm(owner, preview.ticket, signal), /冲突|重新预览/)
+  assert.deepEqual(written, [])
+})
+test('automatic and manual status checks do not contend with each other or claim the course lock', async () => {
+  const gate = Promise.withResolvers()
+  const board = new Board(
+    {
+      portal: {
+        status: async () => {
+          await gate.promise
+          return { connected: true }
+        },
+      },
+      query: async () => ({ rows: [] }),
+    },
+    {},
+  )
+  const calls = [login, login, q].map((req) => board.read({}, req, signal))
+  gate.resolve()
+  const [auto, manual, search] = await Promise.all(calls)
+  assert.deepEqual(manual, auto)
+  assert.equal(manual.connected, true)
+  assert.deepEqual(search.rows, [])
+  const previous = board.read({}, login, signal)
+  board.invalidate()
+  await assert.rejects(previous, { name: 'AbortError' })
+})
+test('an expired target cannot be used after a slow preflight read', async () => {
+  const { board, owner, change, written } = await fixture()
+  const preview = await board.prepare(owner, change, signal)
+  board.courses.query = async () => {
+    board.refs.get(change.items[0].ref).expires = 0
+    return { rows: [] }
+  }
+  await assert.rejects(board.confirm(owner, preview.ticket, signal), /过期|超时/)
+  assert.deepEqual(written, [])
+})
