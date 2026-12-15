@@ -204,3 +204,157 @@ test('a specific court or start never suggests an unrelated lottery or an ended 
     assert.match(result.message, /筛选条件/)
   }
 })
+test('summary covers later pages and warnings without creating references', async () => {
+  const date = lib.beijing(1),
+    day = new Date(date).getUTCDay() || 7
+  const available = Array.from({ length: 30 }, (_, i) => ({
+    sceneName: '北体兵乓球',
+    sceneUuid: 'table',
+    siteId: 'court-' + i,
+    sessionId: 'hidden-' + i,
+    court: '乒' + (i + 1),
+    mode: '包场',
+    date,
+    beginTime: i < 25 ? '17:00' : '19:00',
+    endTime: i < 25 ? '18:00' : '20:30',
+  }))
+  const data = { available, partial: true }
+  const courses = {
+    query: async () => ({
+      rows: [
+        {
+          title: '晚课',
+          actions: [],
+          course: { code: '123', seq: '01', name: '晚课', spans: [{ day, begin: 1140, end: 1210 }] },
+        },
+      ],
+    }),
+  }
+  const board = new lib.Board(courses, { query: async (q) => lib.project(q, data), change: async () => '' })
+  const tools = {}
+  lib.register(
+    {
+      on() {},
+      connection: { fetch: { register() {} } },
+      tools: {
+        register(t) {
+          tools[t.name] = t
+        },
+      },
+    },
+    board,
+  )
+  const ctx = { agent: {}, signal: AbortSignal.timeout(3000) }
+  const run = (q) => tools.one_thu_search.execute(q, ctx).then(JSON.parse)
+  const q = { area: 'sport', action: 'search', keyword: '乒乓球', date }
+  const mine = await run({ area: 'course', action: 'mine', semester: '2026-2027-1' })
+  assert.equal(mine.rows[0].ref, undefined)
+  const concise = await run({ ...q, summaryOnly: true })
+  assert.equal(concise.total, 30)
+  assert.equal(concise.date, date)
+  assert.equal(concise.rows, undefined)
+  assert.equal(board.refs.size, 0)
+  assert.match(concise.message, /不完整/)
+  assert.equal(concise.summary[0].times[1].courts.at(-1), '乒30')
+  assert.match(concise.summary[0].times[1].warning, /晚课/)
+  assert.doesNotMatch(JSON.stringify(concise), /hidden-|court-|"ref"/)
+  const full = await run(q)
+  assert.deepEqual(full.summary, concise.summary)
+  assert.ok(JSON.stringify(concise).length < JSON.stringify(full).length / 3)
+  assert.equal(board.refs.size, 25)
+  const exact = await run({ ...q, court: '乒30', start: '19:00' })
+  assert.equal(exact.rows.length, 1)
+  assert.deepEqual(exact.rows[0].actions, ['sport'])
+  const plan = await board.prepare(
+    ctx.agent,
+    { operation: 'sport', items: [{ ref: exact.rows[0].ref }] },
+    ctx.signal,
+  )
+  assert.match(plan.lines.join(' '), /晚课/)
+  assert.match(plan.lines.join(' '), /乒30/)
+  const panel = await board.read(ctx.agent, q, ctx.signal)
+  assert.equal(panel.rows.length, 30)
+  assert.match(panel.rows.at(-1).info, /撞课/)
+  await assert.rejects(run({ ...q, summaryOnly: true, page: 2 }), /summaryOnly/)
+  await assert.rejects(run({ ...q, summaryOnly: true, action: 'mine' }), /summaryOnly/)
+  data.lottery = [
+    {
+      sceneName: '北体',
+      plans: [{ lotteryUuid: 'draw', title: '抽签项目', dates: [{ date, unAvailableStatus: 0 }] }],
+    },
+  ]
+  const mixed = await run({ ...q, summaryOnly: true })
+  assert.equal(mixed.total, 31)
+  assert.equal(mixed.additional[0].title, '抽签项目')
+  assert.doesNotMatch(JSON.stringify(mixed), /"ref"/)
+})
+test('switching day refreshes the whole court list without loading the default day; auth still wins', async (t) => {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true })
+  t.after(() => browser.close())
+  const ctx = await browser.newContext({ offline: true, serviceWorkers: 'block' })
+  const day = lib.beijing(1),
+    next = lib.beijing(2)
+  const audit = await pingpong(ctx, day, true, [day, next])
+  const p = await ctx.newPage()
+  await p.goto(lib.sites.sport)
+  const run = (date) =>
+    lib.sportsPage(p, { area: 'sport', action: 'search', keyword: '乒乓球', date }, AbortSignal.timeout(7000))
+  const first = await run(day)
+  assert.ok(first.available.some((x) => x.court === '乒16' && x.beginTime.startsWith('19:') && !x.blocked))
+  audit.taken = true
+  audit.calls.length = 0
+  const changed = await run(next)
+  assert.equal(changed.partial, false)
+  assert.ok(changed.available.every((x) => x.date === next))
+  assert.ok(changed.available.some((x) => x.court === '乒16' && x.beginTime.startsWith('19:') && x.blocked))
+  assert.equal(audit.calls.length, 2)
+  assert.ok(audit.calls.every((x) => x.endsWith(next)))
+  await p.evaluate(() => {
+    document.body.insertAdjacentHTML('afterbegin', '<button>统一身份认证登录</button>')
+  })
+  await assert.rejects(run(day), /验证/)
+  assert.equal(audit.calls.length, 2)
+})
+test('drains independent court metadata and skips lottery reads on exact search', async () => {
+  const date = lib.beijing(1)
+  let pending = 0,
+    peak = 0,
+    fail = false,
+    switched = 0,
+    draws = 0
+  const portal = {
+    async json(_site, path) {
+      if (path.endsWith('/scene/list')) return { code: 0, data: [{ uuid: 'x', sceneName: '北体兵乓球' }] }
+      if (path.includes('lottery/scene')) {
+        draws++
+        return { code: 0, data: false }
+      }
+      if (path.endsWith('/current/page')) {
+        assert.equal(pending, 0)
+        return { code: 0, data: { records: [], total: 0 } }
+      }
+      if (fail && path.includes('devKind')) return { errorCode: '1130002' }
+      peak = Math.max(peak, ++pending)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      pending--
+      return { code: 0, data: path.includes('/scene/detail') ? { sceneUseType: 2 } : [] }
+    },
+    async readSports() {
+      switched++
+      assert.equal(pending, 0)
+      return { available: [], webOnly: true }
+    },
+  }
+  const venue = new lib.Reservations(portal)
+  const q = { area: 'sport', action: 'search', keyword: '乒乓球', date }
+  const s = AbortSignal.timeout(3000)
+  await venue.query({ ...q, court: '乒2' }, s)
+  assert.equal(draws, 0)
+  assert.equal(peak, 3)
+  await venue.query(q, s)
+  assert.equal(draws, 1)
+  fail = true
+  await venue.query(q, s)
+  assert.equal(switched, 1)
+  assert.equal(draws, 1)
+})

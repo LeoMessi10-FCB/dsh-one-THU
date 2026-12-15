@@ -32,26 +32,23 @@ const semester = z
   .regex(/^\d{4}-\d{4}-[123]$/)
   .refine((s) => +s.slice(0, 4) + 1 === +s.slice(5, 9))
 export const query = z.strictObject({
-  area,
-  action: z
-    .enum(['login', 'status', 'search', 'mine', 'drafts', 'lotteries', 'timetable', 'catalog'])
-    .describe(
-      'catalog 列体育场馆和校方服务入口，timetable 查询本科周课表，lotteries 查询本人的体育抽签报名和结果',
-    ),
-  semester: semester.optional().describe('本科选课必填，例如 2026-2027-1'),
-  by: z.enum(['kcm', 'teacher', 'kch']).optional().describe('课名、教师或课号'),
-  keyword: field.optional().describe('课程关键词、运动场景或研讨间类型'),
-  court: field.optional().describe('体育查询指定球台或场号，按官网名称精确匹配，如乒16'),
-  start: hm.optional().describe('体育场次开始时间，如 19:00'),
-  page: z.int().min(1).max(200).optional(),
-  date: day.optional().describe('查询场地时必填，北京日期 YYYY-MM-DD'),
+  area: area.describe('course选课 sport体育 space研讨间 seat自习座位 room活动室'),
+  action: z.enum(['login', 'status', 'search', 'mine', 'drafts', 'lotteries', 'timetable', 'catalog']),
+  semester: semester.optional().describe('选课学期如2026-2027-1'),
+  by: z.enum(['kcm', 'teacher', 'kch']).optional().describe('课名/教师/课号'),
+  keyword: field.optional().describe('课程或运动必填，也可筛房间'),
+  court: field.optional().describe('官网场号如乒16'),
+  start: hm.optional().describe('开场HH:mm'),
+  summaryOnly: z.boolean().optional().describe('按时段列场号，无ref，不翻页'),
+  page: z.int().min(1).max(200).optional().describe('课程或球场明细，从1起'),
+  date: day.optional().describe('场地search必填，北京YYYY-MM-DD'),
   library: z
     .enum(Object.keys(libraries) as [string, ...string[]])
     .optional()
-    .describe('座位馆号，35 北馆、64 西馆、89 文科、6 法律、19 美术、29 金融'),
-  available: z.boolean().optional(),
+    .describe('座位仅今明，35北馆/64西/89文科/6法律/19美术/29金融'),
+  available: z.boolean().optional().describe('只查有余量的课程'),
 })
-const ref = z.string().uuid().describe('刚查询到的目标 ref')
+const ref = z.string().uuid()
 export const mutation = z.strictObject({
   operation: z.enum(keys(operations)),
   items: z
@@ -60,14 +57,14 @@ export const mutation = z.strictObject({
     )
     .min(1)
     .max(12),
-  waitlist: z.boolean().optional().describe('仅选课，满员时允许候补，默认否'),
+  waitlist: z.boolean().optional().describe('选课候补，默认否'),
   start: hm.optional(),
   end: hm.optional(),
   members: z
     .array(z.string().regex(/^\d{5,16}$/))
     .max(30)
     .optional()
-    .describe('研讨间其他成员学号，不含本人'),
+    .describe('研讨间其他成员学号'),
   organizer: field.optional(),
   participants: z.int().positive().max(1000).optional(),
   subject: field.optional(),

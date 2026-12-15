@@ -1,16 +1,30 @@
 /** A local, offline replica of the two menu columns and the scrolling court list. */
-export async function pingpong(ctx, day, demo = false) {
+export async function pingpong(ctx, day, demo = false, calendar = []) {
   const audit = { calls: [], taken: false, swapped: false, failNext: false, denied: false }
   const body = `
-  <button onclick="this.remove()">统一身份认证登录</button><main></main>
+  ${calendar.length ? '<button>个人中心</button>' : '<button onclick="this.remove()">统一身份认证登录</button>'}<main></main>
   <script>
     const root = document.querySelector('main')
     function render(){
       if(location.hash.startsWith('#/reserveList')){
         root.innerHTML='<div class="date-item">今天</div><div style="height:120px;overflow-y:auto" class="sitePicture-container"></div>'
         const list=root.lastElementChild
+        const days=${JSON.stringify(calendar)}
+        let selected=days[0]
+        for(const date of days){
+          const button=document.createElement('button')
+          button.textContent=date.slice(5).replace('-','.')
+          button.className='date-item'
+          button.onclick=()=>{
+            if(date===selected)return
+            selected=date
+            list.replaceChildren()
+            load(1)
+          }
+          root.insertBefore(button,list)
+        }
         async function load(n){
-          const r=await fetch('/venue/site/api/reserve/current/page?n='+n)
+          const r=await fetch('/venue/site/api/reserve/current/page?n='+n+(selected?'&date='+selected:''))
           const {data}=await r.json()
           for(const c of data.records)list.insertAdjacentHTML('beforeend','<section style="height:90px"><b>'+c.siteName+'</b><button onclick="fetch(\\'/never\\')">19:00~20:30</button></section>')
           if(n===1)list.onscroll=()=>{if(list.scrollTop+list.clientHeight>=list.scrollHeight-2){list.onscroll=null;load(2)}}
@@ -45,6 +59,7 @@ export async function pingpong(ctx, day, demo = false) {
       return route.abort('failed')
     }
     if (url.pathname.endsWith('/current/page')) {
+      const selected = url.searchParams.get('date') || day
       const second = url.searchParams.get('n') === '2'
       if (second && audit.failNext) return route.abort('failed')
       const records = Array.from({ length: second ? 7 : 9 }, (_, i) => {
@@ -56,7 +71,7 @@ export async function pingpong(ctx, day, demo = false) {
           sessionVo: [
             ...(demo
               ? ['17:00', '20:30'].map((beginTime, i) => ({
-                  beginDate: day,
+                  beginDate: selected,
                   beginTime,
                   endTime: i ? '22:00' : '19:00',
                   uuid: 'demo-' + n + '-' + i,
@@ -67,7 +82,7 @@ export async function pingpong(ctx, day, demo = false) {
                 }))
               : []),
             {
-              beginDate: day,
+              beginDate: selected,
               beginTime: '19:00:00',
               endTime: '20:30:00',
               uuid: 'session-' + n + (audit.swapped && n === 16 ? '-replacement' : ''),

@@ -18,26 +18,26 @@ export const campusQuery = z.strictObject({
     'buildings',
     'classrooms',
   ]),
-  date: day.optional().describe('agenda 起始日期，展示七天'),
+  date: day.optional().describe('agenda七天起始YYYY-MM-DD'),
   courseId: z
     .string()
     .regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,89}$/)
     .optional()
-    .describe('courses 返回的课程 ID，查作业、公告、课件时必填'),
-  rain: z.boolean().optional().describe('日程加上雨课堂作业'),
-  oj: z.boolean().optional().describe('日程加上 OJ 作业'),
+    .describe('homework/notices/files用courses返回值'),
+  rain: z.boolean().optional().describe('日程含雨课堂'),
+  oj: z.boolean().optional().describe('日程含OJ'),
   building: z
     .string()
     .min(1)
     .max(64)
     .regex(/^[\p{L}\p{N} ().（）_-]+$/u)
     .optional()
-    .describe('buildings 返回的教学楼查询名'),
-  week: z.int().min(1).max(60).optional().describe('教学周，查空教室需提供'),
-  weekday: z.int().min(1).max(7).optional().describe('周一到周日对应 1–7'),
-  period: z.int().min(1).max(6).optional().describe('第几大节'),
+    .describe('空教室用buildings查询名'),
+  week: z.int().min(1).max(60).optional().describe('空教室必填教学周'),
+  weekday: z.int().min(1).max(7).optional().describe('周一至日1–7'),
+  period: z.int().min(1).max(6).optional().describe('大节1–6'),
   threshold: z.number().min(0).max(99999).optional().describe('校园卡预警线，元'),
-  page: z.int().min(1).max(100).optional(),
+  page: z.int().min(1).max(100).optional().describe('新闻页码'),
 })
 export type CampusQuery = z.infer<typeof campusQuery>
 type Op = Exclude<CampusQuery['topic'], 'agenda'> | 'schedule' | 'pending'

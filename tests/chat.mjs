@@ -1,7 +1,7 @@
 import { chromium } from 'playwright'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { appendFile } from 'node:fs/promises'
+import { appendFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
 
@@ -61,15 +61,27 @@ Portal.prototype.json=async function(site,path,signal,options={}){
     )
     if (tools.includes('one_thu_search')) {
       if (pingpong) {
-        if (results.length < 2) {
+        const definitions = data.tools.filter((t) => t.name.startsWith('one_thu_'))
+        const search = definitions.find((t) => t.name === 'one_thu_search')
+        if (!results.length) await writeFile('.smoke/venue-wire-tools.json', JSON.stringify(definitions))
+        const broad = { area: 'sport', action: 'search', keyword: '乒乓球', date: day }
+        if (results.length < 3) {
           name = 'one_thu_search'
-          input = results.length
-            ? { area: 'sport', action: 'search', keyword: '乒乓球', date: day }
-            : { area: 'course', action: 'login' }
+          input = [{ area: 'course', action: 'login' }, { ...broad, summaryOnly: true }, broad][
+            results.length
+          ]
         } else {
-          text = ['北体兵乓球', '乒2', '乒16', '19:00', day].every((v) => result.includes(v))
-            ? '乒乓球场次已核对'
-            : '乒乓球测试失败'
+          const summary = JSON.stringify(results[1].content)
+          const hasBoth = (s) => ['北体兵乓球', '乒2', '乒16', '19:00', day].every((v) => s.includes(v))
+          const ref = /[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}/i
+          text =
+            search.input_schema?.properties?.summaryOnly?.type === 'boolean' &&
+            hasBoth(summary) &&
+            !ref.test(summary) &&
+            hasBoth(result) &&
+            ref.test(result)
+              ? '乒乓球场次已核对'
+              : '乒乓球测试失败'
           if (text.endsWith('失败')) console.log('Offline result', result.slice(0, 170))
         }
       } else if (!results.length) {

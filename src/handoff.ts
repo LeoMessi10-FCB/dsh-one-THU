@@ -103,11 +103,16 @@ export async function enterService(site: Site, page: Page, origin: string, signa
         ? page.locator('input[type="button"][value*="登"],input[type="submit"][value*="登"]')
         : page.locator('a').filter({ hasText: /^\s*登\s*录\s*$/ })
   const button = entry.filter({ visible: true })
-  if (site === 'sport')
+  if (site === 'sport') {
+    // A signed-in header does not render the login button. The API and
+    // page still independently enforce authorization after this wait.
     await button
+      .or(page.getByText('个人中心', { exact: true }).filter({ visible: true }))
       .first()
-      .waitFor({ timeout: 3000 })
+      .waitFor({ timeout: 3000, signal })
       .catch(() => {})
+  }
+  signal.throwIfAborted()
   if (
     !here() ||
     (await button.count()) !== 1 ||

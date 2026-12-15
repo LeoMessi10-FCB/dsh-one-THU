@@ -58,8 +58,12 @@ async function readData(
     .waitForResponse((r) => own.has(r.request()), { timeout: 10500, signal })
     .catch(() => null)
   try {
-    await trigger()
+    const triggered = await trigger()
     if (more) {
+      if (triggered === false) {
+        await verify(page, s)
+        return null
+      }
       const timer = setTimeout(() => start(false), 1100)
       try {
         if (!(await started)) {
@@ -209,6 +213,7 @@ async function catalog(page: Page, s: AbortSignal) {
   return { groups, entries, partial }
 }
 export async function openSportService(page: Page, id: SportService, s: AbortSignal) {
+  lastScene.delete(page)
   await homePage(page, s)
   const title = sportServices[id]
   check(title && services.includes(id), '未知的体育服务。')
@@ -275,7 +280,10 @@ async function options(page: Page, keyword: string, s: AbortSignal) {
     .waitForFunction(
       ({ sel, label }) =>
         [...document.querySelectorAll<HTMLElement>(sel)].some(
-          (e) => e.offsetHeight && e.innerText.trim() !== label && e.innerText.includes(label),
+          (e) =>
+            e.offsetHeight &&
+            e.innerText.trim() !== label &&
+            e.innerText.replaceAll('兵乓', '乒乓').includes(label.replaceAll('兵乓', '乒乓')),
         ),
       { sel: scenes, label: category },
       { timeout: 1400, signal: s },
@@ -390,6 +398,7 @@ async function courtPages(page: Page, first: any, uuid: string, date: string, na
             }
             return false
           })
+          return scrolled
         },
         s,
         true,
@@ -424,7 +433,23 @@ async function slots(page: Page, name: string, date: string, s: AbortSignal, exp
         .and(page.getByText(name, { exact: true }))
     : byName(page, name)
   check((await target.count()) === 1, menuChanged)
-  let data = await readData(page, slotsPaths, () => target.click({ timeout: 4000, signal: s }), s)
+  const data = await readData(page, slotsPaths, () => target.click({ timeout: 4000, signal: s }), s)
+  return readDate(page, name, date, s, data, expected)
+}
+
+const dateChoice = (page: Page, date: string) => {
+  const [month, day] = date.slice(5).split('-').map(Number)
+  const pattern = new RegExp('(?:^|[^0-9])0?' + month + '[./月-]0?' + day + '(?:[^0-9]|$)')
+  return page.locator('.date-item').filter({ hasText: pattern, visible: true })
+}
+async function readDate(
+  page: Page,
+  name: string,
+  date: string,
+  s: AbortSignal,
+  data: any,
+  expected?: string,
+) {
   // A list response arrives before the school's date switch is enabled.
   // The page silently ignores clicks until the filter and court loaders clear.
   const busy = page
@@ -445,12 +470,13 @@ async function slots(page: Page, name: string, date: string, s: AbortSignal, exp
       ? value.groupReserveVos.some((g: Data) => onDay(g.currentDate, date))
       : list(value).some((c) => c.sessionVo?.some((t: Data) => onDay(t.beginDate, date)))
   if (
-    !covers(data) &&
-    (date !== beijing() || Array.isArray(data.groupReserveVos) || list(data).some((c) => c.sessionVo?.length))
+    data === undefined ||
+    (!covers(data) &&
+      (date !== beijing() ||
+        Array.isArray(data.groupReserveVos) ||
+        list(data).some((c) => c.sessionVo?.length)))
   ) {
-    const [month, day] = date.slice(5).split('-').map(Number)
-    const pattern = new RegExp('(?:^|[^0-9])0?' + month + '[./月-]0?' + day + '(?:[^0-9]|$)')
-    const choice = page.locator('.date-item').filter({ hasText: pattern, visible: true })
+    const choice = dateChoice(page, date)
     await choice
       .first()
       .waitFor({ timeout: 4000, signal: s })
@@ -483,6 +509,7 @@ export async function openSport(
   s: AbortSignal,
   expected?: CourtTarget,
 ) {
+  lastScene.delete(page)
   const choices = await options(page, title, s)
   check(choices.includes(title), wrongScene)
   const latest = await slots(page, title, date, s, id)
@@ -552,7 +579,13 @@ export async function openSport(
   check(scene(page) === id, wrongScene)
 }
 
+// Reuse navigation, never availability. Only the last single-venue search can
+// switch days in place. Same-day refresh and all action checks re-enter via the menu.
+type LastScene = { keyword: string; name: string; uuid: string; date: string; url: string; expires: number }
+const lastScene = new WeakMap<Page, LastScene>()
 export async function sportsPage(page: Page, q: Query, s: AbortSignal) {
+  const last = lastScene.get(page)
+  lastScene.delete(page)
   if (q.action === 'catalog') return catalog(page, s)
   if (q.action === 'mine' || q.action === 'lotteries') {
     const openPersonal = () =>
@@ -608,6 +641,23 @@ export async function sportsPage(page: Page, q: Query, s: AbortSignal) {
     }
   }
   check(q.action === 'search' && q.keyword && q.date, '请提供运动名称和日期。')
+  const keyword = normalizeSport(q.keyword)
+  if (
+    last &&
+    last.expires > Date.now() &&
+    last.url === page.url() &&
+    last.date !== q.date &&
+    (last.keyword === keyword || normalizeSport(last.name) === keyword) &&
+    (await dateChoice(page, q.date).count()) === 1 &&
+    !(await dateChoice(page, q.date)
+      .evaluate((e) => e.matches('.active,.selected,[aria-selected="true"]'))
+      .catch(() => true))
+  ) {
+    await verify(page, s)
+    const result = await readDate(page, last.name, q.date, s, undefined, last.uuid)
+    if (!result.partial) lastScene.set(page, { ...last, date: q.date, url: page.url() })
+    return { available: result.items, errors: [], partial: result.partial, webOnly: true }
+  }
   const choices = await options(page, q.keyword, s)
   const available: Slot[] = [],
     errors: string[] = []
@@ -619,6 +669,22 @@ export async function sportsPage(page: Page, q: Query, s: AbortSignal) {
       if (i) await options(page, name, s)
       const result = await slots(page, name, q.date, s)
       available.push(...result.items)
+      if (
+        choices.length === 1 &&
+        !result.partial &&
+        result.items.some((t) => t.court) &&
+        new URL(page.url()).hash.startsWith('#/reserveList') &&
+        result.items[0].sceneUuid === scene(page)
+      ) {
+        lastScene.set(page, {
+          keyword,
+          name,
+          date: q.date,
+          uuid: scene(page),
+          url: page.url(),
+          expires: Date.now() + 60000,
+        })
+      }
       partial ||= result.partial
       complete++
     } catch (e) {

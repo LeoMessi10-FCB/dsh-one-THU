@@ -51,6 +51,7 @@
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node --test --test-concurrency=1 tests/*.test.mjs",
+    "benchmark:venues": "node tests/venue-benchmark.mjs",
     "benchmark": "npm run build && node --expose-gc tests/benchmark.mjs",
     "smoke": "node tests/smoke.mjs",
     "chat": "node tests/smoke.mjs --chat",

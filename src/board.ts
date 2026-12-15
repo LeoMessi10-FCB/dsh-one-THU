@@ -25,15 +25,38 @@ const clean = (s: string) => s.replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g,
 
 // Only mint capabilities for rows actually delivered to the caller. The chat
 // summary still covers all courts, without keeping the other targets alive.
-function chatPage(options: Option[], { grids, ...rest }: Result, page = 1) {
+function chatPage(options: Option[], { grids, ...rest }: Result, q: Query, schedule?: Schedule) {
+  const page = q.page ?? 1
+  const summary = grids?.map((g) => courtSummary(g, options, q.date, schedule))
+  const date = q.date
+  if (q.summaryOnly) {
+    // Keep draws / timed entry alongside the courts, without creating action targets.
+    const others = options.filter((o) => !o.row.court)
+    const additional = others.slice(0, 25).map(({ row }) => ({
+      title: row.title,
+      detail: row.detail,
+      info: row.info,
+      started: row.started || undefined,
+      warning: clashes(schedule, date, row.start, row.end) || undefined,
+    }))
+    return {
+      result: {
+        ...rest,
+        date,
+        total: options.length,
+        summary,
+        additional: additional.length ? additional : undefined,
+        hint: others.length > additional.length ? '其他项目仅列前25条，请缩小范围。' : undefined,
+      },
+      visible: [],
+    }
+  }
   const total = options.length
   const offset = grids ? (page - 1) * 25 : 0
   const result = {
     ...rest,
     total,
-    ...(grids
-      ? { page, pages: Math.ceil(total / 25), summary: grids.map((g) => courtSummary(g, options)) }
-      : {}),
+    ...(grids ? { date, page, pages: Math.ceil(total / 25), summary } : {}),
     hint:
       total <= 25
         ? undefined
@@ -44,12 +67,17 @@ function chatPage(options: Option[], { grids, ...rest }: Result, page = 1) {
   return { result, visible: options.slice(offset, offset + 25) }
 }
 
-function courtSummary(grid: SportGrid, options: Option[]) {
-  const periods = new Map<string, { period: string; started?: boolean; courts: string[] }>()
+function courtSummary(grid: SportGrid, options: Option[], date?: string, schedule?: Schedule) {
+  const periods = new Map<string, { period: string; started?: boolean; warning?: string; courts: string[] }>()
   for (const { row } of options) {
     if (!row.court || row.title !== grid.title || row.mode !== grid.mode) continue
     const period = row.start + '–' + row.end
-    const time = periods.get(period) ?? { period, started: row.started || undefined, courts: [] }
+    const time = periods.get(period) ?? {
+      period,
+      started: row.started || undefined,
+      warning: clashes(schedule, date, row.start, row.end) || undefined,
+      courts: [],
+    }
     time.courts.push(row.court)
     periods.set(period, time)
   }
@@ -118,6 +146,12 @@ export class Board {
     check(q.action !== 'timetable' || q.area === 'course', '仅课程支持周课表。')
     check(q.action !== 'lotteries' || q.area === 'sport', '仅体育场馆支持抽签。')
     check(q.action !== 'drafts' || q.area === 'room', '仅活动室支持草稿。')
+    if (q.summaryOnly) {
+      check(
+        q.area === 'sport' && q.action === 'search' && (q.page ?? 1) === 1,
+        'summaryOnly仅用于体育空闲汇总，请省略page。',
+      )
+    }
     if (q.action === 'login') {
       const s = AbortSignal.any([signal, this.abort.signal])
       s.throwIfAborted()
@@ -167,13 +201,16 @@ export class Board {
       s.throwIfAborted()
       if (!options) return rest
       const { result, visible } =
-        view === 'chat' ? chatPage(options, rest, q.page) : { result: rest, visible: options }
+        view === 'chat'
+          ? chatPage(options, rest, q, this.schedules.get(owner))
+          : { result: rest, visible: options }
+      if (view === 'chat' && q.summaryOnly) return result
       const expires = Date.now() + 30 * 60000
       const rows = visible.map((o) => {
         const ref = randomUUID(),
           row = { ...o.row, ref }
         if (row.actions.length) this.refs.set(ref, { owner, q, option: { ...o, row: { ...row } }, expires })
-        if (q.area !== 'course' && q.action === 'search') {
+        if (q.area !== 'course' && q.action === 'search' && !(view === 'chat' && row.court)) {
           const warning = clashes(this.schedules.get(owner), q.date, row.start, row.end)
           if (warning) row.info += ' · ' + warning
         }

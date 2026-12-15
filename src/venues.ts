@@ -279,11 +279,22 @@ export class VenueAccess {
           })
           available.push(...groupSessions(many.parse(cross.groupReserveVos), q.date!, sceneUuid, sceneName))
         } else {
-          const devices = records(await this.sport('site/devKind/list?uuid=' + sceneUuid, s))
-          const buildings = records(
-            await this.sport('site/chooseByType?siteType=BUILDING&sceneUuid=' + sceneUuid, s),
+          // Independent read-only metadata for one scene. Drain all requests before
+          // switching to the official page or releasing the area's operation lock.
+          const metadata = await Promise.allSettled([
+            this.sport('site/devKind/list?uuid=' + sceneUuid, s),
+            this.sport('site/chooseByType?siteType=BUILDING&sceneUuid=' + sceneUuid, s),
+            this.sport('site/scene/detail?uuid=' + sceneUuid, s),
+          ])
+          s.throwIfAborted()
+          const failures = metadata.filter((r) => r.status === 'rejected')
+          if (failures.length)
+            throw (failures.find((r) => !(r.reason instanceof WebSportsRequired)) ?? failures[0]).reason
+          const [deviceList, buildingList, detail] = metadata.map((r) =>
+            r.status === 'fulfilled' ? r.value : undefined,
           )
-          const detail = await this.sport('site/scene/detail?uuid=' + sceneUuid, s)
+          const devices = records(deviceList),
+            buildings = records(buildingList)
           const mask = Number(detail.sceneUseType)
           const slots = await this.sport('reserve/current/page', s, {
             sceneUuid,
@@ -316,6 +327,8 @@ export class VenueAccess {
         if (e instanceof WebSportsRequired) throw e
         errors.push(sceneName)
       }
+      // Draws do not identify an exact court or start and are not shown for these filters.
+      if (q.court || q.start) continue
       try {
         if (!(await this.sport('lottery/scene?sceneUuid=' + sceneUuid, s))) continue
         const catalog = await this.sport('lottery/plans', s, {
