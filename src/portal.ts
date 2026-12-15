@@ -1,7 +1,8 @@
 import { chromium, type BrowserContext, type Browser, type Page } from 'playwright'
 import { enterService, requireUser, prompts } from './handoff.ts'
 import { BrowserProfile } from './browser-profile.ts'
-import { sportsPage, openSport } from './sports-page.ts'
+import type { SportService } from './shared.ts'
+import { sportsPage, openSport, openSportService, type CourtTarget } from './sports-page.ts'
 import type { Query } from './input.ts'
 import { check, Notice, type Settings } from './input.ts'
 
@@ -278,13 +279,53 @@ export class Portal {
   get sportsWebOnly() {
     return !!this.sportsWebTab && !this.sportsWebTab.isClosed()
   }
-  async readSports(q: Query, s: AbortSignal) {
+  async readSports(q: Query, s: AbortSignal, remember = true) {
     const page = await this.tab('sport', s)
-    this.sportsWebTab = page
-    return sportsPage(page, q, s)
+    if (remember) this.sportsWebTab = page
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await sportsPage(page, q, s)
+      } catch (e) {
+        s.throwIfAborted()
+        if (e instanceof Notice) throw e
+        check(!page.isClosed(), '体育页面已关闭，请重新查询。')
+        if (
+          !attempt &&
+          (q.action === 'search' || q.action === 'catalog') &&
+          e instanceof Error &&
+          /navigation|context was destroyed|detached|Timeout/i.test(e.message)
+        )
+          continue
+        throw new Notice('未能读取体育页面，请等场馆菜单加载完成后重新查询。')
+      }
+    }
   }
-  async openSport(id: string, title: string, date: string, start: string, end: string, s: AbortSignal) {
-    return openSport(await this.tab('sport', s), id, title, date, start, end, s)
+  // Handed-off tabs may contain the user's selection or a pending payment.
+  // Subsequent reads must use a fresh tab within the same signed-in context.
+  private async handOffSport(page: Page) {
+    const current = this.tabs.get('sport')
+    if (current && (await current) === page && this.tabs.get('sport') === current) {
+      this.tabs.delete('sport')
+      this.sportsWebTab = undefined
+    }
+  }
+  async openSportService(id: SportService, s: AbortSignal) {
+    const page = await this.tab('sport', s)
+    await openSportService(page, id, s)
+    await this.handOffSport(page)
+  }
+  async openSport(
+    id: string,
+    title: string,
+    date: string,
+    start: string,
+    end: string,
+    s: AbortSignal,
+    target?: CourtTarget,
+  ) {
+    const page = await this.tab('sport', s)
+    await openSport(page, id, title, date, start, end, s, target)
+    await this.handOffSport(page)
   }
   async reconnectSeat(signal: AbortSignal) {
     const page = await this.tab('seat', signal)

@@ -38,8 +38,9 @@ export function apply(ctx) {
   }))
 }`,
 )
+const pingpong = process.argv.includes('--pingpong')
 const chat = process.argv.includes('--chat')
-  ? await chatFixture(bundle, process.argv.includes('--sport'))
+  ? await chatFixture(bundle, process.argv.includes('--sport'), pingpong)
   : undefined
 await writeFile(
   join(dir, 'cordis.patch.yml'),
@@ -107,6 +108,35 @@ try {
     if (chat) await chat.exercise(page)
     await button('清华校园').click()
     await page.locator('.ot-panel').waitFor()
+    if (chat && pingpong) {
+      await button('体育场馆').click()
+      if (chat.tomorrow) await page.getByRole('button', { name: /明天/ }).first().click()
+      await button('场馆目录').click()
+      await button('北体兵乓球').click()
+      const court = button('北体兵乓球 乒16 19:00–20:30 可约')
+      await court.waitFor()
+      assert.equal(await button('北体兵乓球 乒1 19:00–20:30 不可选').isEnabled(), false)
+      await court.scrollIntoViewIfNeeded()
+      await page.locator('.ot-courts').screenshot({ path: '.smoke/courts.png' })
+      await button('按球台').click()
+      await court.click()
+      await button('核对详情').click()
+      await button('确认前往预约').waitFor()
+      assert.match(await page.locator('dialog[open]').innerText(), /乒16/)
+      await page.keyboard.press('Escape')
+      await button('按时间').click()
+      await page.setViewportSize({ width: 390, height: 810 })
+      await court.scrollIntoViewIfNeeded()
+      await delay(350)
+      await page.locator('.ot-courts').screenshot({ path: '.smoke/courts-mobile.png' })
+      assert.ok(await page.locator('.ot-panel').evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
+      await page.setViewportSize({ width: 1376, height: 840 })
+      await button('检查连接').click()
+      await button('退出').click()
+      await button('确认退出').click()
+      await button('校园登录').waitFor()
+      await button('本科选课').click()
+    }
     await page.screenshot({ path: '.smoke/desktop.png' })
     await button('检查连接').click()
     await page.getByText('校园尚未连接，请先点击「校园登录」。', { exact: true }).waitFor()
@@ -341,7 +371,7 @@ try {
   console.error(redact(String(e)).slice(0, 500))
   process.exitCode = 1
 } finally {
-  chat?.close()
+  await chat?.close()
   await browser?.close()
   if (child.exitCode === null && child.signalCode === null) {
     const done = once(child, 'exit')

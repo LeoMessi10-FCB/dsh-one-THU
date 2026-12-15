@@ -14,9 +14,10 @@ npm pack
 npm run smoke
 npm run chat
 npm run chat:sport
+npm run chat:pingpong
 ```
 
-`npm test` 先构建，再串行运行 `tests/*.test.mjs`。`npm pack` 会重新构建并生成 `dsh-one-thu-0.3.0.tgz`。最后三项读取当前版本的压缩包，改源码后要重新打包。若 DSH 位于其他路径，可将 `DSH_BIN` 设为当前 DSH 的 `lib/bin.js` 绝对路径。测试读取宿主版本并核对 `engines.dsh`。
+`npm test` 先构建，再串行运行 `tests/*.test.mjs`。`npm pack` 会重新构建并生成 `dsh-one-thu-0.4.0.tgz`。最后四项读取当前版本的压缩包，改源码后要重新打包。若 DSH 位于其他路径，可将 `DSH_BIN` 设为当前 DSH 的 `lib/bin.js` 绝对路径。测试读取宿主版本并核对 `engines.dsh`。
 
 ## 检查范围
 
@@ -25,6 +26,7 @@ npm run chat:sport
 | `tests/standalone.test.mjs` | 构建产物、运行依赖、统一登录提示与参数白名单 | 离线，无登录态 |
 | `tests/handoff.test.mjs` | 门户登录标记、补充验证、异步余额、座位重连上限、研讨间部分失败、体育网页只读查询 | 离线 Chrome 和合成响应 |
 | `tests/sports.test.mjs` | 已展开菜单、多馆、游泳、跨日期、回查余量、已满、停用日期、网页受限、迟到响应、拒绝与重复取消 | 无头 Chrome 的离线单页应用和合成订单 |
+| `tests/pingpong.test.mjs` | 首次请求失败、延迟子菜单、两批球台、场次换号、权限失败、目录入口、交接保留、网球跨页 | 离线 Chrome 与合成数据，校方按钮如被误点会触发测试失败 |
 | `tests/profile.test.mjs` | 主动启用保留登录、重启恢复、独占、确认退出清理、保护非插件目录 | 使用隔离的 DSH 数据目录和真实 Chrome 写入测试标记，不加载个人资料 |
 | `tests/courses.test.mjs` | 共享浏览器、学校跳转、授权失败、课程解析、选退课与改志愿、退出后旧确认失效 | 无头 Chrome 的离线上下文拦截所有请求，使用合成学校页面 |
 | `tests/core.test.mjs` | 跨会话隔离、过期、重复提交、部分失败、审批决策与注册接口 | 模拟 Host 决策、学校读写 |
@@ -33,12 +35,20 @@ npm run chat:sport
 | `npm run smoke` | 原样解包、真实 DSH Web 冷启动、工具目录、所有者路由、七个栏目、窄屏、主题、退出确认 | 仓库内临时 Web Profile。先验证实际未连接状态，再模拟面板操作与回执 |
 | `npm run chat` | 真实 DSH 对话、工具调用、删除审批卡和拒绝结果 | 使用回环模型和临时解包副本中的离线草稿，禁止向校方写入 |
 | `npm run chat:sport` | DSH 对话中查询体育预约，触发取消审批后拒绝，核对最终结果 | 回环模型与模拟订单，禁止访问真实场馆 |
+| `npm run chat:pingpong` | 对话查询乒乓球，侧栏选分馆、切换球台、检查确认预览并返回、检查窄屏 | 真实 DSH、回环模型、隔离临时浏览器。仅在解包副本替换浏览器启动，校方网址全部由本地测试响应接管 |
 
 本版在 Windows、Node 26.13.1 和上述 DSH 版本验证。安装包的 Web 和对话测试使用隔离环境，不依赖真实校园账户。
 
-测试生成的文件位于 `.smoke/`，不随插件发布。更新文档截图时使用 `smoke` 产生的 `desktop.png`、`agenda.png` 和 `chat` 产生的 `approval.png`，分别保存到 `docs/images/panel.png`、`docs/images/agenda.png` 和 `docs/images/approval.png`。确认只含测试数据，更新截图后重新打包。
+测试生成的文件位于 `.smoke/`，不随插件发布。更新文档截图时使用 `smoke` 产生的 `desktop.png`、`agenda.png` 和 `chat` 产生的 `approval.png`，分别保存到 `docs/images/panel.png`、`docs/images/agenda.png` 和 `docs/images/approval.png`。球台截图由 `chat:pingpong` 生成，将 `courts.png` 保存到 `docs/images/courts.png`。确认只含测试数据，更新截图后重新打包。
 
 ## 真实账户联调记录
+
+### 0.4.0 体育场馆与球台
+
+- 使用已授权的校园窗口，比对 2026-12-15 乒乓球侧栏结果和官网。侧栏旧版将同一时间的不同球台去重。官网北体乒乓球首屏有 9 张台，向下滚动可见乒1 至乒16，每张台有 5 个时间格。场地数、开放日期、具体余量均由官网决定。
+- 核对体育首页 11 个场地分类。另外逐个打开健身中心、体能训练和康复中心、训练与辅导课，确认其独立入口及须知。未点击时间格、接受条款、报名、预约、取消或付款。
+- 新版球台匹配和翻页、单次审批、跳转与高亮、交接后保留标签页使用合成数据验证。打包后在隔离 DSH Web 和本地模型中验证对话及桌面、窄屏视图，未接管正在使用的个人浏览器资料。真实对话原始报错未记录底层异常，离线可复现同一错误的一条路径为体育目录首次读取中断。
+- 实网回归时，对照校方相同日期的首张、末张球台以及一个同时可约多张台的时段。核对第二批加载失败时标出不完整，余量变化后不替换目标。涉及真实确认、提交、支付或取消时另行取得授权。
 
 ### 0.3.0 体育专项复测
 
@@ -86,5 +96,5 @@ npm run chat:sport
 - 改学校页面解析时，先用合成的正常、过期和缺字段样本覆盖变化。核对 `src/portal.ts` 的站点白名单、`src/handoff.ts` 的认证入口和 `src/sports-page.ts` 的体育页面选择器。严禁将原始错误页、会话内容或任意地址传到对话工具。
 - 改操作时同步维护 `shared.ts`、`input.ts`、`board.ts`、服务实现、面板、工具描述、负向测试和接口说明。新增写入须覆盖拒绝、状态变化、失效及重复确认的情况。
 - 升级 DSH 时核对本机 Host 和 UI 契约、审批返回值、精确路由权限及客户端加载行为，再更新 `engines.dsh` 并复测真实 Web 和对话。
-- 发布前同步包版本、锁文件、说明、变更记录和截图。运行 `npm pack --dry-run` 核对清单，再用 `tar -tzf .\dsh-one-thu-0.3.0.tgz` 确认只有两份构建入口、清单、图标、语言资源和公开文档。
+- 发布前同步包版本、锁文件、说明、变更记录和截图。运行 `npm pack --dry-run` 核对清单，再用 `tar -tzf .\dsh-one-thu-0.4.0.tgz` 确认只有两份构建入口、清单、图标、语言资源和公开文档。
 - 使用新进程加载目标 Web Profile 验证。不要将完整的宿主配置或含隐私信息的诊断内容贴进提交。保留上一可用版本便于恢复，回退包版本不会撤销学校记录。

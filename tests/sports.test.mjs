@@ -238,8 +238,10 @@ test('web sports walks multiple venues and delayed days, switches between orders
   await assert.rejects(read(search('甲馆羽毛球', lib.beijing(2))), /开放|日期/)
   for (let i = 0; i < 3; i++) {
     const q = await read(search('甲馆羽毛球', i === 1 ? lib.beijing() : date))
-    assert.equal(q.rows.length, 1)
-    assert.match(q.rows[0].detail, new RegExp(i === 1 ? lib.beijing() : date))
+    const ended = i === 1 && Date.now() >= Date.parse(lib.beijing() + 'T09:00:00+08:00')
+    assert.equal(q.rows.length, ended ? 0 : 1)
+    if (!ended) assert.match(q.rows[0].detail, new RegExp(i === 1 ? lib.beijing() : date))
+    assert.equal(await p.locator('#main').getAttribute('data-day'), i === 1 ? lib.beijing() : date)
   }
   const latest = await read(search('甲馆羽毛球'))
   const plan = () =>

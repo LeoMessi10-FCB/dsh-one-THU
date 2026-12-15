@@ -33,11 +33,15 @@ const semester = z
 export const query = z.strictObject({
   area,
   action: z
-    .enum(['login', 'status', 'search', 'mine', 'drafts', 'lotteries', 'timetable'])
-    .describe('timetable 查询本科周课表，lotteries 查询本人的体育抽签报名和结果'),
+    .enum(['login', 'status', 'search', 'mine', 'drafts', 'lotteries', 'timetable', 'catalog'])
+    .describe(
+      'catalog 列体育场馆和校方服务入口，timetable 查询本科周课表，lotteries 查询本人的体育抽签报名和结果',
+    ),
   semester: semester.optional().describe('本科选课必填，例如 2026-2027-1'),
   by: z.enum(['kcm', 'teacher', 'kch']).optional().describe('课名、教师或课号'),
   keyword: field.optional().describe('课程关键词、运动场景或研讨间类型'),
+  court: field.optional().describe('体育查询指定球台或场号，按官网名称精确匹配，如乒16'),
+  start: hm.optional().describe('体育场次开始时间，如 19:00'),
   page: z.int().min(1).max(200).optional(),
   date: day.optional().describe('查询场地时必填，北京日期 YYYY-MM-DD'),
   library: z

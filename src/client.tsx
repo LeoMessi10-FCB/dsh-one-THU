@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react'
 import css from './panel.css'
+import { SportDirectory, CourtBoard } from './sport-panel.tsx'
 import { Services } from './services.tsx'
 import type { CampusResult } from './shared.ts'
 import {
@@ -79,17 +80,18 @@ function Gate() {
 
 type ModalState = { op: Op; row?: Row; plan?: Result }
 type Draft = { row: Row; flag: Flag; rank: number }
-type Mode = 'search' | 'mine' | 'drafts' | 'lotteries' | 'timetable'
+type Mode = 'catalog' | 'search' | 'mine' | 'drafts' | 'lotteries' | 'timetable'
 const tips = {
   course: '点击上方「校园登录」完成统一认证并保留窗口。选课前可核对课序号、志愿和时间冲突。',
-  sport: '按运动或场馆名称搜索。请在学校页面核对场地、验证和付款。抽签、取消等操作以当前记录开放的选项为准。',
+  sport:
+    '在「场馆目录」选择分馆，或直接搜索。乒乓球等项目可按场地和时间查看。健身团课、体能训练和辅导课从目录前往校方办理。',
   seat: '查看今天或明天的空座，选择阅览区后在学校座位图上本人选座。',
   space: '按房间类型查找空闲时段，留空可查全部。提交时请填写除本人以外的成员学号。',
   room: '学校开放网页授权时可查询、申请。C 楼及南区活动室未开放网页授权时，请按校方指引在「学生清华」小程序内办理。',
 }
 const examples = {
   course: ['微积分', '线性代数', '程序设计', '大学英语'],
-  sport: ['羽毛球', '游泳', '网球', '乒乓球'],
+  sport: ['乒乓球', '羽毛球', '网球', '游泳', '篮球', '台球', '壁球', '匹克球', '冰雪中心', '操房', '荣誉室'],
   space: ['研讨间', '单人间', '双人舱'],
   room: ['C200'],
   seat: [],
@@ -166,7 +168,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
     : area === 'room'
       ? ['search', 'mine', 'drafts']
       : area === 'sport'
-        ? ['search', 'mine', 'lotteries']
+        ? ['search', 'catalog', 'mine', 'lotteries']
         : ['search', 'mine']
   const empty = () => {
     setResults(undefined)
@@ -197,7 +199,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
       lock.current = false
     }
   }
-  function read(action: Mode, p = 1) {
+  function read(action: Mode, p = 1, keyword = key) {
     empty()
     setMode(action)
     void act('正在查询…', async () => {
@@ -207,7 +209,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
         ...(course ? { semester: sem } : { date }),
         ...(action === 'search'
           ? {
-              ...(key.trim() ? { keyword: key.trim() } : {}),
+              ...(keyword.trim() ? { keyword: keyword.trim() } : {}),
               ...(course ? { by, page: p, available } : {}),
               ...(area === 'seat' ? { library: lib } : {}),
             }
@@ -284,7 +286,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
     setModal(undefined)
     setFields({})
     void act(
-      op === 'sport' || op === 'open'
+      op === 'sport' || op === 'open' || op === 'guide'
         ? '请在校园窗口中核对信息，完成后保留窗口。'
         : '正在执行，请勿重复提交…',
       async () => {
@@ -324,7 +326,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
       </div>
       <fieldset disabled={!!loading}>
         <div className="ot-row ot-modes">
-          <div className="ot-row ot-seg">
+          <div className={area === 'sport' ? 'ot-row ot-seg ot-sport-modes' : 'ot-row ot-seg'}>
             {tabs.map((t) => (
               <button
                 key={t}
@@ -340,18 +342,31 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
                   ? course
                     ? '查找课程'
                     : '查空闲'
-                  : t === 'mine'
-                    ? course
-                      ? '已选课程'
-                      : '我的预约'
-                    : t === 'timetable'
-                      ? '周课表'
-                      : t === 'lotteries'
-                        ? '抽签记录'
-                        : '草稿箱'}
+                  : t === 'catalog'
+                    ? '场馆目录'
+                    : t === 'mine'
+                      ? course
+                        ? '已选课程'
+                        : '我的预约'
+                      : t === 'timetable'
+                        ? '周课表'
+                        : t === 'lotteries'
+                          ? '抽签记录'
+                          : '草稿箱'}
               </button>
             ))}
           </div>
+          {mode === 'catalog' && (
+            <label className="ot-row">
+              查询日期
+              <input
+                type="date"
+                min={beijing()}
+                value={date}
+                onChange={(e) => setDate(e.target.value || beijing())}
+              />
+            </label>
+          )}
           {course && (
             <select
               aria-label="学期"
@@ -476,7 +491,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
                     {course ? '查课' : '查询空闲'}
                   </button>
                 </div>
-                <div className="ot-row ot-quick">
+                <div className={'ot-row ot-quick' + (area === 'sport' ? ' ot-sport-quick' : '')}>
                   {course && (
                     <label className="ot-row">
                       <input
@@ -496,6 +511,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
                         className="ot-text"
                         type="button"
                         key={k}
+                        aria-pressed={area === 'sport' ? key === k : undefined}
                         onClick={() => {
                           empty()
                           setKey(k)
@@ -519,8 +535,12 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
                 {receipt.lines?.map((l, i) => (
                   <p key={i}>{l}</p>
                 ))}
-                <button onClick={() => read(mode === 'drafts' || mode === 'lotteries' ? mode : 'mine')}>
-                  查看最新记录
+                <button
+                  onClick={() =>
+                    read(mode === 'drafts' || mode === 'lotteries' || mode === 'catalog' ? mode : 'mine')
+                  }
+                >
+                  {mode === 'catalog' ? '返回场馆目录' : '查看最新记录'}
                   <Icon name="arrow" />
                 </button>
               </div>
@@ -570,42 +590,73 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
             {results?.rows && (
               <>
                 <div className="ot-row ot-count">
-                  <span>{results.rows.length ? '共 ' + results.rows.length + ' 条' : '未查到匹配记录'}</span>
+                  <span>
+                    {mode === 'catalog'
+                      ? (results.catalog?.length ?? 0) +
+                        ' 个项目 · ' +
+                        (results.catalog?.reduce((n, g) => n + g.venues.length, 0) ?? 0) +
+                        ' 个分馆入口'
+                      : results.grids
+                        ? results.rows.length + ' 个可选场次'
+                        : results.rows.length
+                          ? '共 ' + results.rows.length + ' 条'
+                          : '未查到匹配记录'}
+                  </span>
                   <button className="ot-text" onClick={() => read(mode, page)}>
                     <Icon name="refresh" size={14} />
                     刷新
                   </button>
                 </div>
-                {results.rows.map((row) => (
-                  <article key={row.ref} className="ot-row">
-                    <div>
-                      <b>{row.title}</b>
-                      <p>{row.detail}</p>
-                      <small>{row.info}</small>
-                    </div>
-                    <div className="ot-row">
-                      {row.actions.map((op) => {
-                        const added =
-                          op === 'enroll' && draft.some((d) => d.row.course!.code === row.course!.code)
-                        return (
-                          <button
-                            key={op}
-                            disabled={!!added || (op === 'enroll' && draft.length >= 12)}
-                            onClick={() => (op === 'enroll' ? add(row) : open(op, row))}
-                          >
-                            {added
-                              ? '已加入'
-                              : op === 'enroll'
-                                ? '加入清单'
-                                : op === 'reserve'
-                                  ? '预约'
-                                  : operations[op]}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </article>
+                {results.catalog && (
+                  <SportDirectory
+                    catalog={results.catalog}
+                    select={(name) => {
+                      setKey(name)
+                      read('search', 1, name)
+                    }}
+                  />
+                )}
+                {results.grids?.map((g) => (
+                  <CourtBoard
+                    key={JSON.stringify([g.title, g.mode])}
+                    grid={g}
+                    rows={results.rows!}
+                    date={date}
+                    select={(row) => open('sport', row)}
+                  />
                 ))}
+                {results.rows
+                  .filter((row) => !row.court)
+                  .map((row) => (
+                    <article key={row.ref} className="ot-row">
+                      <div>
+                        <b>{row.title}</b>
+                        <p>{row.detail}</p>
+                        <small>{row.info}</small>
+                      </div>
+                      <div className="ot-row">
+                        {row.actions.map((op) => {
+                          const added =
+                            op === 'enroll' && draft.some((d) => d.row.course!.code === row.course!.code)
+                          return (
+                            <button
+                              key={op}
+                              disabled={!!added || (op === 'enroll' && draft.length >= 12)}
+                              onClick={() => (op === 'enroll' ? add(row) : open(op, row))}
+                            >
+                              {added
+                                ? '已加入'
+                                : op === 'enroll'
+                                  ? '加入清单'
+                                  : op === 'reserve'
+                                    ? '预约'
+                                    : operations[op]}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </article>
+                  ))}
                 {course && search && (results.pages ?? 0) > 1 && (
                   <div className="ot-row ot-pages">
                     <button disabled={page === 1} onClick={() => read('search', page - 1)}>

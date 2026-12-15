@@ -1,7 +1,16 @@
 import { VenueAccess } from './venues.ts'
 import type { Portal } from './portal.ts'
 import { z } from 'zod'
-import { beijing, type Op, type Row, type Result } from './shared.ts'
+import type { CourtTarget } from './sports-page.ts'
+import {
+  beijing,
+  sportServices,
+  type SportGrid,
+  type SportService,
+  type Op,
+  type Row,
+  type Result,
+} from './shared.ts'
 import { check, day, hm, type Query, type Change } from './input.ts'
 
 const safeId = z
@@ -27,6 +36,8 @@ const dateTime = (v: unknown) => {
 const windows = (start: unknown, end: unknown) => dateTime(start) + ' – ' + dateTime(end)
 export type Option = {
   row: Row
+  service?: SportService
+  target?: CourtTarget
   id: string
   kind?: string
   min?: number
@@ -59,6 +70,33 @@ function entry(
 export function project(q: Query, data: any): Search {
   const options: Option[] = []
   let message: string | undefined
+  const grids = new Map<string, SportGrid>()
+  if (q.area === 'sport' && (q.action === 'catalog' || Array.isArray(data.groups))) {
+    const catalog = list
+      .parse(data.groups)
+      .map((group) => ({ category: label.parse(group.category), venues: z.array(label).parse(group.venues) }))
+    for (const service of Object.keys(sportServices) as SportService[]) {
+      if (!data.entries?.includes(service)) continue
+      const detail = {
+        gym: '预约团课、付费团课',
+        recovery: '体能训练与康复项目',
+        training: '训练项目与辅导课报名',
+      }[service]
+      options.push({
+        ...entry(service, sportServices[service], detail, '须知及报名由本人在校方页面办理', ['guide']),
+        service,
+      })
+    }
+    return {
+      options,
+      catalog,
+      message: data.partial
+        ? '部分场馆菜单未加载，请刷新目录。'
+        : !catalog.length && !options.length
+          ? '校方当前没有显示该入口。'
+          : undefined,
+    }
+  }
   if (q.action === 'lotteries') {
     for (const o of list.parse(data.mine)) {
       const info = o.lotteryDraw ? (o.winLottery ? '已中签 · 缴费期限 ' + o.paymentTime : '未中签') : '待出签'
@@ -139,25 +177,69 @@ export function project(q: Query, data: any): Search {
       if (q.action === 'mine') message = '活动室接口列出申请中和被拒绝的记录。'
     }
   } else if (q.area === 'sport') {
-    const seen = new Set()
+    const seen = new Set<string>()
+    const identities = new Map<string, string>()
+    const now = Date.now()
     for (const s of list.parse(data.available)) {
       if (s.date !== q.date) continue
       const start = time.parse(s.beginTime),
         end = time.parse(s.endTime)
-      const key = [s.sceneUuid, start, end].join('/')
+      const title = label.parse(s.sceneName)
+      const court = s.court == null ? undefined : label.parse(s.court)
+      const mode = s.mode ? label.parse(s.mode) : ''
+      if ((q.court && court !== q.court) || (q.start && q.start !== start)) continue
+      const target: CourtTarget = {
+        court,
+        mode,
+        siteId: s.siteId == null ? undefined : safeId.parse(s.siteId),
+        sessionId: s.sessionId == null ? undefined : safeId.parse(s.sessionId),
+      }
+      if (court) {
+        const group = JSON.stringify([title, mode])
+        const grid: SportGrid = grids.get(group) ?? { title, mode, courts: [], periods: [] }
+        const key = JSON.stringify([group, court])
+        const identity = JSON.stringify([s.sceneUuid, target.siteId])
+        check(
+          !identities.has(key) || identities.get(key) === identity,
+          '同名场地无法唯一识别，请在校方页面核对。',
+        )
+        identities.set(key, identity)
+        if (!grid.courts.includes(court)) grid.courts.push(court)
+        const period = start + '–' + end
+        if (!grid.periods.includes(period)) grid.periods.push(period)
+        grids.set(group, grid)
+      }
+      if (s.blocked || start >= end || Date.parse(q.date + 'T' + end + ':00+08:00') <= now) continue
+      const key = JSON.stringify([s.sceneUuid, mode, court, start, end])
       if (seen.has(key)) continue
       seen.add(key)
-      options.push(
-        entry(
+      const started = Date.parse(q.date + 'T' + start + ':00+08:00') <= now
+      const info = [
+        mode,
+        started ? '已开始，请在官网核对能否入场' : '',
+        court ? '请本人在校方页面选场' : '具体场地和费用以校方页面为准',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+      options.push({
+        ...entry(
           s.sceneUuid,
-          s.sceneName,
-          q.date + ' · ' + start + ' – ' + end,
-          '在学校页面核对场地和费用',
+          title,
+          q.date + ' · ' + start + ' – ' + end + (court ? ' · ' + court : ''),
+          info,
           ['sport'],
-          { start, end },
+          { start, end, court, mode, started },
         ),
-      )
+        target,
+      })
     }
+    options.sort(
+      (a, b) =>
+        Number(a.row.started) - Number(b.row.started) ||
+        a.row.start!.localeCompare(b.row.start!) ||
+        a.row.title.localeCompare(b.row.title, 'zh-CN') ||
+        (a.row.court ?? '').localeCompare(b.row.court ?? '', 'zh-CN', { numeric: true }),
+    )
     for (const l of list.parse(data.lottery ?? []))
       for (const p of list.parse(l.plans)) {
         if (list.parse(p.dates).some((d) => d.date === q.date && d.unAvailableStatus === 0)) {
@@ -180,8 +262,7 @@ export function project(q: Query, data: any): Search {
       message =
         (missing.length ? missing.join('、') + ' 未能完整加载。' : '部分场馆查询失败。') + '结果可能不完整。'
     } else if (!options.length && !data.partial) message = '所查日期暂无可预约时段。'
-    if (data.webOnly)
-      message = (message ?? '') + '当前为学校页面的普通时段，抽签请查看「抽签记录」或校方公告。'
+    if (data.webOnly) message = (message ?? '') + '仅列校方页面的普通时段，抽签请查看「抽签记录」。'
   } else if (q.area === 'seat') {
     for (const lib of list.parse(data.libraries))
       for (const f of list.parse(lib.floors))
@@ -241,11 +322,13 @@ export function project(q: Query, data: any): Search {
     message =
       (message ?? '') +
       (q.action === 'search'
-        ? '结果仅展示部分匹配项，请输入更具体的名称。'
+        ? q.area === 'sport'
+          ? '部分场馆或场地未加载，结果可能不完整。请按具体场馆重查。'
+          : '结果仅展示部分匹配项，请输入更具体的名称。'
         : '当前仅显示一页记录，请在学校页面查看其余记录。')
   if (q.area === 'space' && data.failed)
     message = data.failed + ' 类房间未返回可核对的时段，已显示其他类型的结果。'
-  return { options, message }
+  return { options, message, ...(grids.size ? { grids: [...grids.values()] } : {}) }
 }
 
 export class Reservations {

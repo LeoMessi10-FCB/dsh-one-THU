@@ -121,7 +121,7 @@ test('tool approval is one-shot and never accepted from arguments', async () => 
   await assert.rejects(board.read(owner, login, signal))
 })
 test('all four availability payloads become distinct actions', () => {
-  const date = beijing()
+  const date = beijing(1)
   const cases = [
     [
       'seat',

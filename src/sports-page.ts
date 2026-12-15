@@ -1,6 +1,6 @@
 import type { Page, Request } from 'playwright'
 import { check, Notice, type Query } from './input.ts'
-import { beijing } from './shared.ts'
+import { beijing, sportServices, type SportService } from './shared.ts'
 import { requireUser } from './handoff.ts'
 
 const home = 'https://www.sports.tsinghua.edu.cn/venue/#/home'
@@ -24,28 +24,61 @@ async function verify(page: Page, s: AbortSignal) {
 
 // Only observe requests started by the current navigation. A late response
 // from the previous query must not be mistaken for the newly selected day.
-async function readData(page: Page, paths: string[], trigger: () => Promise<unknown>, s: AbortSignal) {
+async function readData(
+  page: Page,
+  paths: string[],
+  trigger: () => Promise<unknown>,
+  s: AbortSignal,
+  more = false,
+) {
   await verify(page, s)
   const own = new Set<Request>()
+  let start!: (value: boolean) => void, failRead!: () => void
+  const started = new Promise<boolean>((resolve) => {
+    start = resolve
+  })
+  const failed = new Promise<null>((resolve) => {
+    failRead = () => resolve(null)
+  })
+  const fail = (r: Request) => {
+    if (own.has(r)) failRead()
+  }
   const track = (r: Request) => {
-    if (paths.some((path) => r.url().split('?')[0] === api + path)) own.add(r)
+    if (paths.some((path) => r.url().split('?')[0] === api + path)) {
+      own.add(r)
+      start(true)
+    }
   }
   const controller = new AbortController()
   const signal = AbortSignal.any([s, controller.signal])
   const error = paths === slotsPaths ? unavailable : '未能读取体育个人中心记录，请在校园窗口检查登录状态。'
   page.on('request', track)
+  page.on('requestfailed', fail)
   const pending = page
     .waitForResponse((r) => own.has(r.request()), { timeout: 10500, signal })
     .catch(() => null)
   try {
     await trigger()
-    const response = await pending
+    if (more) {
+      const timer = setTimeout(() => start(false), 1100)
+      try {
+        if (!(await started)) {
+          await verify(page, s)
+          return null
+        }
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+    const response = await Promise.race([pending, failed])
     await verify(page, s)
     if (response && [401, 403].includes(response.status())) return requireUser(page, 'sport')
     check(response && response.ok(), error)
     const payload = await response.json().catch(() => null)
     check(payload?.code === 0 && !payload.errorCode && payload.data != null, error)
     s.throwIfAborted()
+    if (paths === slotsPaths && Array.isArray(payload.data) && payload.total != null)
+      return { records: payload.data, total: payload.total }
     return payload.data
   } catch (e) {
     s.throwIfAborted()
@@ -55,12 +88,13 @@ async function readData(page: Page, paths: string[], trigger: () => Promise<unkn
   } finally {
     controller.abort()
     page.off('request', track)
+    page.off('requestfailed', fail)
   }
 }
 
 const names = (page: Page) => page.locator(scenes).filter({ visible: true })
 const byName = (page: Page, name: string) => names(page).and(page.getByText(name, { exact: true }))
-async function menu(page: Page, s: AbortSignal) {
+async function homePage(page: Page, s: AbortSignal) {
   s.throwIfAborted()
   if (page.url() !== 'about:blank') await verify(page, s)
   // Hash-only SPA navigation keeps outstanding work alive. If the last
@@ -86,6 +120,10 @@ async function menu(page: Page, s: AbortSignal) {
       .catch(() => {})
     await verify(page, s)
   }
+  await verify(page, s)
+}
+async function menu(page: Page, s: AbortSignal) {
+  await homePage(page, s)
   const items = names(page)
   if (!(await items.count())) {
     const entry = page.getByText('场地预约', { exact: true }).filter({ visible: true })
@@ -108,47 +146,113 @@ async function menu(page: Page, s: AbortSignal) {
 
 // The site's table-tennis subvenue has a different spelling from its
 // category. Only normalize for matching, keeping the official title and ID.
-const normalize = (value: string) =>
+export const normalizeSport = (value: string) =>
   value
     .replaceAll('兵乓', '乒乓')
     .replace(/[（）]/g, (c) => (c === '（' ? '(' : ')'))
     .replace(/\s+/g, '')
 const menuBoxes = (page: Page) =>
   page.locator('.wrapper > .box').filter({ visible: true, has: page.locator(scenes) })
-async function options(page: Page, keyword: string, s: AbortSignal) {
+async function sportsMenu(page: Page, s: AbortSignal) {
   const initial = await menu(page, s)
   const boxes = menuBoxes(page)
   const categories = (await boxes.count())
     ? (await boxes.first().locator(scenes).allInnerTexts()).map((t) => t.trim()).filter(Boolean)
     : initial
-  const term = normalize(keyword)
-  const category =
-    categories.filter((label) => term.includes(normalize(label))).sort((a, b) => a.length - b.length)[0] ??
-    categories.find((label) => normalize(label).includes(term))
-  // The two columns can even share a name (e.g. the ice center).
-  if (await boxes.count()) {
-    const show = async (label: string) => {
-      const parent = boxes
-        .first()
-        .locator(scenes)
-        .and(page.getByText(label, { exact: true }))
-      check((await parent.count()) === 1, menuChanged)
-      await parent.hover({ timeout: 3200, signal: s })
-      const children = boxes.nth(1).locator(scenes)
-      await children
-        .first()
-        .waitFor({ timeout: 2200, signal: s })
-        .catch(() => {})
+  const grouped = !!(await boxes.count())
+  const show = async (label: string) => {
+    if (!grouped) return [label]
+    const parent = boxes
+      .first()
+      .locator(scenes)
+      .and(page.getByText(label, { exact: true }))
+    check((await parent.count()) === 1, menuChanged)
+    await parent.hover({ timeout: 3200, signal: s })
+    // The previous column can stay visible while the hover handler runs.
+    // Wait for the requested sport, including the site's alternate spelling.
+    const children = boxes.nth(1).locator(scenes).filter({ visible: true })
+    const match = normalizeSport(label) === '乒乓球' ? /[乒兵]乓球/ : label
+    await children
+      .filter({ hasText: match })
+      .first()
+      .waitFor({ timeout: 2800, signal: s })
+      .catch(() => {})
+    await verify(page, s)
+    const labels = (await children.allInnerTexts())
+      .map((n) => n.trim())
+      .filter((n) => normalizeSport(n).includes(normalizeSport(label)))
+    check(labels.length, menuChanged)
+    return [...new Set(labels)]
+  }
+  return { show, categories, grouped }
+}
+const services = Object.keys(sportServices) as SportService[]
+async function catalog(page: Page, s: AbortSignal) {
+  const { show, categories } = await sportsMenu(page, s)
+  const groups = []
+  let partial = categories.length > 30
+  for (const category of categories.slice(0, 30)) {
+    try {
+      groups.push({ category, venues: await show(category) })
+    } catch (e) {
       await verify(page, s)
-      const labels = (await children.allInnerTexts()).map((n) => n.trim()).filter(Boolean)
-      check(labels.length, menuChanged)
-      return labels
+      if (!(e instanceof Notice) || e.message !== menuChanged) throw e
+      groups.push({ category, venues: [] })
+      partial = true
     }
+  }
+  const entries: SportService[] = []
+  for (const id of services) {
+    if ((await page.getByText(sportServices[id], { exact: true }).filter({ visible: true }).count()) === 1)
+      entries.push(id)
+  }
+  return { groups, entries, partial }
+}
+export async function openSportService(page: Page, id: SportService, s: AbortSignal) {
+  await homePage(page, s)
+  const title = sportServices[id]
+  check(title && services.includes(id), '未知的体育服务。')
+  const link = page.getByText(title, { exact: true }).filter({ visible: true })
+  await link.click({ timeout: 5000, signal: s }).catch(() => {
+    throw new Notice('校方当前未显示该入口，请刷新场馆目录。')
+  })
+  await page
+    .waitForURL(
+      (url) =>
+        url.origin === new URL(home).origin &&
+        url.hash.split('?')[0] === (id === 'training' ? '#/type' : '#/league'),
+      { timeout: 6500, signal: s },
+    )
+    .catch(() => {})
+  await verify(page, s)
+  const heading = page
+    .getByText(id === 'training' ? /训练、辅导课报名系统使用须知|辅导课$/ : title, { exact: true })
+    .first()
+  await heading.waitFor({ state: 'attached', timeout: 4000, signal: s }).catch(() => {})
+  await verify(page, s)
+  check(
+    new URL(page.url()).hash.split('?')[0] === (id === 'training' ? '#/type' : '#/league') &&
+      (await heading.count()),
+    '未能核对所选服务，请在校园窗口查看。',
+  )
+  await page.bringToFront()
+}
+async function options(page: Page, keyword: string, s: AbortSignal) {
+  const { show, categories, grouped } = await sportsMenu(page, s)
+  const term = normalizeSport(keyword)
+  const category =
+    categories
+      .filter((label) => term.includes(normalizeSport(label)))
+      .sort((a, b) => b.length - a.length)[0] ??
+    categories.find((label) => normalizeSport(label).includes(term))
+  if (grouped) {
     if (category) {
       const labels = await show(category)
-      const matched = [category, category + '场', category + '馆'].includes(term)
-        ? labels
-        : labels.filter((n) => normalize(n).includes(term))
+      const matched =
+        [category, category + '场', category + '馆'].map(normalizeSport).includes(term) ||
+        normalizeSport(category).includes(term)
+          ? labels
+          : labels.filter((n) => normalizeSport(n).includes(term))
       check(matched.length, '该运动下没有匹配的场馆，请检查具体名称或只输入运动项目。')
       return [...new Set(matched)]
     }
@@ -156,7 +260,7 @@ async function options(page: Page, keyword: string, s: AbortSignal) {
     // the menu without opening court pages, then restore the first group.
     const matches = new Map<string, string>()
     for (const label of categories.slice(0, 20)) {
-      for (const n of await show(label)) if (normalize(n).includes(term)) matches.set(n, label)
+      for (const n of await show(label)) if (normalizeSport(n).includes(term)) matches.set(n, label)
     }
     const first = matches.values().next().value
     check(first, '没有匹配的运动或场馆，请核对官网名称。')
@@ -180,32 +284,49 @@ async function options(page: Page, keyword: string, s: AbortSignal) {
   s.throwIfAborted()
   const labels = (await names(page).allInnerTexts()).map((x) => x.trim()).filter((n) => n !== category)
   const children = labels.filter((n) =>
-    normalize(n).includes([category + '场', category + '馆'].includes(term) ? category : term),
+    normalizeSport(n).includes([category + '场', category + '馆'].includes(term) ? category : term),
   )
   if (children.length) return [...new Set(children)]
-  check(normalize(category).includes(term), '该运动下没有匹配的场馆，请检查具体名称或只输入运动项目。')
+  check(normalizeSport(category).includes(term), '该运动下没有匹配的场馆，请检查具体名称或只输入运动项目。')
   return [category]
 }
 
-type Slot = { sceneName: string; sceneUuid: string; date: string; beginTime: string; endTime: string }
-export function availableSessions(courts: Data[], date: string, uuid: string, name: string) {
+export type CourtTarget = { court?: string; siteId?: string; sessionId?: string; mode?: string }
+type Slot = CourtTarget & {
+  sceneName: string
+  sceneUuid: string
+  date: string
+  beginTime: string
+  endTime: string
+  blocked?: boolean
+}
+export function courtSessions(courts: Data[], date: string, uuid: string, name: string, strict = true) {
   const slots: Slot[] = []
   for (const court of courts) {
     check(!court.sceneUuid || court.sceneUuid === uuid, wrongScene)
     check(Array.isArray(court.sessionVo), unavailable)
     for (const session of court.sessionVo) {
+      if (!strict && !onDay(session.beginDate, date)) continue
       check(onDay(session.beginDate, date), wrongDay)
-      if (session.reserveStatus?.reserveStatus === 'Y')
-        slots.push({
-          sceneName: name,
-          sceneUuid: uuid,
-          date,
-          beginTime: session.beginTime,
-          endTime: session.endTime,
-        })
+      const use = session.sceneUseType ?? court.sceneUseType
+      slots.push({
+        sceneName: name,
+        sceneUuid: uuid,
+        date,
+        beginTime: session.beginTime,
+        endTime: session.endTime,
+        court: court.siteName,
+        siteId: court.uuid ?? court.siteUuid,
+        sessionId: session.uuid,
+        mode: use === 'SPORT_GROUP' ? '包场' : use === 'SPORT_PERSON' ? '散客' : undefined,
+        blocked: session.reserveStatus?.reserveStatus !== 'Y',
+      })
     }
   }
   return slots
+}
+export function availableSessions(courts: Data[], date: string, uuid: string, name: string) {
+  return courtSessions(courts, date, uuid, name).filter((slot) => !slot.blocked)
 }
 function list(data: any): Data[] {
   const result = data?.records ?? data
@@ -218,6 +339,64 @@ function scene(page: Page) {
   return uuid
 }
 
+// The school lazily renders more courts when the court list reaches its bottom.
+// Trigger only the scroll container that holds the last named court. Never press a slot.
+async function courtPages(page: Page, first: any, uuid: string, date: string, name: string, s: AbortSignal) {
+  const courts = list(first).slice()
+  const entries = () => courtSessions(courts, date, uuid, name)
+  let total = Number(first.total ?? NaN)
+  const known = new Set(courts.map((c) => c.uuid ?? c.siteName))
+  for (let i = 0; i < 12; i++) {
+    const last = courts.at(-1)?.siteName
+    if (!last || total <= courts.length) return { items: entries(), partial: total > courts.length }
+    const label = page.getByText(last, { exact: true }).filter({ visible: true })
+    let scrolled = false
+    let next
+    try {
+      await label.first().waitFor({ timeout: 2200, signal: s })
+      if ((await label.count()) !== 1) break
+      next = await readData(
+        page,
+        slotsPaths,
+        async () => {
+          scrolled = await label.evaluate((el) => {
+            for (let p = el.parentElement; p; p = p.parentElement) {
+              if (p.scrollHeight > p.clientHeight && /auto|scroll/.test(getComputedStyle(p).overflowY)) {
+                p.scrollTop = p.scrollHeight
+                return true
+              }
+            }
+            if (document.scrollingElement && document.scrollingElement.scrollHeight > innerHeight) {
+              window.scrollTo(0, document.scrollingElement.scrollHeight)
+              return true
+            }
+            return false
+          })
+        },
+        s,
+        true,
+      )
+    } catch (e) {
+      await verify(page, s)
+      if (e instanceof Notice && e.message !== unavailable) throw e
+      break
+    }
+    check(scene(page) === uuid, wrongScene)
+    if (!next)
+      return {
+        items: entries(),
+        partial: total > courts.length || (!scrolled && !Number.isFinite(total) && courts.length >= 9),
+      }
+    const batch = list(next)
+    if (!batch.length) return { items: entries(), partial: total > courts.length }
+    const added = batch.filter((c) => !known.has(c.uuid ?? c.siteName))
+    if (!added.length) break
+    for (const c of added) known.add(c.uuid ?? c.siteName)
+    courts.push(...added)
+    if (Number.isFinite(Number(next.total))) total = Number(next.total)
+  }
+  return { items: entries(), partial: true }
+}
 async function slots(page: Page, name: string, date: string, s: AbortSignal, expected?: string) {
   const boxes = menuBoxes(page)
   const target = (await boxes.count())
@@ -274,7 +453,7 @@ async function slots(page: Page, name: string, date: string, s: AbortSignal, exp
   if (Array.isArray(data.groupReserveVos)) {
     const groups: Data[] = data.groupReserveVos.filter((g: Data) => onDay(g.currentDate, date))
     check(groups.length || !data.groupReserveVos.length, dayClosed)
-    return groups.flatMap((g) => {
+    const items: Slot[] = groups.flatMap((g) => {
       check(!g.sceneUuid || g.sceneUuid === uuid, wrongScene)
       if (g.reserveStatus?.reserveStatus !== 'Y') return []
       const times: Data[] = g.openRule?.openTime?.length ? g.openRule.openTime : [g]
@@ -282,12 +461,14 @@ async function slots(page: Page, name: string, date: string, s: AbortSignal, exp
         sceneName: name,
         sceneUuid: uuid,
         date,
+        mode: '入场',
         beginTime: t.startTime ?? t.beginTime,
         endTime: t.endTime,
       }))
     })
+    return { items, partial: false }
   }
-  return availableSessions(list(data), date, uuid, name)
+  return courtPages(page, data, uuid, date, name, s)
 }
 
 export async function openSport(
@@ -298,18 +479,79 @@ export async function openSport(
   start: string,
   end: string,
   s: AbortSignal,
+  expected?: CourtTarget,
 ) {
   const choices = await options(page, title, s)
   check(choices.includes(title), wrongScene)
   const latest = await slots(page, title, date, s, id)
-  await page.bringToFront()
   check(
-    latest.some((t) => t.beginTime?.slice(0, 5) === start && t.endTime?.slice(0, 5) === end),
-    '该时段的余量已变化，请重新查询。',
+    Date.parse(date + 'T' + end + ':00+08:00') > Date.now() &&
+      latest.items.some(
+        (t) =>
+          !t.blocked &&
+          t.beginTime?.slice(0, 5) === start &&
+          t.endTime?.slice(0, 5) === end &&
+          (!expected ||
+            (t.court?.trim() === expected.court &&
+              (!expected.mode || t.mode === expected.mode) &&
+              (!expected.siteId || String(t.siteId) === expected.siteId) &&
+              (!expected.sessionId || String(t.sessionId) === expected.sessionId))),
+      ),
+    '该场地或时段的余量已变化，请重新查询。',
   )
+  await verify(page, s)
+  await page.bringToFront()
+  if (expected?.court) {
+    const label = page.getByText(expected.court, { exact: true }).filter({ visible: true })
+    await label
+      .first()
+      .waitFor({ timeout: 3000, signal: s })
+      .catch(() => {})
+    await verify(page, s)
+    check((await label.count()) === 1, '该场地未能在校方页面唯一定位，请重新查询。')
+    await label
+      .evaluate(
+        (el, { start, end }) => {
+          let focus = el
+          for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+            if (p.classList.contains('sitePicture-container') || p.querySelectorAll('section').length > 1)
+              break
+            const matches = [...p.querySelectorAll<HTMLElement>('*')].filter(
+              (n) =>
+                n.offsetHeight &&
+                !n.childElementCount &&
+                n.innerText
+                  .trim()
+                  .replace(/\s+/g, '')
+                  .replace(/[~～–至]/, '-') ===
+                  start + '-' + end,
+            )
+            if (matches.length) {
+              if (matches.length === 1) focus = matches[0]
+              break
+            }
+          }
+          focus.scrollIntoView({ block: 'center' })
+          focus.animate(
+            [
+              { outline: '3px solid #c87308', outlineOffset: '3px' },
+              { outline: '3px solid #c87308', outlineOffset: '3px' },
+            ],
+            8000,
+          )
+        },
+        { start, end },
+      )
+      .catch(() => {
+        throw new Notice('场地页面已切换，请重新查询。')
+      })
+  }
+  await verify(page, s)
+  check(scene(page) === id, wrongScene)
 }
 
 export async function sportsPage(page: Page, q: Query, s: AbortSignal) {
+  if (q.action === 'catalog') return catalog(page, s)
   if (q.action === 'mine' || q.action === 'lotteries') {
     const openPersonal = () =>
       readData(
@@ -368,11 +610,14 @@ export async function sportsPage(page: Page, q: Query, s: AbortSignal) {
   const available: Slot[] = [],
     errors: string[] = []
   let firstError: Notice | undefined
-  let complete = 0
+  let complete = 0,
+    partial = choices.length > 4
   for (const [i, name] of choices.slice(0, 4).entries()) {
     try {
       if (i) await options(page, name, s)
-      available.push(...(await slots(page, name, q.date, s)))
+      const result = await slots(page, name, q.date, s)
+      available.push(...result.items)
+      partial ||= result.partial
       complete++
     } catch (e) {
       s.throwIfAborted()
@@ -383,5 +628,5 @@ export async function sportsPage(page: Page, q: Query, s: AbortSignal) {
     }
   }
   if (!complete) throw firstError ?? new Notice(unavailable)
-  return { available, errors, partial: choices.length > 4, webOnly: true }
+  return { available, errors, partial, webOnly: true }
 }

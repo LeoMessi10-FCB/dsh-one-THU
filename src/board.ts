@@ -57,6 +57,11 @@ export class Board {
   }
   async read(owner: Owner, input: unknown, signal: AbortSignal): Promise<Result> {
     const q = query.parse(input)
+    check(q.action !== 'catalog' || q.area === 'sport', '仅体育场馆支持场馆目录。')
+    check(
+      (!q.court && !q.start) || (q.area === 'sport' && q.action === 'search'),
+      '球台和开始时间仅适用于体育场馆查询。',
+    )
     check(q.action !== 'timetable' || q.area === 'course', '仅课程支持周课表。')
     check(q.action !== 'lotteries' || q.area === 'sport', '仅体育场馆支持抽签。')
     check(q.action !== 'drafts' || q.area === 'room', '仅活动室支持草稿。')
@@ -206,7 +211,7 @@ export class Board {
           clean(o.row.title),
           clean(o.row.detail),
           clean(o.row.info),
-          o.row.course ? '' : '编号 ' + clean(o.id),
+          o.row.course || op === 'sport' || op === 'guide' ? '' : '编号 ' + clean(o.id),
           flag ? flags[flag] : '',
           rank ? '目标 ' + rankName(rank) : '',
         ]
@@ -304,7 +309,7 @@ export class Board {
           completed.push(row.ref)
         } catch (e) {
           lines.push(row.title + ' · ' + message(e))
-          if (c.operation === 'sport' || c.operation === 'open') {
+          if (c.operation === 'sport' || c.operation === 'open' || c.operation === 'guide') {
             return { completed, lines, message: '未能核对学校页面，未提交预约。请重新查询。' }
           }
           if (i + 1 < targets.length) lines.push('其余 ' + (targets.length - i - 1) + ' 项未执行。')

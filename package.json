@@ -1,6 +1,6 @@
 {
   "name": "dsh-one-thu",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "在 DeepSeek Harness 对话和侧栏中统一办理清华选课、场馆预约，查询学习日程与校园生活服务。",
   "type": "module",
   "main": "./dist/index.js",
@@ -24,6 +24,7 @@
     "docs/MAINTENANCE.md",
     "docs/CHANGELOG.md",
     "docs/images/panel.png",
+    "docs/images/courts.png",
     "docs/images/approval.png",
     "docs/images/agenda.png"
   ],
@@ -52,6 +53,7 @@
     "test": "npm run build && node --test --test-concurrency=1 tests/*.test.mjs",
     "smoke": "node tests/smoke.mjs",
     "chat": "node tests/smoke.mjs --chat",
+    "chat:pingpong": "node tests/smoke.mjs --chat --pingpong",
     "chat:sport": "node tests/smoke.mjs --chat --sport",
     "prepack": "npm run build"
   },

@@ -1,7 +1,8 @@
 import { load } from 'cheerio/slim'
 import { z } from 'zod'
 import { check, hm, Notice, type Change, type Query } from './input.ts'
-import { beijing, libraries } from './shared.ts'
+import { courtSessions, normalizeSport } from './sports-page.ts'
+import { beijing, libraries, sportServices } from './shared.ts'
 import type { Portal } from './portal.ts'
 import type { Option } from './reservations.ts'
 
@@ -240,8 +241,24 @@ export class VenueAccess {
     const available: Data[] = [],
       lottery: Data[] = [],
       errors: string[] = []
-    const scenes = records(await this.sport('site/scene/list', s)).filter((r) =>
-      String(r.sceneName).includes(q.keyword!),
+    let catalog
+    try {
+      catalog = await this.sport('site/scene/list', s)
+    } catch (e) {
+      // Only the initial read can fall back on a browser transport failure.
+      // A denied request, an interrupted session or a write must never retry.
+      s.throwIfAborted()
+      if (
+        e instanceof Notice ||
+        !(e instanceof Error) ||
+        !/page\.evaluate|Failed to fetch|NetworkError|Execution context was destroyed/i.test(e.message) ||
+        /closed|401|403/i.test(e.message)
+      )
+        throw e
+      return this.portal.readSports(q, s, false)
+    }
+    const scenes = records(catalog).filter((r) =>
+      normalizeSport(String(r.sceneName)).includes(normalizeSport(q.keyword!)),
     )
     let completed = 0
     for (const scene of scenes.slice(0, 10)) {
@@ -249,7 +266,7 @@ export class VenueAccess {
         sceneName = scene.sceneName
       const add = (date: unknown, from: string, to: string) => {
         if (String(date).replaceAll('-', '') === q.date!.replaceAll('-', ''))
-          available.push({ sceneUuid, sceneName, date: q.date, beginTime: from, endTime: to })
+          available.push({ sceneUuid, sceneName, date: q.date, beginTime: from, endTime: to, mode: '入场' })
       }
       try {
         if (/游泳/.test(sceneName) || scene.resvKind === 'CROSS_RESERVE') {
@@ -287,11 +304,15 @@ export class VenueAccess {
             sceneUseType:
               mask & 1 ? 'NORMAL' : mask & 2 ? 'SPORT_GROUP' : mask & 4 ? 'SPORT_PERSON' : 'SPORT_GROUP',
           })
-          for (const court of records(slots))
-            for (const period of many.parse(court.sessionVo ?? [])) {
-              if (period.reserveStatus?.reserveStatus === 'Y')
-                add(period.beginDate, period.beginTime, period.endTime)
-            }
+          const courts = records(slots)
+          available.push(...courtSessions(courts, q.date!, sceneUuid, sceneName, false))
+          if (
+            slots.total > courts.length ||
+            courts.length === 100 ||
+            buildings.length > 1 ||
+            devices.length > 1
+          )
+            errors.push(sceneName)
         }
         completed++
       } catch (e) {
@@ -337,6 +358,21 @@ export class VenueAccess {
   async read(q: Query, s: AbortSignal) {
     // Once this tab requires the official UI, avoid repeatedly issuing a
     // rejected direct read. The next tab/session negotiates independently.
+    if (q.action === 'catalog') return this.portal.readSports(q, s, false)
+    if (
+      q.area === 'sport' &&
+      q.action === 'search' &&
+      q.keyword &&
+      Object.values(sportServices).some((n) => n === q.keyword)
+    ) {
+      const directory = await this.portal.readSports({ ...q, action: 'catalog' }, s, false)
+      check('entries' in directory, '未能核对体育服务入口。')
+      return {
+        ...directory,
+        groups: [],
+        entries: directory.entries?.filter((id) => sportServices[id] === q.keyword),
+      }
+    }
     if (q.area === 'sport' && this.portal.sportsWebOnly) return this.portal.readSports(q, s)
     try {
       return await this.query(q, s)
@@ -377,11 +413,17 @@ export class VenueAccess {
       date = q.date!
     const op = c.operation
     check(row.actions.includes(op), '此目标不支持所选操作。')
+    if (op === 'guide') {
+      check(o.service && row.title === sportServices[o.service], '请重新读取场馆目录。')
+      if (!commit) return '只打开校方入口。使用须知、报名和付款请本人完成。'
+      await this.portal.openSportService(o.service, s)
+      return '已打开校方入口，未接受须知或提交报名。'
+    }
     if (op === 'sport' || op === 'open') {
       if (!commit) return '将打开校方页面，请本人核对时段、选座、验证和付款。'
       if (op === 'sport') {
         check(row.start && row.end, '缺少预约时段，请重新查询。')
-        await this.portal.openSport(key(id), row.title, date, row.start, row.end, s)
+        await this.portal.openSport(key(id), row.title, date, row.start, row.end, s, o.target)
         return (
           '已打开学校页面并核对 ' +
           date +
@@ -389,7 +431,8 @@ export class VenueAccess {
           row.start +
           ' – ' +
           row.end +
-          '，请本人选场、确认并按校方要求付款。'
+          (row.court ? ' · ' + row.court : '') +
+          '，请本人选场、确认并按校方要求付款。未提交预约。'
         )
       } else {
         const params = new URLSearchParams({

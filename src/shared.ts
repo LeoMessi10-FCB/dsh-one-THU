@@ -34,6 +34,7 @@ export const operations = {
   lottery: '报名抽签',
   open: '前往选座',
   sport: '前往预约',
+  guide: '打开校方入口',
   cancel: '取消预约',
   revoke: '撤销申请并删除草稿',
   remove: '删除草稿',
@@ -55,12 +56,22 @@ export type Course = {
   locked?: boolean
   spans: Span[]
 }
+export const sportServices = {
+  gym: '健身中心',
+  recovery: '体能训练和康复中心',
+  training: '训练、辅导课',
+}
+export type SportService = keyof typeof sportServices
+export type SportGrid = { title: string; mode: string; courts: string[]; periods: string[] }
 export type Row = {
   ref: string
   title: string
   detail: string
   info: string
   actions: Op[]
+  court?: string
+  mode?: string
+  started?: boolean
   course?: Course
   start?: string
   end?: string
@@ -79,6 +90,8 @@ export type CampusResult = { entries: CampusEntry[]; notes: string[]; balance?: 
 export type Lesson = { day: string; hours: string; title: string; detail: string }
 export type Result = {
   rows?: Row[]
+  grids?: SportGrid[]
+  catalog?: { category: string; venues: string[] }[]
   message?: string
   pages?: number
   connected?: boolean

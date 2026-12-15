@@ -1,3 +1,4 @@
+import { chromium } from 'playwright'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { appendFile } from 'node:fs/promises'
@@ -5,11 +6,27 @@ import { join } from 'node:path'
 import assert from 'node:assert/strict'
 
 /** Deterministic Messages-compatible loopback model for a real Web chat turn. */
-export async function chatFixture(bundle, sport = false) {
+export async function chatFixture(bundle, sport = false, pingpong = false) {
   // Only the extracted copy uses offline school responses. Never touch the workstation's login.
+  const now = new Date(Date.now() + 8 * 3600000)
+  const tomorrow = now.getUTCHours() >= 19
+  const day = new Date(+now + (tomorrow ? 86400000 : 0)).toISOString().slice(0, 10)
+  const chrome = pingpong
+    ? await chromium.launchServer({ channel: 'chrome', headless: true, host: '127.0.0.1' })
+    : null
   await appendFile(
     join(bundle, 'dist/index.js'),
-    `
+    pingpong
+      ? `
+import { chromium as mockChrome } from 'playwright'
+import { pingpong as mockSchool } from '${new URL('./pingpong-fixture.mjs', import.meta.url).href}'
+Portal.prototype.launch=async function(){
+  this.browser=await mockChrome.connect('${chrome?.wsEndpoint()}')
+  this.context=await this.browser.newContext({offline:true,serviceWorkers:'block'})
+  await mockSchool(this.context,'${day}',true)
+}
+`
+      : `
 Portal.prototype.json=async function(site,path,signal,options={}){
   if(site==='sport'&&path.endsWith('/reserveRecord'))
     return {code:0,data:{records:[{resvUuid:'sample',sceneName:'测试羽毛球场',resvTime:'明天 08:00'}]}}
@@ -43,7 +60,19 @@ Portal.prototype.json=async function(site,path,signal,options={}){
       results.length,
     )
     if (tools.includes('one_thu_search')) {
-      if (!results.length) {
+      if (pingpong) {
+        if (results.length < 2) {
+          name = 'one_thu_search'
+          input = results.length
+            ? { area: 'sport', action: 'search', keyword: '乒乓球', date: day }
+            : { area: 'course', action: 'login' }
+        } else {
+          text = ['北体兵乓球', '乒2', '乒16', '19:00', day].every((v) => result.includes(v))
+            ? '乒乓球场次已核对'
+            : '乒乓球测试失败'
+          if (text.endsWith('失败')) console.log('Offline result', result.slice(0, 170))
+        }
+      } else if (!results.length) {
         name = 'one_thu_search'
         input = sport ? { area: 'sport', action: 'mine' } : { area: 'room', action: 'drafts' }
       } else if (results.length === 1 && result.includes(sport ? '测试羽毛球场' : '离线演示草稿')) {
@@ -93,9 +122,19 @@ Portal.prototype.json=async function(site,path,signal,options={}){
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   return {
+    tomorrow,
     baseURL: 'http://127.0.0.1:' + server.address().port,
     async exercise(page) {
       const input = page.locator('[contenteditable="true"]:visible, textarea:visible').first()
+      if (pingpong) {
+        await input.fill('查' + day + '的乒乓球，按球台列出场次。')
+        await input.press('Enter')
+        const reply = page.getByText(/乒乓球场次已核对|乒乓球测试失败/).first()
+        await reply.waitFor({ timeout: 90000 })
+        assert.match(await reply.innerText(), /已核对/)
+        console.log('Chat → one_thu_search → offline venue → both tables verified')
+        return
+      }
       await input.fill(
         sport
           ? '请查我的体育场馆预约，取消测试羽毛球场的订单。'
@@ -117,9 +156,10 @@ Portal.prototype.json=async function(site,path,signal,options={}){
       assert.ok(denied)
       console.log('Chat search → action → DSH approval → rejection verified')
     },
-    close() {
+    async close() {
       server.close()
       server.closeAllConnections()
+      await chrome?.close()
     },
   }
 }

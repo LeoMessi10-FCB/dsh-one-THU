@@ -209,7 +209,7 @@ test('sports page reads the scene list without choosing a slot or providing canc
               sceneUuid: 'one',
               sessionVo: [
                 {
-                  beginDate: lib.beijing(),
+                  beginDate: lib.beijing(1),
                   beginTime: '08:00',
                   endTime: '09:00',
                   reserveStatus: { reserveStatus: 'Y' },
@@ -235,7 +235,7 @@ test('sports page reads the scene list without choosing a slot or providing canc
   })
   const s = AbortSignal.timeout(15000)
   const query = await reservations.query(
-    { area: 'sport', action: 'search', keyword: '羽毛球', date: lib.beijing() },
+    { area: 'sport', action: 'search', keyword: '羽毛球', date: lib.beijing(1) },
     s,
   )
   assert.deepEqual(
