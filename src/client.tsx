@@ -805,6 +805,7 @@ function Panel({ t }: { t: (key: string) => string }) {
   const [pending, setPending] = useState(false)
   const [reset, setReset] = useState(0)
   const [exit, setExit] = useState(false)
+  const [remember, setRemember] = useState(false)
   const version = useRef(0)
   // Sync a login started in chat without opening a browser or disturbing a pending confirmation.
   useEffect(() => {
@@ -816,7 +817,7 @@ function Panel({ t }: { t: (key: string) => string }) {
         const r = await call('query', { area: 'course', action: 'status' })
         if (!enabled || request !== version.current) return
         if (auth?.opened && !r.opened) setReset((i) => i + 1)
-        if (r.opened || auth?.opened) setAuth(r)
+        if (r.opened || auth?.opened || r.remembered || auth?.remembered) setAuth(r)
       } catch {}
     }
     if (!version.current) void sync()
@@ -825,7 +826,7 @@ function Panel({ t }: { t: (key: string) => string }) {
       enabled = false
       window.removeEventListener('focus', sync)
     }
-  }, [pending, auth?.opened])
+  }, [pending, auth?.opened, auth?.remembered])
   async function connect(action: 'login' | 'status' | 'close') {
     version.current++
     setPending(true)
@@ -833,8 +834,11 @@ function Panel({ t }: { t: (key: string) => string }) {
       const r =
         action === 'close'
           ? await call('close', { confirmed: true })
-          : await call('query', { area: 'course', action })
+          : action === 'login' && !auth?.opened && !auth?.remembered && remember
+            ? await call('remember', { confirmed: true })
+            : await call('query', { area: 'course', action })
       setAuth(r)
+      if (action === 'close') setRemember(false)
       if (action === 'close' || (auth?.opened && !r.opened)) setReset((i) => i + 1)
     } catch (e) {
       setAuth({ ...auth, message: (e as Error).message })
@@ -873,18 +877,34 @@ function Panel({ t }: { t: (key: string) => string }) {
               <Icon name="login" />
               {auth?.opened ? '校园窗口' : '校园登录'}
             </button>
-            {auth?.opened && (
+            {(auth?.opened || auth?.remembered) && (
               <button disabled={pending} onClick={() => setExit(true)}>
                 退出
               </button>
             )}
+            {!auth?.opened && !auth?.remembered && (
+              <label className="ot-row ot-remember" title="仅在本人的设备上启用，学校可能要求重新验证">
+                <input
+                  type="checkbox"
+                  disabled={pending}
+                  checked={remember}
+                  onChange={(e) => setRemember(e.target.checked)}
+                />
+                在本机保留登录
+              </label>
+            )}
+            {auth?.remembered && <small className="ot-remember">已启用本机保留登录</small>}
           </div>
         </header>
+        {remember && !auth?.opened && !auth?.remembered && (
+          <p className="ot-status">仅限个人设备。登录后将保留独立浏览器资料，退出校园登录时清除。</p>
+        )}
         {exit && (
           <Dialog close={() => setExit(false)}>
             <h2 id="ot-title">退出校园登录</h2>
             <p>
               将关闭插件打开的校园窗口，清空当前面板结果、选课清单和未执行的确认单。已提交的申请和订单不会改变。
+              {auth?.remembered && '同时删除本机保存的校园浏览器资料。'}
             </p>
             <div className="ot-row ot-buttons">
               <button onClick={() => setExit(false)}>返回</button>

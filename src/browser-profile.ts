@@ -1,0 +1,89 @@
+import { mkdir, lstat, readFile, realpath, rm, writeFile, unlink } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { check, Notice } from './input.ts'
+
+function home() {
+  const configured = process.env.DSH_HOME?.trim()
+  return resolve(configured ? configured.replace(/^~(?=[\\/]|$)/, () => homedir()) : join(homedir(), '.dsh'))
+}
+const busy = '保留的校园窗口正在使用中，请先关闭其他 DSH 实例中的校园窗口。'
+const unsafe = '无法安全访问本机校园资料，请检查 DSH 数据目录权限。'
+const missing = (e: unknown) => (e as NodeJS.ErrnoException).code === 'ENOENT'
+
+// Only Chromium manages site data. No browser profile path is accepted from a
+// client or tool, and no authentication state is serialized by the plugin.
+export class BrowserProfile {
+  private readonly root = join(home(), 'plugins-data', 'one-thu', 'web')
+  readonly path = join(this.root, 'campus-browser')
+  private readonly flag = join(this.root, 'remember-v1')
+  private readonly lock = join(this.root, 'browser.lock')
+  private held = false
+  async enabled() {
+    try {
+      return (await readFile(this.flag, 'utf8')) === 'one-thu-browser-v1'
+    } catch (e) {
+      if (missing(e)) return false
+      throw new Notice(unsafe)
+    }
+  }
+  private async safeDirectory() {
+    const physical = await realpath(this.root)
+    check(physical === join(await realpath(home()), 'plugins-data', 'one-thu', 'web'), unsafe)
+    const stat = await lstat(this.path).catch((e) => {
+      if (missing(e)) return undefined
+      throw e
+    })
+    check(!stat || (stat.isDirectory() && !stat.isSymbolicLink()), unsafe)
+    return !!stat
+  }
+  async acquire() {
+    check(!this.held, busy)
+    try {
+      await mkdir(this.root, { recursive: true, mode: 0o700 })
+      const exists = await this.safeDirectory()
+      check(!exists || (await this.enabled()), unsafe)
+      const claim = () => writeFile(this.lock, String(process.pid), { flag: 'wx', mode: 0o600 })
+      try {
+        await claim()
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
+        const owner = Number(await readFile(this.lock, 'utf8'))
+        check(Number.isSafeInteger(owner) && owner > 0, busy)
+        // Signal zero only checks process existence after an unclean shutdown.
+        try {
+          process.kill(owner, 0)
+          throw new Notice(busy)
+        } catch (error) {
+          check((error as NodeJS.ErrnoException).code === 'ESRCH', busy)
+        }
+        await unlink(this.lock)
+        await claim()
+      }
+      this.held = true
+      if (!(await this.enabled()))
+        await writeFile(this.flag, 'one-thu-browser-v1', { flag: 'wx', mode: 0o600 })
+    } catch (e) {
+      await this.release()
+      throw e instanceof Notice ? e : new Notice(unsafe)
+    }
+  }
+  async release() {
+    if (!this.held) return
+    this.held = false
+    await unlink(this.lock).catch(() => {})
+  }
+  async forget() {
+    if (!(await this.enabled())) return
+    await this.acquire()
+    try {
+      if (await this.safeDirectory())
+        await rm(this.path, { recursive: true, force: false, maxRetries: 4, retryDelay: 250 })
+      await unlink(this.flag)
+    } catch {
+      throw new Notice('本机校园资料未清除，请关闭该校园窗口后再次确认退出。')
+    } finally {
+      await this.release()
+    }
+  }
+}

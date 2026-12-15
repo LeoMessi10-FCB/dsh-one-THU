@@ -78,7 +78,7 @@ export class VenueAccess {
   private async venue(site: 'space' | 'sport', path: string, s: AbortSignal, body?: object) {
     const base = site === 'space' ? '/ic-web/' : '/venue/site/api/'
     const envelope = await this.portal.json(site, base + path, s, { body, client: true })
-    if (site === 'sport' && envelope?.errorCode === 1130002)
+    if (site === 'sport' && String(envelope?.errorCode) === '1130002')
       throw new WebSportsRequired('学校仅允许通过场馆页面操作，请在校园窗口核对。')
     check(
       envelope?.code === 0 && !envelope.errorCode,
@@ -294,7 +294,9 @@ export class VenueAccess {
             }
         }
         completed++
-      } catch {
+      } catch (e) {
+        s.throwIfAborted()
+        if (e instanceof WebSportsRequired) throw e
         errors.push(sceneName)
       }
       try {
@@ -320,7 +322,9 @@ export class VenueAccess {
             })
         }
         lottery.push({ sceneName, plans })
-      } catch {
+      } catch (e) {
+        s.throwIfAborted()
+        if (e instanceof WebSportsRequired) throw e
         errors.push(sceneName)
       }
     }
@@ -331,6 +335,9 @@ export class VenueAccess {
     return { available, lottery, errors, partial: scenes.length > 10 }
   }
   async read(q: Query, s: AbortSignal) {
+    // Once this tab requires the official UI, avoid repeatedly issuing a
+    // rejected direct read. The next tab/session negotiates independently.
+    if (q.area === 'sport' && this.portal.sportsWebOnly) return this.portal.readSports(q, s)
     try {
       return await this.query(q, s)
     } catch (e) {
@@ -372,8 +379,19 @@ export class VenueAccess {
     check(row.actions.includes(op), '此目标不支持所选操作。')
     if (op === 'sport' || op === 'open') {
       if (!commit) return '将打开校方页面，请本人核对时段、选座、验证和付款。'
-      if (op === 'sport') await this.portal.show('sport', '/venue/#/reserveList?uuid=' + key(id), s)
-      else {
+      if (op === 'sport') {
+        check(row.start && row.end, '缺少预约时段，请重新查询。')
+        await this.portal.openSport(key(id), row.title, date, row.start, row.end, s)
+        return (
+          '已打开学校页面并核对 ' +
+          date +
+          ' ' +
+          row.start +
+          ' – ' +
+          row.end +
+          '，请本人选场、确认并按校方要求付款。'
+        )
+      } else {
         const params = new URLSearchParams({
           area: key(id),
           segment: key(o.segment),

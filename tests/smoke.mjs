@@ -38,7 +38,9 @@ export function apply(ctx) {
   }))
 }`,
 )
-const chat = process.argv.includes('--chat') ? await chatFixture(bundle) : undefined
+const chat = process.argv.includes('--chat')
+  ? await chatFixture(bundle, process.argv.includes('--sport'))
+  : undefined
 await writeFile(
   join(dir, 'cordis.patch.yml'),
   `${chat ? '- id: llm-deepseek\n  config: { baseURL: "' + chat.baseURL + '" }\n' : ''}- id: ui-settings-models
@@ -134,14 +136,54 @@ try {
     const calls = []
     let signedIn = false
     let card = 12
+    const sportCalls = []
     await page.route('**/api/plugins/one-thu/request', (r) => {
       const { method, params } = r.request().postDataJSON()
-      if (method === 'query' && params.action === 'login') {
+      if (method === 'remember') {
+        assert.deepEqual(params, { confirmed: true })
         signedIn = true
-        return r.fulfill({ json: { opened: true, message: '已打开校园窗口。' } })
+        return r.fulfill({ json: { opened: true, remembered: true, message: '已打开校园窗口。' } })
       }
       if (method === 'query' && params.action === 'status')
-        return r.fulfill({ json: { opened: signedIn, connected: signedIn } })
+        return r.fulfill({ json: { opened: signedIn, connected: signedIn, remembered: signedIn } })
+      if (params.area === 'sport') {
+        sportCalls.push(params.action)
+        if (params.action === 'mine')
+          return r.fulfill({
+            json: {
+              rows: [{ ref: 'order', title: '网页订单', actions: [] }],
+              message: '请在学校页面核对取消。',
+            },
+          })
+        if (params.action === 'lotteries')
+          return r.fulfill({
+            json: { rows: [{ ref: 'draw', title: '抽签示例', actions: [], info: '待出签' }] },
+          })
+        assert.equal(params.keyword, '羽毛球')
+        return r.fulfill({
+          json: {
+            rows: [
+              {
+                ref: 'court',
+                title: '甲馆羽毛球',
+                detail: params.date + ' · 08:00 – 09:00',
+                actions: ['sport'],
+              },
+            ],
+          },
+        })
+      }
+      if (params.operation === 'sport') {
+        assert.deepEqual(params.items, [{ ref: 'court' }])
+        sportCalls.push('preview')
+        return r.fulfill({
+          json: { ticket: 'sports-ticket', preview: '前往预约', lines: ['甲馆羽毛球 · 08:00 – 09:00'] },
+        })
+      }
+      if (params.ticket === 'sports-ticket') {
+        sportCalls.push(method)
+        return r.fulfill({ json: { lines: ['已核对测试场地，请本人选场。'] } })
+      }
       if (method === 'close') {
         signedIn = false
         assert.equal(params.confirmed, true)
@@ -198,7 +240,12 @@ try {
               : { lines: ['模拟提交完成'] },
       })
     })
+    const save = page.getByRole('checkbox', { name: '在本机保留登录' })
+    assert.equal(await save.isChecked(), false)
+    await save.check()
+    await page.getByText(/仅限个人设备/).waitFor()
     await button('校园登录').click()
+    await page.getByText('已启用本机保留登录').waitFor()
     await button('检查连接').click()
     await page.getByText('门户已连接', { exact: true }).waitFor()
     await button('查课').click()
@@ -237,6 +284,26 @@ try {
     await page.getByText('35 元').waitFor()
     assert.equal(await page.getByText(/校园卡余额偏低/).count(), 0)
     await button('体育场馆').click()
+    await button('羽毛球').click()
+    await page.getByRole('button', { name: /明天/ }).first().click()
+    const selected = await page.getByLabel('预约日期').first().inputValue()
+    await button('查询空闲').click()
+    await page.getByText(selected + ' · 08:00 – 09:00').waitFor()
+    await button('前往预约').click()
+    await button('核对详情').click()
+    await button('确认前往预约').waitFor()
+    await page.keyboard.press('Escape')
+    await button('前往预约').click()
+    await button('核对详情').click()
+    await button('确认前往预约').click()
+    await page.getByText('已核对测试场地，请本人选场。').waitFor()
+    await button('查看最新记录').click()
+    await page.getByText('网页订单').waitFor()
+    assert.equal(await page.getByRole('button', { name: '取消预约' }).count(), 0)
+    await button('抽签记录').click()
+    await page.getByText('待出签').waitFor()
+    assert.deepEqual(sportCalls, ['search', 'preview', 'discard', 'preview', 'confirm', 'mine', 'lotteries'])
+    await button('查空闲').click()
     await page.emulateMedia({ colorScheme: 'dark' })
     await delay(450)
     await page.screenshot({ path: '.smoke/dark.png' })
@@ -247,6 +314,7 @@ try {
     await page.locator('.ot-panel').waitFor()
     assert.ok(await page.locator('.ot-panel').evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
     await button('退出').click()
+    await page.getByText(/删除本机保存的校园浏览器资料/).waitFor()
     await page.keyboard.press('Escape')
     assert.equal(signedIn, true)
     await button('退出').click()

@@ -304,6 +304,9 @@ export class Board {
           completed.push(row.ref)
         } catch (e) {
           lines.push(row.title + ' · ' + message(e))
+          if (c.operation === 'sport' || c.operation === 'open') {
+            return { completed, lines, message: '未能核对学校页面，未提交预约。请重新查询。' }
+          }
           if (i + 1 < targets.length) lines.push('其余 ' + (targets.length - i - 1) + ' 项未执行。')
           return { completed, lines, uncertain: true, message: '操作已停止，请先核对学校记录，未自动重试。' }
         }

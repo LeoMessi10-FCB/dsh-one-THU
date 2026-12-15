@@ -74,18 +74,18 @@ export function project(q: Query, data: any): Search {
     }
   } else if (q.action === 'mine' || q.action === 'drafts') {
     if (q.area === 'sport') {
-      for (const o of list.parse(data))
+      for (const o of list.parse(data.webOnly ? data.orders : data))
         options.push(
           entry(
             o.resvUuid,
             o.sceneName || '体育场馆',
             String(o.resvTime ?? ''),
             '订单 ' + o.resvUuid + ' · 状态 ' + (o.resvStatusName ?? o.resvStatus ?? '待核对'),
-            o.webOnly ? [] : ['cancel'],
+            data.webOnly || o.webOnly ? [] : ['cancel'],
           ),
         )
       if (options.length === 50) message = '只显示最近 50 条记录。'
-      if (data.some((item: any) => item.webOnly))
+      if (data.webOnly || data.some((item: any) => item.webOnly))
         message = '已读取学校页面的预约记录。取消操作请在该页面核对并完成。'
     } else if (q.area === 'space') {
       for (const o of list.parse(data.orders)) {
@@ -173,7 +173,13 @@ export function project(q: Query, data: any): Search {
           options.at(-1)!.instance = p.instance
         }
       }
-    if (data.errors?.length) message = '部分场馆查询失败，结果可能不完整。'
+    if (data.errors?.length) {
+      const missing = [...new Set<string>(data.errors)]
+        .filter((name) => label.safeParse(name).success)
+        .slice(0, 4)
+      message =
+        (missing.length ? missing.join('、') + ' 未能完整加载。' : '部分场馆查询失败。') + '结果可能不完整。'
+    } else if (!options.length && !data.partial) message = '所查日期暂无可预约时段。'
     if (data.webOnly)
       message = (message ?? '') + '当前为学校页面的普通时段，抽签请查看「抽签记录」或校方公告。'
   } else if (q.area === 'seat') {
@@ -231,7 +237,12 @@ export function project(q: Query, data: any): Search {
       }
     }
   }
-  if (data.partial) message = (message ?? '') + '结果仅展示部分匹配项，请输入更具体的名称。'
+  if (data.partial)
+    message =
+      (message ?? '') +
+      (q.action === 'search'
+        ? '结果仅展示部分匹配项，请输入更具体的名称。'
+        : '当前仅显示一页记录，请在学校页面查看其余记录。')
   if (q.area === 'space' && data.failed)
     message = data.failed + ' 类房间未返回可核对的时段，已显示其他类型的结果。'
   return { options, message }

@@ -1,0 +1,420 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright'
+import { lib } from './runtime.mjs'
+
+const signal = () => AbortSignal.timeout(20000)
+const date = lib.beijing(1)
+const search = (keyword = '羽毛球', day = date) => ({ area: 'sport', action: 'search', keyword, date: day })
+const ok = (data) => ({ code: 0, data })
+const period = (day, available = true) => ({
+  beginDate: day,
+  beginTime: '08:00',
+  endTime: '09:00',
+  reserveStatus: { reserveStatus: available ? 'Y' : 'N' },
+})
+const state = (id, day, free = true) => ({
+  sceneUuid: id,
+  sessionVo: [period(day, free), period(day, false)],
+})
+
+// A small school SPA with menu subitems already visible, a default date that
+// can differ from the query, and a calendar that loads after its first list.
+function html(days) {
+  return (
+    '<body><div id="main"></div><script>const days=' +
+    JSON.stringify(days) +
+    ';(' +
+    function site() {
+      const root = document.getElementById('main')
+      const fetchList = (path, params = {}) =>
+        fetch('/venue/site/api/' + path + '?' + new URLSearchParams(params)).then((r) => r.json())
+      function button(text, fn, cls = '') {
+        const el = document.createElement('button')
+        el.textContent = text
+        el.onclick = fn
+        el.className = cls
+        root.append(el)
+        return el
+      }
+      function draw() {
+        root.replaceChildren()
+        button('个人中心', () => {
+          location.hash = '/personal'
+        })
+        if (location.hash.startsWith('#/personal')) {
+          button('场地预约', () => fetchList('never'))
+          fetchList('reserve/reserveRecord')
+          const draw = button('抽签管理', () => {
+            if (draw.classList.contains('active')) return
+            sessionStorage.setItem('draw', 'active')
+            draw.classList.add('active')
+            fetchList('lottery/instance/list')
+          })
+          if (sessionStorage.getItem('draw')) {
+            draw.classList.add('active')
+            fetchList('lottery/instance/list')
+          }
+          return
+        }
+        if (location.hash.startsWith('#/reserveList')) {
+          const id = new URLSearchParams(location.hash.split('?')[1]).get('uuid')
+          const filter = document.createElement('div')
+          filter.textContent = '日期'
+          root.append(filter)
+          const pick = async (day) => {
+            if (filter.className) return
+            filter.className = 'main-filter-left-li-tabs-loading'
+            await fetchList(id === 'swim' ? 'reserve/cross/detail' : 'reserve/current/page', { day, id })
+            root.dataset.day = day
+            setTimeout(() => (filter.className = ''), 240)
+          }
+          pick(days[0]).then(() =>
+            setTimeout(() => {
+              if (!location.hash.startsWith('#/reserveList')) return
+              days.forEach((d, i) =>
+                button(
+                  d.slice(5).replace('-', '.'),
+                  () => pick(d),
+                  'date-item' + (i === 2 ? ' disabled' : ''),
+                ),
+              )
+            }, 180),
+          )
+          button('确认订单', () => fetchList('never'))
+          return
+        }
+        button('场地预约', () => {
+          const wrapper = document.createElement('div')
+          wrapper.className = 'wrapper'
+          root.append(wrapper)
+          const menu = document.createElement('section')
+          menu.className = 'box'
+          wrapper.append(menu)
+          const children = document.createElement('div')
+          children.className = 'box'
+          const show = (names) => {
+            children.replaceChildren()
+            for (const [id, name] of names) {
+              const item = button(
+                name,
+                () => {
+                  location.hash = '/reserveList?uuid=' + id
+                },
+                'text',
+              )
+              item.className = 'text'
+              const list = document.createElement('div')
+              list.className = 'list'
+              list.append(item)
+              children.append(list)
+            }
+          }
+          for (const [title, names] of [
+            [
+              '羽毛球',
+              [
+                ['one', '甲馆羽毛球'],
+                ['two', '乙馆羽毛球'],
+              ],
+            ],
+            ['游泳', [['swim', '游泳馆']]],
+            ['乒乓球', [['table', '北体兵乓球']]],
+            ['冰雪中心', [['ice', '冰雪中心']]],
+          ]) {
+            const entry = button(title, () => {}, 'text')
+            const list = document.createElement('div')
+            list.className = 'list'
+            list.append(entry)
+            menu.append(list)
+            entry.onmouseenter = () => show(names)
+          }
+          wrapper.append(children)
+          show([
+            ['one', '甲馆羽毛球'],
+            ['two', '乙馆羽毛球'],
+          ])
+        })
+      }
+      addEventListener('hashchange', (e) => {
+        if (new URL(e.oldURL).hash.startsWith('#/personal')) setTimeout(draw, 130)
+        else draw()
+      })
+      draw()
+    }.toString() +
+    ')()</script>'
+  )
+}
+test('web sports walks multiple venues and delayed days, switches between orders, draws, swimming and normal booking', async (t) => {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true })
+  t.after(() => browser.close())
+  const ctx = await browser.newContext({ offline: true, serviceWorkers: 'block' })
+  const p = await ctx.newPage()
+  const calls = []
+  let free = true
+  const defaultDay = lib.beijing()
+  await ctx.route('**/*', async (route) => {
+    const u = new URL(route.request().url())
+    const id = u.searchParams.get('id'),
+      day = u.searchParams.get('day')
+    if (u.pathname === '/venue/')
+      return route.fulfill({
+        contentType: 'text/html;charset=utf-8',
+        body: html([defaultDay, date, lib.beijing(2)]),
+      })
+    calls.push(u.pathname.split('/').at(-1))
+    if (u.pathname.endsWith('/current/page'))
+      return route.fulfill({ json: ok({ records: [state(id, day, free)] }) })
+    if (u.pathname.endsWith('/cross/detail'))
+      return route.fulfill({
+        json: ok({
+          groupReserveVos: [
+            {
+              currentDate: day,
+              reserveStatus: { reserveStatus: 'Y' },
+              openRule: { openTime: [{ startTime: '10:00', endTime: '12:00' }] },
+            },
+          ],
+        }),
+      })
+    if (u.pathname.endsWith('/reserveRecord'))
+      return route.fulfill({
+        json: ok({ total: 7, records: [{ resvUuid: 'order', sceneName: '甲馆羽毛球', resvTime: date }] }),
+      })
+    if (u.pathname.endsWith('/instance/list'))
+      return route.fulfill({
+        json: ok({
+          records: [
+            {
+              instanceUuid: 'drawing',
+              lotteryTitle: '羽毛球抽签',
+              lotteryTime: '12:00',
+              lotteryDraw: true,
+              winLottery: false,
+            },
+          ],
+        }),
+      })
+    return route.abort()
+  })
+  const portal = new lib.Portal({ browser: 'chrome', queryTimeoutMs: 10000 })
+  portal.tab = async () => p
+  let direct = 0
+  portal.json = async () => {
+    direct++
+    return { errorCode: 1130002 }
+  }
+  const board = new lib.Board({}, new lib.Reservations(portal))
+  const owner = {}
+  const read = (q) => board.read(owner, q, signal())
+  const first = await read(search())
+  assert.deepEqual(
+    first.rows.map((r) => r.title),
+    ['甲馆羽毛球', '乙馆羽毛球'],
+  )
+  assert.ok(first.rows.every((r) => r.detail.startsWith(date)))
+  const mine = await read({ area: 'sport', action: 'mine' })
+  assert.deepEqual(mine.rows[0].actions, [])
+  assert.match(mine.message, /仅显示一页/)
+  await assert.rejects(
+    board.prepare(owner, { operation: 'cancel', items: [{ ref: mine.rows[0].ref }] }, signal()),
+    /目标/,
+  )
+  assert.match((await read({ area: 'sport', action: 'lotteries' })).rows[0].info, /未中签/)
+  assert.match((await read({ area: 'sport', action: 'lotteries' })).rows[0].info, /未中签/)
+  assert.equal(calls.filter((c) => c === 'list').length, 2)
+  const swim = await read(search('游泳'))
+  assert.equal(swim.rows[0].start, '10:00')
+  assert.equal((await read(search('冰雪中心'))).rows[0].title, '冰雪中心')
+  assert.equal((await read(search('甲馆'))).rows[0].title, '甲馆羽毛球')
+  const table = await read(search('乒乓球'))
+  assert.equal(table.rows[0].title, '北体兵乓球')
+  const tablePlan = await board.prepare(
+    owner,
+    { operation: 'sport', items: [{ ref: table.rows[0].ref }] },
+    signal(),
+  )
+  assert.ok((await board.confirm(owner, tablePlan.ticket, signal())).completed.length)
+  await assert.rejects(read(search('甲馆羽毛球', lib.beijing(2))), /开放|日期/)
+  for (let i = 0; i < 3; i++) {
+    const q = await read(search('甲馆羽毛球', i === 1 ? lib.beijing() : date))
+    assert.equal(q.rows.length, 1)
+    assert.match(q.rows[0].detail, new RegExp(i === 1 ? lib.beijing() : date))
+  }
+  const latest = await read(search('甲馆羽毛球'))
+  const plan = () =>
+    board.prepare(owner, { operation: 'sport', items: [{ ref: latest.rows[0].ref }] }, signal())
+  const pending = await plan()
+  assert.match(pending.lines.join(' '), /08:00/)
+  const result = await board.confirm(owner, pending.ticket, signal())
+  assert.equal(result.completed.length, 1)
+  assert.match(result.lines[0], /08:00/)
+  assert.equal(await p.locator('#main').getAttribute('data-day'), date)
+  assert.match(p.url(), /uuid=one/)
+  await assert.rejects(board.confirm(owner, pending.ticket, signal()), /确认单/)
+  const fresh = await read(search('乙馆羽毛球'))
+  const next = await board.prepare(
+    owner,
+    { operation: 'sport', items: [{ ref: fresh.rows[0].ref }] },
+    signal(),
+  )
+  free = false
+  const changed = await board.confirm(owner, next.ticket, signal())
+  assert.equal(changed.completed.length, 0)
+  assert.match(changed.message, /未提交预约/)
+  assert.match(changed.lines[0], /变化|余量/)
+  const full = await read(search('甲馆羽毛球'))
+  assert.equal(full.rows.length, 0)
+  assert.match(full.message, /没有可预约|暂无可预约/)
+  assert.equal(calls.includes('never'), false)
+  free = true
+  assert.equal((await read(search('羽毛球场'))).rows.length, 2)
+  await assert.rejects(read(search('不存在的运动')), /没有匹配/)
+  await assert.rejects(read(search('羽毛球', lib.beijing(-1))), /过去/)
+  await p.goto('https://www.sports.tsinghua.edu.cn/venue/#/home')
+  await p.evaluate(() => (document.body.innerHTML = '<button>统一身份认证登录</button>'))
+  await assert.rejects(read(search()), /验证/)
+  assert.equal(direct, 1)
+  await p.close()
+  assert.equal(portal.sportsWebOnly, false)
+})
+test('official web-only response during scene lookup switches paths, cancellation never retries', async () => {
+  let pageReads = 0,
+    writes = 0
+  const r = new lib.Reservations({
+    async json(site, path) {
+      if (path.endsWith('/scene/list')) return ok([{ sceneName: '羽毛球', uuid: 'one' }])
+      if (path.endsWith('/cancelReserve')) writes++
+      return { errorCode: 1130002 }
+    },
+    async readSports() {
+      pageReads++
+      return { available: [], webOnly: true }
+    },
+  })
+  await r.query(search(), signal())
+  assert.equal(pageReads, 1)
+  await assert.rejects(
+    r.change(
+      { area: 'sport', action: 'mine' },
+      { id: 'test', row: { actions: ['cancel'] } },
+      { operation: 'cancel' },
+      true,
+      signal(),
+    ),
+    /场馆页面/,
+  )
+  assert.equal(writes, 1)
+  assert.equal(pageReads, 1)
+})
+test('orders require an exact fresh match, and only one confirmed request may cancel', async () => {
+  const calls = []
+  const b = new lib.Board(
+    {},
+    new lib.Reservations({
+      async json(site, path, s, opts) {
+        if (path.endsWith('/reserveRecord'))
+          return ok([{ resvUuid: 'own', sceneName: '乙馆羽毛球', resvTime: date }])
+        if (path.endsWith('/cancelReserve')) {
+          calls.push(opts.body)
+          return ok({})
+        }
+        throw Error()
+      },
+    }),
+  )
+  const owner = {}
+  const { rows } = await b.read(owner, { area: 'sport', action: 'mine' }, signal())
+  const preview = () => b.prepare(owner, { operation: 'cancel', items: [{ ref: rows[0].ref }] }, signal())
+  const a = await preview()
+  b.discard(owner, a.ticket)
+  await assert.rejects(b.confirm(owner, a.ticket, signal()))
+  assert.deepEqual(calls, [])
+  const c = await preview()
+  const results = await Promise.allSettled([1, 2].map(() => b.confirm(owner, c.ticket, signal())))
+  assert.equal(results.filter((x) => x.status === 'fulfilled').length, 1)
+  assert.deepEqual(calls, [{ resvUuid: 'own' }])
+})
+test('a cancelled browser read releases the lock, drops its late response and cannot leak into a new query', async (t) => {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true })
+  t.after(() => browser.close())
+  const ctx = await browser.newContext({ offline: true, serviceWorkers: 'block' })
+  const p = await ctx.newPage()
+  let n = 0
+  const old = Promise.withResolvers(),
+    release = Promise.withResolvers()
+  await ctx.route('**/*', async (route) => {
+    if (route.request().isNavigationRequest())
+      return route.fulfill({
+        contentType: 'text/html;charset=utf-8',
+        body: '<button onclick="fetch(\'/venue/site/api/reserve/reserveRecord\')">个人中心</button>',
+      })
+    const index = ++n
+    if (index === 1) {
+      old.resolve()
+      await release.promise
+    }
+    if (index === 2) {
+      release.resolve()
+      await new Promise((resolve) => setTimeout(resolve, 140))
+    }
+    if (index === 3) return route.fulfill({ status: 401, body: '' })
+    return route.fulfill({
+      json: ok([{ resvUuid: 'order' + index, sceneName: index === 1 ? '旧订单' : '新订单', resvTime: date }]),
+    })
+  })
+  await p.goto(lib.sites.sport)
+  const board = new lib.Board(
+    {},
+    new lib.Reservations({
+      json: async () => ({ errorCode: '1130002' }),
+      readSports: (q, s) => lib.sportsPage(p, q, s),
+    }),
+  )
+  const query = (s) => board.read({}, { area: 'sport', action: 'mine' }, s)
+  const count = p.listenerCount('request')
+  const controller = new AbortController()
+  const first = query(controller.signal)
+  await old.promise
+  await assert.rejects(query(signal()), /操作进行中/)
+  controller.abort()
+  await assert.rejects(first, { name: 'AbortError' })
+  assert.equal(p.listenerCount('request'), count)
+  assert.equal((await query(signal())).rows[0].title, '新订单')
+  await assert.rejects(query(signal()), /验证/)
+  assert.equal((await query(signal())).rows[0].title, '新订单')
+  assert.equal(p.listenerCount('request'), count)
+  assert.equal(n, 4)
+})
+test('ordinary, swimming and lottery API paths filter dates, deduplicate and report partial failures', async () => {
+  const calls = []
+  const r = new lib.Reservations({
+    async json(site, path, s, opts) {
+      calls.push(path)
+      assert.equal(site, 'sport')
+      if (path.endsWith('/scene/list'))
+        return ok([
+          { uuid: 'q', sceneName: '甲馆网球' },
+          { uuid: 'swim', sceneName: '甲馆游泳' },
+          { uuid: 'closed', sceneName: '甲馆乒乓球' },
+        ])
+      if (path.includes('uuid=closed')) return { code: 1 }
+      if (path.includes('/scene/detail')) return ok({ sceneUseType: 1 })
+      if (path.endsWith('/reserve/current/page')) {
+        assert.equal(opts.body.reserveDate, date)
+        return ok({ records: [state('q', date), state('q', date), state('q', lib.beijing())] })
+      }
+      if (path.endsWith('/cross/detail'))
+        return ok({ groupReserveVos: [{ ...period(date), currentDate: date }] })
+      if (path.includes('/lottery/scene')) return ok(false)
+      return ok([])
+    },
+  })
+  const result = await r.query(search('甲馆'), signal())
+  assert.deepEqual(
+    result.options.map((o) => o.row.title),
+    ['甲馆网球', '甲馆游泳'],
+  )
+  assert.match(result.message, /甲馆乒乓球.*不完整/)
+  assert.ok(calls.every((url) => !/cancelReserve|plan\/instance/.test(url)))
+})

@@ -82,6 +82,7 @@ export type Result = {
   message?: string
   pages?: number
   connected?: boolean
+  remembered?: boolean
   opened?: boolean
   schedule?: Lesson[]
   preview?: string

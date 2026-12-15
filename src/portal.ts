@@ -1,6 +1,7 @@
 import { chromium, type BrowserContext, type Browser, type Page } from 'playwright'
 import { enterService, requireUser, prompts } from './handoff.ts'
-import { sportsPage } from './sports-page.ts'
+import { BrowserProfile } from './browser-profile.ts'
+import { sportsPage, openSport } from './sports-page.ts'
 import type { Query } from './input.ts'
 import { check, Notice, type Settings } from './input.ts'
 
@@ -41,10 +42,14 @@ const rejected = '学校尚未授权该服务，请在同一校园窗口核对�
 export const loggedOut = '校园尚未连接，请先点击「校园登录」。'
 
 export class Portal {
+  private readonly profile = new BrowserProfile()
+  private remembered = false
+  private closing = false
   private browser?: Browser
   private context?: BrowserContext
   private opening?: Promise<void>
   private readonly tabs = new Map<Site, Promise<Page>>()
+  private sportsWebTab?: Page
   private generation = 0
   onReset?: () => void
   constructor(private readonly config: Settings) {}
@@ -53,64 +58,111 @@ export class Portal {
   }
   private reset() {
     this.generation++
+    this.sportsWebTab = undefined
+    this.remembered = false
     this.tabs.clear()
     this.context = undefined
     this.browser = undefined
     this.onReset?.()
   }
   async close() {
-    const old = this.browser
+    const old = this.browser,
+      context = this.context
     this.reset()
+    await context?.close().catch(() => {})
     await old?.close().catch(() => {})
+    await this.profile?.release()
   }
-  private async launch(signal: AbortSignal) {
+  async logout() {
+    check(!this.closing, '正在退出，请稍后再试。')
+    this.closing = true
+    try {
+      await this.opening?.catch(() => {})
+      await this.close()
+      await this.profile.forget()
+    } finally {
+      this.closing = false
+    }
+  }
+  private async launch(signal: AbortSignal, remember: boolean) {
     await this.close()
     const version = this.generation
+    const saved = remember || (await this.profile.enabled())
+    if (saved) await this.profile.acquire()
     const channels = this.config.browser === 'auto' ? ['chrome', 'msedge', 'chromium'] : [this.config.browser]
-    for (const channel of channels) {
-      signal.throwIfAborted()
-      let browser: Browser | undefined
-      try {
-        browser = await chromium.launch({
-          channel: channel === 'chromium' ? undefined : channel,
-          headless: false,
-        })
-        const context = await browser.newContext({
-          acceptDownloads: false,
-          serviceWorkers: 'block',
-          timezoneId: 'Asia/Shanghai',
-          locale: 'zh-CN',
-        })
-        if (version !== this.generation || signal.aborted) {
-          await browser.close()
-          throw new Notice('登录已取消。')
+    try {
+      for (const channel of channels) {
+        signal.throwIfAborted()
+        let browser: Browser | undefined
+        try {
+          const launch = { channel: channel === 'chromium' ? undefined : channel, headless: false }
+          const settings = {
+            acceptDownloads: false,
+            serviceWorkers: 'block' as const,
+            timezoneId: 'Asia/Shanghai',
+            locale: 'zh-CN',
+          }
+          let context: BrowserContext
+          if (saved) {
+            context = await chromium.launchPersistentContext(this.profile.path, { ...launch, ...settings })
+            browser = context.browser()!
+          } else {
+            browser = await chromium.launch(launch)
+            context = await browser.newContext(settings)
+          }
+          if (version !== this.generation || signal.aborted || this.closing) {
+            await context.close()
+            throw new Notice('登录已取消。')
+          }
+          this.context = context
+          this.browser = browser
+          this.remembered = saved
+          browser.on('disconnected', () => {
+            if (this.browser === browser) {
+              this.reset()
+              void this.profile.release()
+            }
+          })
+          return
+        } catch (e) {
+          await browser?.close().catch(() => {})
+          if (e instanceof Notice) throw e
         }
-        this.context = context
-        this.browser = browser
-        browser.on('disconnected', () => {
-          if (this.browser === browser) this.reset()
-        })
-        return
-      } catch (e) {
-        await browser?.close().catch(() => {})
-        if (e instanceof Notice) throw e
       }
+      throw new Notice(
+        saved
+          ? '无法启动保留登录的校园窗口，请检查浏览器及本机资料是否正在使用。'
+          : '找不到浏览器，请检查本机的 Chrome 或 Edge。',
+      )
+    } catch (e) {
+      await this.profile.release()
+      throw e
     }
-    throw new Notice('找不到浏览器，请检查本机的 Chrome 或 Edge。')
   }
-  async login(signal: AbortSignal) {
+  async login(signal: AbortSignal, remember = false) {
+    check(!this.closing, '正在退出，请稍后再试。')
     if (!this.active) {
-      this.opening ??= this.launch(signal).finally(() => {
+      this.opening ??= this.launch(signal, remember).finally(() => {
         this.opening = undefined
       })
       await this.opening
     }
+    check(!remember || this.remembered, '当前为临时窗口。请先退出，再选择保留登录。')
     const page = await this.tab('home', signal, true)
     await page.bringToFront()
-    return { opened: true, message: '已打开校园窗口。请完成统一认证并保留窗口，回到这里检查连接。' }
+    return {
+      opened: true,
+      remembered: this.remembered,
+      message: this.remembered
+        ? '已打开本机校园窗口。请检查连接，若学校要求，请重新验证。'
+        : '已打开临时校园窗口。请完成统一认证并保留窗口，回到这里检查连接。',
+    }
   }
   async status(signal: AbortSignal) {
-    if (!this.active) return { connected: false, message: loggedOut }
+    if (!this.active)
+      return (await this.profile.enabled())
+        ? { connected: false, remembered: true, message: '本机已保留校园资料，点击「校园登录」重新连接。' }
+        : { connected: false, message: loggedOut }
     const page = await this.tab('home', signal, true)
     // The public welcome page is also under /f/info/. Only an authenticated
     // dashboard, or a genuine sign-out control, counts as an active portal.
@@ -127,6 +179,7 @@ export class Portal {
     return {
       opened: true,
       connected: verified,
+      remembered: this.remembered,
       message: verified
         ? '校园门户已连接。校园网、雨课堂等服务可能需要本人补充验证。'
         : '校园窗口已打开，请完成学校认证后重试。',
@@ -169,7 +222,11 @@ export class Portal {
       const pending = (async () => {
         const destination = await this.landing(site, signal)
         signal.throwIfAborted()
-        const p = await context.newPage()
+        const blank =
+          site === 'home' && this.remembered
+            ? context.pages().find((p) => p.url() === 'about:blank')
+            : undefined
+        const p = blank ?? (await context.newPage())
         try {
           await p.goto(destination, {
             waitUntil: 'domcontentloaded',
@@ -218,8 +275,16 @@ export class Portal {
     await p.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 30000 })
     await p.bringToFront()
   }
+  get sportsWebOnly() {
+    return !!this.sportsWebTab && !this.sportsWebTab.isClosed()
+  }
   async readSports(q: Query, s: AbortSignal) {
-    return sportsPage(await this.tab('sport', s), q, s)
+    const page = await this.tab('sport', s)
+    this.sportsWebTab = page
+    return sportsPage(page, q, s)
+  }
+  async openSport(id: string, title: string, date: string, start: string, end: string, s: AbortSignal) {
+    return openSport(await this.tab('sport', s), id, title, date, start, end, s)
   }
   async reconnectSeat(signal: AbortSignal) {
     const page = await this.tab('seat', signal)

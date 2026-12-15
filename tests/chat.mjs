@@ -5,12 +5,14 @@ import { join } from 'node:path'
 import assert from 'node:assert/strict'
 
 /** Deterministic Messages-compatible loopback model for a real Web chat turn. */
-export async function chatFixture(bundle) {
-  // Only the extracted copy uses an offline room response. Never touch the workstation's login.
+export async function chatFixture(bundle, sport = false) {
+  // Only the extracted copy uses offline school responses. Never touch the workstation's login.
   await appendFile(
     join(bundle, 'dist/index.js'),
     `
 Portal.prototype.json=async function(site,path,signal,options={}){
+  if(site==='sport'&&path.endsWith('/reserveRecord'))
+    return {code:0,data:{records:[{resvUuid:'sample',sceneName:'测试羽毛球场',resvTime:'明天 08:00'}]}}
   if(site!=='room'||options.body||!path.startsWith('/v2/api/activity/room-tickets?state=draft'))throw Error('Unexpected operation')
   return {value:[{id:'mock123',subject:'离线演示草稿',records:[],created:'2026-11-30'}]}
 }
@@ -43,14 +45,14 @@ Portal.prototype.json=async function(site,path,signal,options={}){
     if (tools.includes('one_thu_search')) {
       if (!results.length) {
         name = 'one_thu_search'
-        input = { area: 'room', action: 'drafts' }
-      } else if (results.length === 1 && result.includes('离线演示草稿')) {
+        input = sport ? { area: 'sport', action: 'mine' } : { area: 'room', action: 'drafts' }
+      } else if (results.length === 1 && result.includes(sport ? '测试羽毛球场' : '离线演示草稿')) {
         const ref = result.match(/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}/i)?.[0]
         name = 'one_thu_action'
-        input = { operation: 'remove', items: [{ ref }] }
+        input = { operation: sport ? 'cancel' : 'remove', items: [{ ref }] }
       } else {
         denied = result.includes('未获得本人本次批准')
-        text = denied ? '已保留测试草稿' : '测试结果异常'
+        text = denied ? (sport ? '已保留测试订单' : '已保留测试草稿') : '测试结果异常'
         if (!denied) console.log('Test result', result.slice(0, 210))
       }
     }
@@ -94,17 +96,24 @@ Portal.prototype.json=async function(site,path,signal,options={}){
     baseURL: 'http://127.0.0.1:' + server.address().port,
     async exercise(page) {
       const input = page.locator('[contenteditable="true"]:visible, textarea:visible').first()
-      await input.fill('请查一下我的活动室草稿，删除名为「离线演示草稿」的一条。')
+      await input.fill(
+        sport
+          ? '请查我的体育场馆预约，取消测试羽毛球场的订单。'
+          : '请查一下我的活动室草稿，删除名为「离线演示草稿」的一条。',
+      )
       await input.press('Enter')
       const deny = page.getByRole('button', { name: /拒绝/ }).first()
       await deny.waitFor({ timeout: 90000 })
       await page
-        .getByText(/删除草稿.*活动室/)
+        .getByText(sport ? /取消预约.*体育场馆/ : /删除草稿.*活动室/)
         .first()
         .waitFor()
-      await page.screenshot({ path: '.smoke/approval.png' })
+      await page.screenshot({ path: sport ? '.smoke/sport-approval.png' : '.smoke/approval.png' })
       await deny.click()
-      await page.getByText('已保留测试草稿').first().waitFor({ timeout: 45000 })
+      await page
+        .getByText(sport ? '已保留测试订单' : '已保留测试草稿')
+        .first()
+        .waitFor({ timeout: 45000 })
       assert.ok(denied)
       console.log('Chat search → action → DSH approval → rejection verified')
     },

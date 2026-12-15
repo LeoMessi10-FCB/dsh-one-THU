@@ -53,9 +53,13 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
         check(raw.length < 32768, '请求过大。')
         const { method, params } = JSON.parse(raw)
         const signal = request.signal
+        if (method === 'remember') {
+          check(params?.confirmed === true, '请先在面板选择本机保留登录。')
+          return response(await board.courses.portal.login(signal, true))
+        }
         if (method === 'close') {
           check(params?.confirmed === true, '请先确认退出校园登录。')
-          await board.courses.portal.close()
+          await board.courses.portal.logout()
           return response({ message: '已退出校园登录。', opened: false, connected: false })
         }
         if (method === 'campus') return response(await campus.query(params, signal))
