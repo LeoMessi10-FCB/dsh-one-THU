@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { CourtTarget } from './sports-page.ts'
 import {
   beijing,
+  compareCourt,
   sportServices,
   type SportGrid,
   type SportService,
@@ -13,6 +14,7 @@ import {
 } from './shared.ts'
 import { recordsSchema as list, check, day, hm, type Query, type Change } from './input.ts'
 
+const compareVenue = new Intl.Collator('zh-CN').compare
 const safeId = z
   .union([z.string(), z.number().int()])
   .transform(String)
@@ -175,7 +177,9 @@ export function project(q: Query, data: any): Search {
   } else if (q.area === 'sport') {
     const seen = new Set<string>()
     const identities = new Map<string, string>()
-    const now = Date.now()
+    // All rows refer to a single Beijing day. Comparing canonical HH:mm
+    // also handles future and past dates without parsing each boundary.
+    const now = new Date(Date.now() + 28800000).toISOString().slice(0, 16)
     for (const s of list.parse(data.available)) {
       if (s.date !== q.date) continue
       const start = time.parse(s.beginTime),
@@ -195,25 +199,25 @@ export function project(q: Query, data: any): Search {
         const grid: SportGrid = grids.get(group) ?? { title, mode, courts: [], periods: [] }
         const key = JSON.stringify([group, court])
         const identity = JSON.stringify([s.sceneUuid, target.siteId])
-        check(
-          !identities.has(key) || identities.get(key) === identity,
-          '同名场地无法唯一识别，请在校方页面核对。',
-        )
-        identities.set(key, identity)
-        if (!grid.courts.includes(court)) grid.courts.push(court)
+        const previous = identities.get(key)
+        check(!previous || previous === identity, '同名场地无法唯一识别，请在校方页面核对。')
+        if (!previous) {
+          identities.set(key, identity)
+          grid.courts.push(court)
+        }
         const period = start + '–' + end
         if (!grid.periods.includes(period)) grid.periods.push(period)
         grids.set(group, grid)
       }
-      if (s.blocked || start >= end || Date.parse(q.date + 'T' + end + ':00+08:00') <= now) continue
+      if (s.blocked || start >= end || q.date + 'T' + end <= now) continue
       const key = JSON.stringify([s.sceneUuid, mode, court, start, end])
       if (seen.has(key)) continue
       seen.add(key)
-      const started = Date.parse(q.date + 'T' + start + ':00+08:00') <= now
+      const started = q.date + 'T' + start <= now
       const info = [
         mode,
         started ? '已开始，请在官网核对能否入场' : '',
-        court ? '请本人在校方页面选场' : '具体场地和费用以校方页面为准',
+        court ? '官网选场' : '具体场地和费用以校方页面为准',
       ]
         .filter(Boolean)
         .join(' · ')
@@ -232,11 +236,11 @@ export function project(q: Query, data: any): Search {
     options.sort(
       (a, b) =>
         Number(a.row.started) - Number(b.row.started) ||
-        a.row.start!.localeCompare(b.row.start!) ||
-        a.row.title.localeCompare(b.row.title, 'zh-CN') ||
-        (a.row.court ?? '').localeCompare(b.row.court ?? '', 'zh-CN', { numeric: true }),
+        (a.row.start === b.row.start ? 0 : a.row.start! < b.row.start! ? -1 : 1) ||
+        (a.row.title === b.row.title ? 0 : compareVenue(a.row.title, b.row.title)) ||
+        compareCourt(a.row.court ?? '', b.row.court ?? ''),
     )
-    for (const l of list.parse(data.lottery ?? []))
+    for (const l of q.court || q.start ? [] : list.parse(data.lottery ?? []))
       for (const p of list.parse(l.plans)) {
         if (list.parse(p.dates).some((d) => d.date === q.date && d.unAvailableStatus === 0)) {
           options.push(
@@ -257,7 +261,9 @@ export function project(q: Query, data: any): Search {
         .slice(0, 4)
       message =
         (missing.length ? missing.join('、') + ' 未能完整加载。' : '部分场馆查询失败。') + '结果可能不完整。'
-    } else if (!options.length && !data.partial) message = '所查日期暂无可预约时段。'
+    } else if (!options.length && !data.partial)
+      message =
+        q.court || q.start ? '未查到匹配该场号和时间的可选场次，请检查筛选条件。' : '所查日期暂无可预约时段。'
     if (data.webOnly) message = (message ?? '') + '仅列校方页面的普通时段，抽签请查看「抽签记录」。'
   } else if (q.area === 'seat') {
     for (const lib of list.parse(data.libraries))

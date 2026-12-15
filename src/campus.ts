@@ -90,8 +90,9 @@ export class Campus {
       const result: CampusResult = { notes, entries }
       const external = async (source: 'rain' | 'oj') => {
         const data = await call(source)
-        if (data.partial) notes.push('当前仅显示部分作业。')
-        notes.push('未明确标记已交的作业会显示为待核对，请在课程页面确认。')
+        if (data.partial) notes.push((source === 'rain' ? '雨课堂' : 'OJ') + '仅显示部分作业。')
+        const notice = '未明确标记已交的作业会显示为待核对，请在课程页面确认。'
+        if (!notes.includes(notice)) notes.push(notice)
         return due(rows(data), source === 'rain' ? '雨课堂' : 'OJ')
       }
       switch (q.topic) {
@@ -131,10 +132,19 @@ export class Campus {
           await part('网络学堂', async () => {
             const all = rows(await call('courses')).filter((r) => r.summary?.pendingHomework !== 0)
             if (all.length > 20) notes.push('待查课程过多，本次仅核对前 20 门。')
-            for (const r of all.slice(0, 20)) {
-              await part('课程「' + text(r.name) + '」的作业', async () =>
-                due(rows(await call('pending', validId(r.id))), text(r.name)),
-              )
+            // Only read an already-authenticated course list in pairs. Settle
+            // the pair before releasing the lock or reporting a fatal error.
+            for (let i = 0; i < Math.min(20, all.length); i += 2) {
+              const pair = all.slice(i, i + 2)
+              const batch = await Promise.allSettled(pair.map(async (r) => call('pending', validId(r.id))))
+              s.throwIfAborted()
+              for (const [j, item] of batch.entries()) {
+                const name = text(pair[j].name)
+                await part('课程「' + name + '」的作业', async () => {
+                  if (item.status === 'rejected') throw item.reason
+                  return due(rows(item.value), name)
+                })
+              }
             }
             notes.push('网络学堂按课程待交数筛选，作业列表可能不完整。')
             return []

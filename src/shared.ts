@@ -62,6 +62,8 @@ export const sportServices = {
   training: '训练、辅导课',
 }
 export type SportService = keyof typeof sportServices
+// Sorting can compare a court name thousands of times in a single query.
+export const compareCourt = new Intl.Collator('zh-CN', { numeric: true }).compare
 export type SportGrid = { title: string; mode: string; courts: string[]; periods: string[] }
 export type Row = {
   ref: string

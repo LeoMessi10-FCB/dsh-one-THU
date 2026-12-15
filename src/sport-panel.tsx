@@ -1,5 +1,5 @@
-import React, { useState } from 'react'
-import type { Result, Row, SportGrid } from './shared.ts'
+import React from 'react'
+import { compareCourt, type Result, type Row, type SportGrid } from './shared.ts'
 
 export function SportDirectory({
   catalog,
@@ -32,20 +32,25 @@ export function SportDirectory({
   )
 }
 
+export type CourtView = { byCourt?: boolean; onlyFree?: boolean }
 export function CourtBoard({
   grid,
+  view = {},
+  update,
   rows,
   date,
   select,
 }: {
   grid: SportGrid
+  view?: CourtView
+  update: (view: CourtView) => void
   rows: Row[]
   date: string
   select: (row: Row) => void
 }) {
-  const [byCourt, setByCourt] = useState(false)
+  const { byCourt = false, onlyFree = false } = view
   const times = grid.periods.slice().sort()
-  const courts = grid.courts.slice().sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }))
+  const courts = grid.courts.slice().sort(compareCourt)
   const available = new Map(
     rows
       .filter((r) => r.title === grid.title && r.mode === grid.mode && r.court)
@@ -62,15 +67,26 @@ export function CourtBoard({
           <p>{[date, grid.mode, courts.length + ' 个' + unit].filter(Boolean).join(' · ')}</p>
         </div>
         <div className="ot-row ot-seg">
-          <button aria-pressed={!byCourt} onClick={() => setByCourt(false)}>
+          <button aria-pressed={!byCourt} onClick={() => update({ ...view, byCourt: false })}>
             按时间
           </button>
-          <button aria-pressed={byCourt} onClick={() => setByCourt(true)}>
+          <button aria-pressed={byCourt} onClick={() => update({ ...view, byCourt: true })}>
             按{unit}
           </button>
         </div>
       </div>
-      <small>点选可约场次，核对后前往校方页面。灰色项不可选。</small>
+      <div className="ot-row ot-court-head">
+        <small>点选场次后前往校方页面。{!onlyFree && '灰色项不可选。'}</small>
+        <label className="ot-row">
+          <input
+            type="checkbox"
+            checked={onlyFree}
+            onChange={(e) => update({ ...view, onlyFree: e.target.checked })}
+          />
+          仅看可选
+        </label>
+      </div>
+      {onlyFree && !available.size && <p>暂无可选场次。</p>}
       {headings.map((heading) => {
         const items = cells.map((text) => {
           const [court, period] = byCourt ? [heading, text] : [text, heading]
@@ -78,6 +94,7 @@ export function CourtBoard({
           return { text, court, period, row }
         })
         const free = items.filter((cell) => cell.row)
+        if (onlyFree && !free.length) return null
         const started = !byCourt && free[0]?.row?.started
         const conflicts = [
           ...new Set(
@@ -102,7 +119,7 @@ export function CourtBoard({
             </div>
             {free.length > 0 && (
               <div className={'ot-cells' + (byCourt ? ' ot-time-cells' : '')}>
-                {items.map(({ text, court, period, row }) => (
+                {(onlyFree ? free : items).map(({ text, court, period, row }) => (
                   <button
                     key={text}
                     disabled={!row}

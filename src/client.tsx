@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react'
 import css from './panel.css'
-import { SportDirectory, CourtBoard } from './sport-panel.tsx'
+import { SportDirectory, CourtBoard, type CourtView } from './sport-panel.tsx'
 import { Services } from './services.tsx'
 import type { CampusResult } from './shared.ts'
 import {
@@ -143,12 +143,13 @@ function Dialog({ children, close }: { children: React.ReactNode; close: () => v
 function Workspace({ area, active }: { area: Area; active: boolean }) {
   const course = area === 'course'
   const [mode, setMode] = useState<Mode>('search')
-  const [sem, setSem] = useState(semester())
-  const [date, setDate] = useState(beijing())
+  const [sem, setSem] = useState(() => semester())
+  const [date, setDate] = useState(() => beijing())
   const [lib, setLib] = useState('35')
   const [by, setBy] = useState<Query['by']>('kcm')
   const [key, setKey] = useState('')
   const [available, setAvailable] = useState(false)
+  const [views, setViews] = useState<Record<number, CourtView>>({})
   const [results, setResults] = useState<Result>()
   const [page, setPage] = useState(1)
   const [loading, setLoading] = useState('')
@@ -160,6 +161,8 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
   const [fields, setFields] = useState<Record<string, string>>({})
   const [receipt, setReceipt] = useState<Result>()
   const lock = useRef(false)
+  // Keep the hook state when switching sections, not a hidden DOM for every result.
+  if (!active) return null
   const search = mode === 'search'
   const dates = Array.from({ length: area === 'seat' ? 2 : 7 }, (_, i) => beijing(i))
   const danger = modal && ['cancel', 'remove', 'revoke', 'drop'].includes(modal.op)
@@ -171,6 +174,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
         ? ['search', 'catalog', 'mine', 'lotteries']
         : ['search', 'mine']
   const empty = () => {
+    setViews({})
     setResults(undefined)
     setFeedback('')
     setError('')
@@ -320,7 +324,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
     </>
   )
   return (
-    <section hidden={!active}>
+    <section>
       <div className="ot-row ot-head">
         <h2>{titles[area]}</h2>
       </div>
@@ -616,10 +620,12 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
                     }}
                   />
                 )}
-                {results.grids?.map((g) => (
+                {results.grids?.map((g, i) => (
                   <CourtBoard
                     key={JSON.stringify([g.title, g.mode])}
                     grid={g}
+                    view={views[i]}
+                    update={(value) => setViews({ ...views, [i]: value })}
                     rows={results.rows!}
                     date={date}
                     select={(row) => open('sport', row)}

@@ -187,3 +187,20 @@ test('API tennis courts with simultaneous starts stay distinct through chat page
     0,
   )
 })
+test('a specific court or start never suggests an unrelated lottery or an ended slot', () => {
+  const date = lib.beijing(1)
+  const data = {
+    available: [],
+    lottery: [
+      {
+        sceneName: '北体',
+        plans: [{ lotteryUuid: 'a', title: '整馆抽签', dates: [{ date, unAvailableStatus: 0 }] }],
+      },
+    ],
+  }
+  for (const filter of [{ court: '乒3' }, { start: '18:00' }]) {
+    const result = lib.project({ area: 'sport', action: 'search', date, ...filter }, data)
+    assert.deepEqual(result.options, [])
+    assert.match(result.message, /筛选条件/)
+  }
+})

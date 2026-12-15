@@ -133,3 +133,40 @@ test('card balance recovery, classroom day index, explicit query allowlist and f
   ])
     await assert.rejects(c.query(arg, signal))
 })
+test('agenda limits concurrency to two, preserves source order on ties and reports a failed course', async () => {
+  let active = 0,
+    peak = 0
+  const courses = ['a', 'b', 'c', 'd', 'e'].map((id) => ({ id, name: '课' + id }))
+  const campus = new Campus(async (op, [id]) => {
+    if (op === 'courses') return { rows: courses }
+    if (op === 'schedule') return []
+    peak = Math.max(peak, ++active)
+    await new Promise((resolve) => setTimeout(resolve, id === 'a' ? 25 : 1))
+    active--
+    if (id === 'c') throw new Notice('作业服务不可用')
+    return { rows: [{ title: id, deadline: date }] }
+  })
+  const result = await campus.query({ topic: 'agenda', date }, signal)
+  assert.equal(active, 0)
+  assert.equal(peak, 2)
+  assert.deepEqual(
+    result.entries.map((x) => x.title),
+    ['a', 'b', 'd', 'e'],
+  )
+  assert.match(result.notes.join(), /课c.*作业服务不可用/)
+})
+test('cancelled agenda drains active reads before the next query and starts no further courses', async () => {
+  const stop = new AbortController()
+  const calls = []
+  const campus = new Campus(async (op, [id]) => {
+    if (op === 'courses') return { rows: ['a', 'b', 'c'].map((id) => ({ id, name: id })) }
+    if (op === 'schedule') return []
+    calls.push(id)
+    if (id === 'b') stop.abort()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    calls.push('done-' + id)
+    return { rows: [] }
+  })
+  await assert.rejects(campus.query({ topic: 'agenda', date }, stop.signal), { name: 'AbortError' })
+  assert.deepEqual(calls.sort(), ['a', 'b', 'done-a', 'done-b'])
+})

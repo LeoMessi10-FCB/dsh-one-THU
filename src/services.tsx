@@ -26,7 +26,7 @@ type Props = { mode: 'study' | 'life'; active: boolean; load: (q: CampusQuery) =
 export function Services({ mode, active, load }: Props) {
   const academic = mode === 'study'
   const [topic, setTopic] = useState<Topic>(academic ? 'agenda' : 'card')
-  const [date, setDate] = useState(beijing())
+  const [date, setDate] = useState(() => beijing())
   const [rain, setRain] = useState(false),
     [oj, setOj] = useState(false)
   const [display, setDisplay] = useState('实用')
@@ -93,8 +93,9 @@ export function Services({ mode, active, load }: Props) {
       document.removeEventListener('visibilitychange', refresh)
     }
   }, [active, topic, balance, threshold])
+  if (!active) return null
   return (
-    <section hidden={!active}>
+    <section>
       <div className="ot-head ot-row">
         <h2>{academic ? '学习与日程' : '校园生活'}</h2>
         <small>校园服务 · 只读</small>
