@@ -56,7 +56,17 @@ const due = (items: Record<string, any>[], source: string): CampusEntry[] =>
   items.map((r) => ({
     kind: '作业',
     title: text(r.title),
-    detail: join(source, r.courseName, r.graded ? '已批改' : r.submitted ? '已交' : '待交或待核对'),
+    detail: join(
+      source === '雨课堂' && r.exam ? '雨课堂试卷' : source,
+      r.courseName,
+      source === '雨课堂' && r.status
+        ? r.status
+        : r.graded
+          ? '已批改'
+          : r.submitted
+            ? '已交'
+            : '待交或待核对',
+    ),
     time: minutes(r.deadline),
     pending: !r.submitted && !r.graded,
   }))
@@ -93,12 +103,16 @@ export class Campus {
       const notes: string[] = [],
         entries: CampusEntry[] = []
       const result: CampusResult = { notes, entries }
-      const external = async (source: 'rain' | 'oj') => {
-        const data = await call(source)
+      const external = async (source: 'rain' | 'oj', ...range: string[]) => {
+        const data = await call(source, ...range)
+        const assignments = rows(data)
         if (data.partial) notes.push((source === 'rain' ? '雨课堂' : 'OJ') + '仅显示部分作业。')
         const notice = '未明确标记已交的作业会显示为待核对，请在课程页面确认。'
-        if (!notes.includes(notice)) notes.push(notice)
-        return due(rows(data), source === 'rain' ? '雨课堂' : 'OJ')
+        if (source === 'rain') {
+          if (data.incompleteStatus || assignments.some((row) => row.status === '状态待核对'))
+            notes.push('雨课堂部分提交状态无法核实，请在课程页面确认。')
+        } else if (!notes.includes(notice)) notes.push(notice)
+        return due(assignments, source === 'rain' ? '雨课堂' : 'OJ')
       }
       switch (request.topic) {
         case 'agenda': {
@@ -154,7 +168,7 @@ export class Campus {
             notes.push('网络学堂按课程待交数筛选，作业列表可能不完整。')
             return []
           })
-          if (request.rain) await part('雨课堂', () => external('rain'))
+          if (request.rain) await part('雨课堂', () => external('rain', from, to))
           if (request.oj) await part('OJ', () => external('oj'))
           result.entries = entries
             .filter(

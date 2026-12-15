@@ -631,6 +631,12 @@ export class Portal {
             if (location.origin !== origin) throw Error()
             const target = new URL(path, origin)
             const headers: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest' }
+            if (
+              origin === 'https://pro.yuketang.cn' &&
+              (target.pathname.startsWith('/mooc-api/v1/lms/exercise/get_exercise_list/') ||
+                target.pathname === '/v/exam/cover')
+            )
+              headers.XTBZ = 'ykt'
             if (opts.csrf) {
               const el = document.querySelector<HTMLInputElement>('input[name="_csrf"]')
               const meta = document.querySelector<HTMLMetaElement>('meta[name="_csrf"]')

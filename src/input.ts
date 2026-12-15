@@ -3,6 +3,7 @@ import { activities, titles, courseCategories, operations, libraries } from './s
 
 export class Notice extends Error {}
 export class LoginRequired extends Notice {}
+export class ServiceVerification extends Notice {}
 export function check(test: unknown, msg: string): asserts test {
   if (!test) throw new Notice(msg)
 }

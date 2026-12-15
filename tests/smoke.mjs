@@ -261,6 +261,28 @@ try {
             },
           })
         }
+        if (params.topic === 'rain' && !background)
+          return r.fulfill({
+            json: {
+              entries: [
+                {
+                  kind: '作业',
+                  title: '已批改样本',
+                  time: '',
+                  detail: '雨课堂 · 数学 · 已批改',
+                  pending: false,
+                },
+                {
+                  kind: '作业',
+                  title: '待核对样本',
+                  time: '',
+                  detail: '雨课堂试卷 · 数学 · 部分完成',
+                  pending: true,
+                },
+              ],
+              notes: [],
+            },
+          })
         if (params.topic === 'rain' || params.topic === 'oj') {
           background = false
           return r.fulfill({
@@ -433,6 +455,13 @@ try {
         .waitFor()
       await page.getByText('门户已连接', { exact: true }).waitFor()
       assert.equal(background, false)
+      if (service === '雨课堂') {
+        await button('查询雨课堂').click()
+        const done = page.getByRole('article').filter({ hasText: '已批改样本' })
+        await done.getByText('雨课堂 · 数学 · 已批改', { exact: true }).waitFor()
+        assert.equal(await done.locator('.ot-due').count(), 0)
+        await page.getByRole('article').filter({ hasText: '待核对样本' }).locator('.ot-due').waitFor()
+      }
     }
     await button('校园生活').click()
     await button('查询校园卡').click()

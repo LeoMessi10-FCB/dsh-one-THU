@@ -1,6 +1,7 @@
 import { load } from 'cheerio/slim'
 import { z } from 'zod'
 import { recordsSchema as rows, check, Notice } from './input.ts'
+import { rainAssignments } from './rain.ts'
 import { encodeSchool } from './courses.ts'
 import type { Portal } from './portal.ts'
 import type { Read } from './campus.ts'
@@ -105,60 +106,30 @@ async function learning(portal: Portal, operation: string, id: unknown, signal: 
   return { complete: false, rows: items }
 }
 
-async function auxiliary(portal: Portal, rain: boolean, signal: AbortSignal) {
+async function ojAssignments(portal: Portal, signal: AbortSignal) {
   const items = []
   let partial = false
-  if (rain) {
-    const courses = rows.parse(
-      (await portal.json('rain', '/v2/api/web/courses/list?identity=2', signal)).data?.list,
-    )
-    partial = courses.length > 20
-    for (const course of courses.slice(0, 20)) {
-      const data = await portal.json(
-        'rain',
-        '/v2/api/web/logs/learn/' + part(course.classroom_id) + '?page=0&offset=200&sort=0&actype=-1',
-        signal,
-      )
-      const events = rows.parse(data.data?.activities)
-      partial ||= events.length === 200
-      for (const activity of events) {
-        if (![19, 20].includes(Number(activity.type))) continue
-        const content = activity.content || {}
-        items.push({
-          title: name(activity.title || content.title || content.name || '作业'),
-          courseName: name(course.name),
-          deadline: toLocal(content.score_d),
-          submitted: content.submitted === true,
-        })
+  const courses = await portal.json('oj', '/api/course/list', signal)
+  for (const course of rows.parse(courses.courses ?? courses.data?.courses)) {
+    const base = '/api/course/' + part(course._id)
+    const ranked = await portal.json('oj', base + '/rank', signal)
+    const contests = rows.parse((ranked.courseRank ?? ranked.data?.courseRank)?.contests)
+    for (const contestEntry of contests) {
+      if (items.length >= 40) {
+        partial = true
+        break
       }
+      const result = await portal.json('oj', base + '/contest/' + part(contestEntry._id) + '/context', signal)
+      const contest = result.context ?? result.data?.context
+      check(contest?.schedule, 'OJ 未返回作业时间。')
+      items.push({
+        title: name(contestEntry.title || contest.metadata?.title),
+        courseName: name(course.title),
+        deadline: toLocal(contest.schedule.effectiveEndAt ?? contest.schedule.endAt),
+        submitted: contest.status?.submitted === true,
+      })
     }
-  } else {
-    const courses = await portal.json('oj', '/api/course/list', signal)
-    for (const course of rows.parse(courses.courses ?? courses.data?.courses)) {
-      const base = '/api/course/' + part(course._id)
-      const ranked = await portal.json('oj', base + '/rank', signal)
-      const contests = rows.parse((ranked.courseRank ?? ranked.data?.courseRank)?.contests)
-      for (const contestEntry of contests) {
-        if (items.length >= 40) {
-          partial = true
-          break
-        }
-        const result = await portal.json(
-          'oj',
-          base + '/contest/' + part(contestEntry._id) + '/context',
-          signal,
-        )
-        const contest = result.context ?? result.data?.context
-        check(contest?.schedule, 'OJ 未返回作业时间。')
-        items.push({
-          title: name(contestEntry.title || contest.metadata?.title),
-          courseName: name(course.title),
-          deadline: toLocal(contest.schedule.effectiveEndAt ?? contest.schedule.endAt),
-          submitted: contest.status?.submitted === true,
-        })
-      }
-      if (partial) break
-    }
+    if (partial) break
   }
   return { rows: items, partial }
 }
@@ -262,8 +233,9 @@ export function schoolReader(portal: Portal): Read {
       case 'pending':
         return learning(portal, topic, arg, signal)
       case 'rain':
+        return rainAssignments(portal, signal, args, name, toLocal)
       case 'oj':
-        return auxiliary(portal, topic === 'rain', signal)
+        return ojAssignments(portal, signal)
       case 'schedule': {
         const compact = (d: unknown) => String(d).replaceAll('-', '')
         const route =

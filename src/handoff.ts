@@ -1,5 +1,5 @@
 import type { BrowserContext, Page } from 'playwright'
-import { check, Notice } from './input.ts'
+import { check, ServiceVerification } from './input.ts'
 import type { Site } from './portal.ts'
 
 export const prompts: Partial<Record<Site, string>> = {
@@ -20,7 +20,9 @@ export async function requireUser(page: Page, site: Site): Promise<never> {
   const pending = backgroundAuth.get(page.context())
   if (pending) {
     pending.site = site
-    throw new Notice('该服务需要本人验证，请点击「校园窗口」或使用 login 打开校方页面，完成验证后重新查询。')
+    throw new ServiceVerification(
+      '该服务需要本人验证，请点击「校园窗口」或使用 login 打开校方页面，完成验证后重新查询。',
+    )
   }
   if (site === 'room' && new URL(page.url()).origin === 'https://student.tsinghua.edu.cn') {
     // Use the official service guide (including the university's own QR code).
@@ -51,7 +53,7 @@ export async function requireUser(page: Page, site: Site): Promise<never> {
     }
   }
   await page.bringToFront().catch(() => {})
-  throw new Notice(prompts[site] ?? '学校尚未授权该服务，请在同一校园窗口核对访问权限。')
+  throw new ServiceVerification(prompts[site] ?? '学校尚未授权该服务，请在同一校园窗口核对访问权限。')
 }
 
 // Only activate the site's own SSO entry. Do not fill identity forms, enter

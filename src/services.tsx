@@ -285,7 +285,7 @@ export function Services({ mode, active, connected, load }: Props) {
           <small>
             {academic
               ? '网络学堂、雨课堂或 OJ 需要验证时会打开校园窗口。请核对各标签页，完成验证后重新查询。'
-              : '校园网需要单独验证时会打开校园窗口。请在自助服务页完成验证，再刷新查询。'}
+              : '宿舍电费或校园网需要单独验证时会打开校园窗口。验证后请重新查询。'}
           </small>
         </div>
       )}
