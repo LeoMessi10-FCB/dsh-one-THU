@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { beijing, type CampusEntry, type CampusResult } from './shared.ts'
-import { check, day, Notice, message } from './input.ts'
+import { recordsSchema as list, check, day, Notice, message } from './input.ts'
 
 export const campusQuery = z.strictObject({
   topic: z.enum([
@@ -50,7 +50,6 @@ const text = (x: unknown) =>
         .trim()
     : ''
 const join = (...parts: unknown[]) => parts.map(text).filter(Boolean).join(' · ')
-const list = z.array(z.record(z.string(), z.any()))
 const rows = (x: any) => list.parse(x.rows)
 const minutes = (x: unknown) => text(x).replace('T', ' ').slice(0, 16)
 const due = (items: Record<string, any>[], source: string): CampusEntry[] =>

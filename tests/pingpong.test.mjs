@@ -155,9 +155,17 @@ test('API tennis courts with simultaneous starts stay distinct through chat page
     page.rows.map((r) => r.court),
     ['网26', '网27'],
   )
+  assert.equal(board.refs.size, 2)
+  assert.deepEqual(
+    [...board.refs.keys()],
+    page.rows.map((row) => row.ref),
+  )
   assert.equal(page.total, 27)
   assert.equal(page.summary[0].times[0].courts.length, 27)
   assert.equal(page.pages, 2)
+  const panel = await board.read({}, request, AbortSignal.timeout(1000))
+  assert.equal(panel.rows.length, 27)
+  assert.equal(board.refs.size, 29)
   assert.ok(!JSON.stringify(page).includes('hidden-id-'))
   const past = lib.beijing(-1)
   assert.equal(

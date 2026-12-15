@@ -1,18 +1,12 @@
 import { load } from 'cheerio/slim'
 import { z } from 'zod'
-import { check, Notice } from './input.ts'
+import { recordsSchema as rows, check, Notice } from './input.ts'
 import { encodeSchool } from './courses.ts'
 import type { Portal } from './portal.ts'
 import type { Read } from './campus.ts'
 
-const rows = z.array(z.record(z.string(), z.any()))
-const part = (x: unknown) =>
-  encodeURIComponent(
-    z
-      .string()
-      .regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,100}$/)
-      .parse(String(x ?? '')),
-  )
+const coursePart = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,100}$/)
+const part = (x: unknown) => encodeURIComponent(coursePart.parse(String(x ?? '')))
 const name = (x: unknown) =>
   load(String(x ?? ''))
     .root()

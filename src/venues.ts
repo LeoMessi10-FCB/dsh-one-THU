@@ -1,20 +1,16 @@
 import { load } from 'cheerio/slim'
 import { z } from 'zod'
-import { check, hm, Notice, type Change, type Query } from './input.ts'
-import { courtSessions, normalizeSport } from './sports-page.ts'
+import { recordsSchema as many, check, hm, Notice, type Change, type Query } from './input.ts'
+import { groupSessions, courtSessions, normalizeSport } from './sports-page.ts'
 import { beijing, libraries, sportServices } from './shared.ts'
 import type { Portal } from './portal.ts'
 import type { Option } from './reservations.ts'
 
 type Data = Record<string, any>
-const many = z.array(z.record(z.string(), z.any()))
 const records = (r: any) =>
   many.parse(Array.isArray(r) ? r : (r?.records ?? r?.value ?? r?.list ?? r?.dataList ?? r?.rows))
-const key = (value: any) =>
-  z
-    .string()
-    .regex(/^[A-Za-z0-9_-]{1,96}$/)
-    .parse(String(value ?? ''))
+const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,96}$/)
+const key = (value: unknown) => identifier.parse(String(value ?? ''))
 const pad = (x: number) => String(x).padStart(2, '0')
 const at = (minutes: number) => pad(Math.floor(minutes / 60)) + ':' + pad(minutes % 60)
 const minute = (clock: string) => {
@@ -264,10 +260,6 @@ export class VenueAccess {
     for (const scene of scenes.slice(0, 10)) {
       const sceneUuid = key(scene.uuid),
         sceneName = scene.sceneName
-      const add = (date: unknown, from: string, to: string) => {
-        if (String(date).replaceAll('-', '') === q.date!.replaceAll('-', ''))
-          available.push({ sceneUuid, sceneName, date: q.date, beginTime: from, endTime: to, mode: '入场' })
-      }
       try {
         if (/游泳/.test(sceneName) || scene.resvKind === 'CROSS_RESERVE') {
           const cross = await this.sport('reserve/cross/detail', s, {
@@ -276,12 +268,7 @@ export class VenueAccess {
             reserveStartDate: q.date,
             reserveEndDate: q.date,
           })
-          for (const g of many.parse(cross.groupReserveVos)) {
-            if (g.reserveStatus?.reserveStatus !== 'Y') continue
-            if (g.openRule?.openTime?.length)
-              for (const t of g.openRule.openTime) add(g.currentDate, t.startTime, t.endTime)
-            else add(g.currentDate, g.beginTime, g.endTime)
-          }
+          available.push(...groupSessions(many.parse(cross.groupReserveVos), q.date!, sceneUuid, sceneName))
         } else {
           const devices = records(await this.sport('site/devKind/list?uuid=' + sceneUuid, s))
           const buildings = records(

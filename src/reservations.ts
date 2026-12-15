@@ -11,7 +11,7 @@ import {
   type Row,
   type Result,
 } from './shared.ts'
-import { check, day, hm, type Query, type Change } from './input.ts'
+import { recordsSchema as list, check, day, hm, type Query, type Change } from './input.ts'
 
 const safeId = z
   .union([z.string(), z.number().int()])
@@ -27,7 +27,6 @@ const time = z
   .string()
   .transform((v) => (v.length === 8 && v.endsWith(':00') ? v.slice(0, 5) : v))
   .pipe(hm)
-const list = z.array(z.record(z.string(), z.any()))
 const dateTime = (v: unknown) => {
   if (!v) return ''
   const d = new Date(/^\d{13}$/.test(String(v)) ? Number(v) : Date.parse(String(v)))
@@ -39,7 +38,6 @@ export type Option = {
   service?: SportService
   target?: CourtTarget
   id: string
-  kind?: string
   min?: number
   max?: number
   sysKind?: number
@@ -57,11 +55,9 @@ function entry(
   info: string,
   actions: Op[],
   extra: Partial<Row> = {},
-  kind?: string,
 ): Option {
   return {
     id: safeId.parse(id),
-    kind,
     row: { ref: '', title: label.parse(title), detail, info, actions, ...extra },
   }
 }
@@ -301,7 +297,6 @@ export function project(q: Query, data: any): Search {
         const id = safeId.parse(space ? r.devId : r.id)
         options.push({
           id,
-          kind: roomType,
           min: r.minUser,
           max: space ? r.maxUser : r.capacity,
           sysKind: r.sysKind,

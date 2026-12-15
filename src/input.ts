@@ -21,6 +21,7 @@ const field = z
   .min(1)
   .max(100)
   .regex(/^(?!-)[^\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]+$/)
+export const recordsSchema = z.array(z.record(z.string(), z.any()))
 export const day = z.iso.date()
 export const hm = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/)
 const keys = <T extends object>(o: T) =>

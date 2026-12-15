@@ -420,3 +420,18 @@ test('ordinary, swimming and lottery API paths filter dates, deduplicate and rep
   assert.match(result.message, /甲馆乒乓球.*不完整/)
   assert.ok(calls.every((url) => !/cancelReserve|plan\/instance/.test(url)))
 })
+test('group sessions require the same venue and day on both transports', () => {
+  const open = {
+    currentDate: date,
+    sceneUuid: 'pool',
+    reserveStatus: { reserveStatus: 'Y' },
+    openRule: { openTime: [{ startTime: '10:00', endTime: '11:00' }] },
+  }
+  assert.equal(lib.groupSessions([open], date, 'pool', '泳池')[0].beginTime, '10:00')
+  assert.throws(() => lib.groupSessions([open], date, 'another', '泳池'), /场馆/)
+  assert.throws(() => lib.groupSessions([open], lib.beijing(2), 'pool', '泳池'), /日期/)
+  assert.deepEqual(
+    lib.groupSessions([{ ...open, reserveStatus: { reserveStatus: 'N' } }], date, 'pool', '泳池'),
+    [],
+  )
+})

@@ -4,7 +4,7 @@ import { Board } from './board.ts'
 import { Campus, campusQuery } from './campus.ts'
 import { Courses } from './courses.ts'
 import { Reservations } from './reservations.ts'
-import { route, type Result } from './shared.ts'
+import { route } from './shared.ts'
 import { config, check, message, mutation, query, confirmation, toolSchema } from './input.ts'
 
 export const name = 'one-thu'
@@ -86,8 +86,11 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
     async execute(args: unknown, exec: Execution) {
       try {
         check(exec.agent, '请在当前会话中操作。')
-        const result = await board.read(exec.agent, args, exec.signal)
-        return compact(result, (args as { page?: number }).page)
+        const { rows, ...result } = await board.read(exec.agent, args, exec.signal, 'chat')
+        return JSON.stringify({
+          ...result,
+          rows: rows?.map(({ course, ...r }) => ({ ...r, flag: course?.flag, rank: course?.zy })),
+        })
       } catch (e) {
         throw Error(message(e))
       }
@@ -145,44 +148,6 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
         throw Error(message(e))
       }
     },
-  })
-}
-function compact({ rows, grids, ...result }: Result, page = 1) {
-  // The panel receives the full matrix. Keep every court discoverable in
-  // chat even if one page cannot hold all the actionable references.
-  const summary = grids?.map((g) => ({
-    venue: g.title,
-    mode: g.mode || undefined,
-    courtCount: g.courts.length,
-    times: g.periods
-      .slice()
-      .sort()
-      .map((period) => {
-        const open =
-          rows?.filter(
-            (r) => r.court && r.title === g.title && r.mode === g.mode && r.start + '–' + r.end === period,
-          ) ?? []
-        return { period, started: open[0]?.started || undefined, courts: open.map((r) => r.court) }
-      })
-      .filter((t) => t.courts.length),
-  }))
-  const offset = grids ? (page - 1) * 25 : 0
-  return JSON.stringify({
-    summary,
-    ...(grids ? { page, pages: Math.ceil((rows?.length ?? 0) / 25) } : {}),
-    ...result,
-    total: rows?.length,
-    rows: rows?.slice(offset, offset + 25).map(({ course, ...r }) => ({
-      ...r,
-      flag: course?.flag,
-      rank: course?.zy,
-    })),
-    hint:
-      rows && rows.length > 25
-        ? grids
-          ? '每页 25 条，按 page 翻页或用 court 和 start 查询具体场次。'
-          : '只显示前 25 条，请缩小关键词或在面板查看完整结果。'
-        : undefined,
   })
 }
 export function apply(ctx: Host, options: unknown = {}) {

@@ -1,7 +1,17 @@
 import { randomUUID } from 'node:crypto'
 import { type Courses } from './courses.ts'
 import { type Reservations, type Option } from './reservations.ts'
-import { flags, operations, overlaps, rankName, titles, type Area, type Row, type Result } from './shared.ts'
+import {
+  flags,
+  operations,
+  overlaps,
+  rankName,
+  titles,
+  type Area,
+  type Row,
+  type Result,
+  type SportGrid,
+} from './shared.ts'
 import { check, mutation, query, message, type Change, type Query } from './input.ts'
 
 import { week, clashes, type Schedule } from './week.ts'
@@ -12,6 +22,44 @@ type Plan = { targets: Target[]; change: Change; expires: number; preview: strin
 const match = (a: Row, b: Row) =>
   a.course!.code === b.course!.code && Number(a.course!.seq) === Number(b.course!.seq)
 const clean = (s: string) => s.replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 260)
+
+// Only mint capabilities for rows actually delivered to the caller. The chat
+// summary still covers all courts, without keeping the other targets alive.
+function chatPage(options: Option[], { grids, ...rest }: Result, page = 1) {
+  const total = options.length
+  const offset = grids ? (page - 1) * 25 : 0
+  const result = {
+    ...rest,
+    total,
+    ...(grids
+      ? { page, pages: Math.ceil(total / 25), summary: grids.map((g) => courtSummary(g, options)) }
+      : {}),
+    hint:
+      total <= 25
+        ? undefined
+        : grids
+          ? '每页 25 条，按 page 翻页或用 court 和 start 查询具体场次。'
+          : '只显示前 25 条，请缩小关键词或在面板查看完整结果。',
+  }
+  return { result, visible: options.slice(offset, offset + 25) }
+}
+
+function courtSummary(grid: SportGrid, options: Option[]) {
+  const periods = new Map<string, { period: string; started?: boolean; courts: string[] }>()
+  for (const { row } of options) {
+    if (!row.court || row.title !== grid.title || row.mode !== grid.mode) continue
+    const period = row.start + '–' + row.end
+    const time = periods.get(period) ?? { period, started: row.started || undefined, courts: [] }
+    time.courts.push(row.court)
+    periods.set(period, time)
+  }
+  return {
+    venue: grid.title,
+    mode: grid.mode || undefined,
+    courtCount: grid.courts.length,
+    times: [...periods.values()].sort((a, b) => a.period.localeCompare(b.period)),
+  }
+}
 
 export class Board {
   private readonly refs = new Map<string, Target>()
@@ -55,7 +103,12 @@ export class Board {
       this.busy.delete(area)
     }
   }
-  async read(owner: Owner, input: unknown, signal: AbortSignal): Promise<Result> {
+  async read(
+    owner: Owner,
+    input: unknown,
+    signal: AbortSignal,
+    view: 'panel' | 'chat' = 'panel',
+  ): Promise<Result> {
     const q = query.parse(input)
     check(q.action !== 'catalog' || q.area === 'sport', '仅体育场馆支持场馆目录。')
     check(
@@ -105,20 +158,21 @@ export class Board {
       }
       s.throwIfAborted()
       if (!options) return rest
-      const rows = options.map((o) => {
+      const { result, visible } =
+        view === 'chat' ? chatPage(options, rest, q.page) : { result: rest, visible: options }
+      const expires = Date.now() + 30 * 60000
+      const rows = visible.map((o) => {
         const ref = randomUUID(),
           row = { ...o.row, ref }
-        const original = { ...row }
+        if (row.actions.length) this.refs.set(ref, { owner, q, option: { ...o, row: { ...row } }, expires })
         if (q.area !== 'course' && q.action === 'search') {
           const warning = clashes(this.schedules.get(owner), q.date, row.start, row.end)
           if (warning) row.info += ' · ' + warning
         }
-        if (row.actions.length)
-          this.refs.set(ref, { owner, q, option: { ...o, row: original }, expires: Date.now() + 30 * 60000 })
         return row
       })
       while (this.refs.size > 5000) this.refs.delete(this.refs.keys().next().value!)
-      return { ...rest, rows }
+      return { ...result, rows }
     })
   }
 

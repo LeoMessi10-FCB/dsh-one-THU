@@ -328,6 +328,24 @@ export function courtSessions(courts: Data[], date: string, uuid: string, name: 
 export function availableSessions(courts: Data[], date: string, uuid: string, name: string) {
   return courtSessions(courts, date, uuid, name).filter((slot) => !slot.blocked)
 }
+// Web and direct responses must use identical date, venue and status rules.
+export function groupSessions(source: Data[], date: string, uuid: string, name: string): Slot[] {
+  const groups = source.filter((g) => onDay(g.currentDate, date))
+  check(groups.length || !source.length, dayClosed)
+  return groups.flatMap((g) => {
+    check(!g.sceneUuid || g.sceneUuid === uuid, wrongScene)
+    if (g.reserveStatus?.reserveStatus !== 'Y') return []
+    const times: Data[] = g.openRule?.openTime?.length ? g.openRule.openTime : [g]
+    return times.map((t) => ({
+      sceneName: name,
+      sceneUuid: uuid,
+      date,
+      mode: '入场',
+      beginTime: t.startTime ?? t.beginTime,
+      endTime: t.endTime,
+    }))
+  })
+}
 function list(data: any): Data[] {
   const result = data?.records ?? data
   check(Array.isArray(result), '学校没有返回可核对的列表，请重新查询。')
@@ -450,24 +468,8 @@ async function slots(page: Page, name: string, date: string, s: AbortSignal, exp
     await ready()
     check(scene(page) === uuid, wrongScene)
   }
-  if (Array.isArray(data.groupReserveVos)) {
-    const groups: Data[] = data.groupReserveVos.filter((g: Data) => onDay(g.currentDate, date))
-    check(groups.length || !data.groupReserveVos.length, dayClosed)
-    const items: Slot[] = groups.flatMap((g) => {
-      check(!g.sceneUuid || g.sceneUuid === uuid, wrongScene)
-      if (g.reserveStatus?.reserveStatus !== 'Y') return []
-      const times: Data[] = g.openRule?.openTime?.length ? g.openRule.openTime : [g]
-      return times.map((t) => ({
-        sceneName: name,
-        sceneUuid: uuid,
-        date,
-        mode: '入场',
-        beginTime: t.startTime ?? t.beginTime,
-        endTime: t.endTime,
-      }))
-    })
-    return { items, partial: false }
-  }
+  if (Array.isArray(data.groupReserveVos))
+    return { items: groupSessions(data.groupReserveVos, date, uuid, name), partial: false }
   return courtPages(page, data, uuid, date, name, s)
 }
 

@@ -1,0 +1,108 @@
+// Reproducible offline scenarios. Run with node --expose-gc tests/benchmark.mjs.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
+import { lib } from './runtime.mjs'
+const date = lib.beijing(1)
+const signal = new AbortController().signal
+const ms = (n) => Math.round(n * 100) / 100
+async function sample(name, task, rounds = 15) {
+  for (let i = 0; i < 3; i++) await task()
+  global.gc()
+  const times = [],
+    cpu = process.cpuUsage()
+  let result
+  for (let i = 0; i < rounds; i++) {
+    const before = performance.now()
+    result = await task()
+    times.push(performance.now() - before)
+  }
+  const { user, system } = process.cpuUsage(cpu)
+  times.sort((a, b) => a - b)
+  console.log(
+    JSON.stringify({
+      name,
+      rounds,
+      p50: ms(times[Math.floor(rounds / 2)]),
+      p95: ms(times[Math.ceil(rounds * 0.95) - 1]),
+      cpuMs: ms((user + system) / 1000 / rounds),
+      ...result,
+    }),
+  )
+}
+function sports(venues, count, periods) {
+  const available = Array.from({ length: venues * count * periods }, (_, i) => {
+    const venue = Math.floor(i / (count * periods)),
+      court = Math.floor(i / periods) % count
+    const start = (i % periods) + 8
+    return {
+      sceneName: '网球场馆' + venue,
+      sceneUuid: 's' + venue,
+      siteId: 'c' + court,
+      sessionId: 't' + i,
+      mode: '包场',
+      court: '网' + (court + 1),
+      date,
+      beginTime: String(start).padStart(2, '0') + ':00',
+      endTime: String(start + 1).padStart(2, '0') + ':00',
+    }
+  })
+  const q = { action: 'search', area: 'sport', keyword: '网球', date }
+  return async () => {
+    const board = new lib.Board({}, { query: async () => lib.project(q, { available }) })
+    const tools = {}
+    lib.register(
+      {
+        on() {},
+        tools: {
+          register(t) {
+            tools[t.name] = t
+          },
+        },
+        connection: { fetch: { register() {} } },
+      },
+      board,
+    )
+    const raw = await tools.one_thu_search.execute(q, { agent: {}, signal })
+    const page = JSON.parse(raw)
+    assert.equal(page.total, available.length)
+    assert.equal(page.rows.length, Math.min(25, available.length))
+    assert.equal(page.summary.flatMap((g) => g.times.flatMap((t) => t.courts)).length, available.length)
+    // Same text-block heuristic as DSH 0.2.2-rc.5 token-meter, not billed tokens.
+    return {
+      slots: page.total,
+      refs: board.refs.size,
+      bytes: Buffer.byteLength(raw),
+      estimatedTokens: Math.ceil(raw.length / 4) + 4,
+    }
+  }
+}
+const sizes = Object.fromEntries(
+  ['index', 'client'].map((n) => [n, readFileSync('dist/' + n + '.js').length]),
+)
+console.log(JSON.stringify({ node: process.version, sizes }))
+await sample('small', sports(1, 16, 5))
+await sample('large', sports(4, 64, 10))
+const courses = Array.from({ length: 12 }, (_, i) => ({ id: 'c' + i, name: '课程' + i }))
+await sample(
+  'agenda',
+  async () => {
+    let active = 0,
+      peak = 0,
+      requests = 0
+    const campus = new lib.Campus(async (op) => {
+      requests++
+      if (op === 'schedule') return []
+      if (op === 'courses') return { rows: courses }
+      assert.equal(op, 'pending')
+      peak = Math.max(peak, ++active)
+      await delay(10)
+      active--
+      return { rows: [{ title: '作业', deadline: date + ' 12:00' }] }
+    })
+    const data = await campus.query({ topic: 'agenda', date }, signal)
+    assert.equal(data.entries.length, 12)
+    return { requests, peak }
+  },
+  9,
+)
