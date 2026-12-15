@@ -1,10 +1,22 @@
 import { z } from 'zod'
 import { beijing, type CampusEntry, type CampusResult } from './shared.ts'
-import { recordsSchema as list, check, day, LoginRequired, message } from './input.ts'
+import { recordsSchema as list, check, day, semester, LoginRequired, message } from './input.ts'
+import {
+  combineTerms,
+  eventsBetween,
+  milestoneDate,
+  officialCalendar,
+  schoolWeek,
+  shiftDate as shift,
+  termEvents,
+  weekCount,
+  type Term,
+} from './academic-calendar.ts'
 
 export const campusQuery = z.strictObject({
   topic: z.enum([
     'agenda',
+    'calendar',
     'courses',
     'homework',
     'notices',
@@ -18,7 +30,9 @@ export const campusQuery = z.strictObject({
     'buildings',
     'classrooms',
   ]),
-  date: day.optional().describe('agenda七天起始YYYY-MM-DD'),
+  date: day.optional().describe('北京时间YYYY-MM-DD，agenda起始或calendar定位'),
+  semester: semester.optional().describe('calendar学期如2026-2027-1，秋1春2夏3'),
+  sync: z.boolean().optional().describe('calendar超出公开范围时选填，联网补查网络学堂学期'),
   courseId: z
     .string()
     .regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,89}$/)
@@ -33,7 +47,7 @@ export const campusQuery = z.strictObject({
     .regex(/^[\p{L}\p{N} ().（）_-]+$/u)
     .optional()
     .describe('空教室用buildings查询名'),
-  week: z.int().min(1).max(60).optional().describe('空教室必填教学周'),
+  week: z.int().min(1).max(60).optional().describe('空教室或calendar教学周，从1起'),
   weekday: z.int().min(1).max(7).optional().describe('周一至日1–7'),
   period: z.int().min(1).max(6).optional().describe('大节1–6'),
   threshold: z.number().min(0).max(99999).optional().describe('校园卡预警线，元'),
@@ -70,8 +84,43 @@ const due = (items: Record<string, any>[], source: string): CampusEntry[] =>
     time: minutes(r.deadline),
     pending: !r.submitted && !r.graded,
   }))
-const shift = (day: string, n: number) => new Date(Date.parse(day) + n * 86400000).toISOString().slice(0, 10)
 const validId = (id: unknown) => campusQuery.shape.courseId.unwrap().parse(String(id ?? ''))
+
+function calendarResult(request: CampusQuery, extra?: Term[]): CampusResult {
+  const terms = combineTerms(extra)
+  const notes: string[] = []
+  let date = request.date ?? beijing()
+  if (request.semester || request.week) {
+    const term = request.semester
+      ? terms.find((item) => item.semester === request.semester)
+      : schoolWeek(date, terms).term
+    check(term, '没有该学期的校历，请核对学期，或同步网络学堂已公布的学期。')
+    const week = request.week ?? 1
+    check(week <= weekCount(term), '所选学期共 ' + weekCount(term) + ' 周，请核对周次。')
+    date = shift(term.first, 7 * (week - 1))
+  }
+  const calendar = schoolWeek(date, terms)
+  const { term, monday, sunday, breakName } = calendar
+  const wholeTerm = request.semester && !request.week && term
+  const to = wholeTerm ? term.last : sunday
+  const events = wholeTerm ? termEvents(term) : eventsBetween(monday, sunday)
+  if (!wholeTerm && !request.week && (term?.source === '清华校历' || breakName))
+    events.push(
+      ...eventsBetween(shift(to, 1), shift(to, 90))
+        .filter((event) => event.start > to)
+        .slice(0, 3),
+    )
+  const entries = events.map((event) => ({
+    kind: '校历',
+    time: milestoneDate(event),
+    title: event.title,
+    detail: event.start > to ? '后续安排' : '',
+  }))
+  if (!term && !breakName) notes.push('暂无该日期的教学周数据，不能据此判断是否放假。')
+  if (term?.source === '网络学堂') notes.push('按网络学堂学期日期推算周次，假期和调课请核对校方通知。')
+  notes.push('校历安排以学校最新通知为准。' + officialCalendar)
+  return { calendar, ...(extra ? { terms: extra } : {}), entries, notes }
+}
 
 export class Campus {
   private readonly abort = new AbortController()
@@ -87,6 +136,21 @@ export class Campus {
   }
   async query(input: unknown, signal: AbortSignal): Promise<CampusResult> {
     const request = campusQuery.parse(input)
+    check(
+      request.topic === 'calendar' || (request.semester === undefined && request.sync === undefined),
+      'semester 和 sync 仅用于周历校历。',
+    )
+    if (request.topic === 'calendar') {
+      check(!request.date || !(request.semester || request.week), '请按日期或学期周次查询，不可同时填写。')
+      check(
+        !request.date || (request.date >= '1900-01-01' && request.date <= '2100-12-31'),
+        '请选择 1900 至 2100 年的日期。',
+      )
+      check(
+        Object.keys(request).every((key) => ['topic', 'date', 'semester', 'week', 'sync'].includes(key)),
+        '周历仅支持日期、学期、周次和同步选项。',
+      )
+    }
     check(!this.busy, '学习与生活查询进行中，请稍候。')
     const operationSignal = AbortSignal.any([
       signal,
@@ -115,9 +179,17 @@ export class Campus {
         return due(assignments, source === 'rain' ? '雨课堂' : 'OJ')
       }
       switch (request.topic) {
+        case 'calendar': {
+          const extra = request.sync ? await call('calendar') : undefined
+          operationSignal.throwIfAborted()
+          return calendarResult(request, extra)
+        }
         case 'agenda': {
           const from = request.date ?? beijing(),
             to = shift(from, 6)
+          result.calendar = schoolWeek(from)
+          for (const event of eventsBetween(from, to))
+            notes.push('校历 · ' + milestoneDate(event) + ' · ' + event.title)
           const part = async (label: string, load: () => Promise<CampusEntry[]>) => {
             try {
               entries.push(...(await load()))
@@ -149,7 +221,9 @@ export class Campus {
             })),
           )
           await part('网络学堂', async () => {
-            const all = rows(await call('courses')).filter((r) => r.summary?.pendingHomework !== 0)
+            const courses = await call('courses')
+            if (courses.terms?.length) result.calendar = schoolWeek(from, combineTerms(courses.terms))
+            const all = rows(courses).filter((r) => r.summary?.pendingHomework !== 0)
             if (all.length > 20) notes.push('待查课程过多，本次仅核对前 20 门。')
             // Only read an already-authenticated course list in pairs. Settle
             // the pair before releasing the lock or reporting a fatal error.

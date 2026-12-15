@@ -34,7 +34,8 @@ export function apply(ctx) {
   ctx.effect(()=>ctx.appReady.onReady(async ()=>{
     const names = ctx.tools.schemas().filter(t=>t.name.startsWith('one_thu_')).map(t=>t.name).sort()
     const value = await ctx.tools.get('one_thu_search').execute({area:'course',action:'status'}, {agent:{},signal:AbortSignal.timeout(3000)})
-    console.log('CAMPUS_RESULT '+JSON.stringify([names,JSON.parse(value)]))
+    const publicWeek = await ctx.tools.get('one_thu_campus').execute({topic:'calendar',date:'2026-12-15'}, {agent:{},signal:AbortSignal.timeout(3000)})
+    console.log('CAMPUS_RESULT '+JSON.stringify([names,JSON.parse(value),JSON.parse(publicWeek).calendar.week]))
   }))
 }`,
 )
@@ -170,9 +171,64 @@ try {
     assert.deepEqual(JSON.parse(snapshot[1]), [
       ['one_thu_action', 'one_thu_campus', 'one_thu_search'],
       { connected: false, message: '校园尚未连接，请先点击「校园登录」。' },
+      14,
     ])
     await button('体育场馆').click()
     await page.screenshot({ path: '.smoke/sport.png' })
+    // Public academic dates must work without any account or campus requests.
+    await button('学习日程').click()
+    const calendarCalls = []
+    const watchCalendar = (request) => {
+      if (
+        request.url().endsWith('/api/plugins/one-thu/request') &&
+        request.method() === 'POST' &&
+        request.postDataJSON().method === 'campus'
+      )
+        calendarCalls.push(request.postDataJSON().params)
+    }
+    page.on('request', watchCalendar)
+    await button('周历校历').click()
+    const calendarDate = page.getByLabel('校历日期', { exact: true })
+    await calendarDate.fill('2026-12-15')
+    await page.getByText('第 14 周 · 双周', { exact: true }).waitFor()
+    await page.locator('.ot-cal').screenshot({ path: '.smoke/calendar.png' })
+    const overview = page.locator('.ot-cal-term')
+    await overview.locator('summary').click()
+    await overview.getByText('中秋节放假', { exact: true }).click()
+    assert.equal(await calendarDate.inputValue(), '2026-09-25')
+    await overview.locator('summary').click()
+    await calendarDate.fill('2026-12-15')
+    await button('下周').click()
+    assert.equal(await calendarDate.inputValue(), '2026-12-22')
+    await button('下周').click()
+    await page.getByText('2026-12-28 至 2027-01-03', { exact: true }).waitFor()
+    await page.locator('.ot-cal-summary').getByText('元旦放假', { exact: true }).click()
+    assert.equal(await calendarDate.inputValue(), '2027-01-01')
+    await calendarDate.fill('2027-01-22')
+    await page.getByRole('heading', { name: '寒假', exact: true }).waitFor()
+    assert.equal(await page.getByLabel('跳转教学周').isEnabled(), false)
+    await page.getByLabel('校历学期').selectOption('2026-2027-3')
+    await page.getByLabel('跳转教学周').selectOption('11')
+    await page.getByText('2027-09-06 至 2027-09-12', { exact: true }).waitFor()
+    await page.setViewportSize({ width: 390, height: 850 })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await calendarDate.fill('2027-04-30')
+    await page.locator('.ot-cal-summary').getByText('校庆及劳动节放假调休', { exact: true }).waitFor()
+    // DSH animates its sidebar offscreen when the viewport becomes narrow.
+    await page.getByLabel('校历学期').click({ trial: true })
+    await page.locator('.ot-cal').screenshot({ path: '.smoke/calendar-mobile.png', animations: 'disabled' })
+    assert.ok(await page.locator('.ot-panel').evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
+    await button('下个月').click()
+    await button('上个月').click()
+    await page.emulateMedia({ colorScheme: 'light' })
+    await page.setViewportSize({ width: 1376, height: 840 })
+    assert.deepEqual(calendarCalls, [])
+    await calendarDate.fill('2026-12-15')
+    await button('查看本周日程').click()
+    await page.getByRole('alert').filter({ hasText: '请先点击' }).waitFor()
+    assert.equal(calendarCalls.at(-1).topic, 'agenda')
+    assert.equal(calendarCalls.at(-1).date, '2026-12-14')
+    page.off('request', watchCalendar)
     // Only the following UI exercise uses synthetic data. Never forward a write.
     await button('本科选课').click()
     const calls = []
@@ -249,6 +305,18 @@ try {
             status: 400,
             json: { error: '请先点击「校园登录」，在学校统一认证窗口完成验证。', loginRequired: true },
           })
+        if (params.topic === 'calendar') {
+          assert.deepEqual(params, { topic: 'calendar', date: '2027-09-22', sync: true })
+          return r.fulfill({
+            json: {
+              entries: [],
+              notes: [],
+              terms: [
+                { semester: '2027-2028-1', first: '2027-09-20', last: '2028-01-23', source: '网络学堂' },
+              ],
+            },
+          })
+        }
         if (params.topic === 'electricity') {
           if (background) {
             background = false
@@ -444,6 +512,18 @@ try {
       await page.getByText('七天内待交或待核对 1 项').waitFor()
     }
     await page.screenshot({ path: '.smoke/agenda.png' })
+    // Supplemental dates should survive the round trip through the personal agenda.
+    await button('周历校历').click()
+    await calendarDate.fill('2027-09-22')
+    await page.getByRole('heading', { name: '暂无周次' }).waitFor()
+    await button('同步网络学堂学期').click()
+    await page.getByText(/已核对网络学堂的学期日期/).waitFor()
+    await button('查看本周日程').click()
+    await page.getByText('七天内待交或待核对 1 项').waitFor()
+    await page.locator('.ot-agenda-calendar').click()
+    await page.getByText('第 1 周 · 单周', { exact: true }).waitFor()
+    assert.equal(await calendarDate.inputValue(), '2027-09-20')
+    assert.equal(await page.getByLabel('校历学期').inputValue(), '2027-2028-1')
     for (const service of ['雨课堂', 'OJ 作业']) {
       await button('转入后台').click()
       await button('确认转入后台').click()
@@ -532,7 +612,7 @@ try {
     console.log(
       'DSH ' +
         version +
-        ' packed web profile OK, tools, 7 tabs, agenda, card alert, owner Fetch and simulated confirmation verified',
+        ' packed web profile OK, tools, 7 tabs, calendar, agenda, card alert, owner Fetch and simulated confirmation verified',
     )
   } finally {
     const unexpected = errors.filter((m) => !m.includes('400 (Bad Request)'))

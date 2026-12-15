@@ -1,7 +1,8 @@
 import { load } from 'cheerio/slim'
 import { z } from 'zod'
-import { recordsSchema as rows, check, Notice } from './input.ts'
+import { recordsSchema as rows, check, Notice, day, semester } from './input.ts'
 import { rainAssignments } from './rain.ts'
+import { mondayOf, shiftDate, type Term } from './academic-calendar.ts'
 import { encodeSchool } from './courses.ts'
 import type { Portal } from './portal.ts'
 import type { Read } from './campus.ts'
@@ -27,16 +28,55 @@ const pageRows = (data: any) => {
   const list = Array.isArray(data) ? data : (data?.object ?? data?.resultList)
   return rows.parse(list?.aaData ?? list?.resultsList ?? list)
 }
+// Project only verified term boundaries. Never pass portal metadata into a calendar.
+export function learningTerms(response: any): Term[] {
+  const candidates = [response?.result, ...(Array.isArray(response?.resultList) ? response.resultList : [])]
+  const terms: Term[] = []
+  const calendarDate = (raw: unknown) => {
+    const value = String(raw ?? '')
+      .trim()
+      .replace(/^\/?Date\((\d{10,13})(?:[+-]\d{4})?\)\/?$/, '$1')
+    if (
+      !/^(?:\d{10}(?:\d{3})?|\d{4}[-/]\d{2}[-/]\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?)$/.test(
+        value,
+      )
+    )
+      return
+    const date = day.safeParse(toLocal(value).slice(0, 10))
+    if (date.success && date.data >= '1900-01-01' && date.data <= '2100-12-31') return date.data
+  }
+  for (const term of candidates.slice(0, 12)) {
+    const id = semester.safeParse(term?.id ?? term?.xnxq)
+    if (!id.success) continue
+    const start = calendarDate(term.kssj),
+      end = calendarDate(term.jssj)
+    if (!start || !end) continue
+    const weekday = new Date(start).getUTCDay()
+    const first = mondayOf(weekday === 6 || weekday === 0 ? shiftDate(start, 2) : start)
+    const year = id.data.slice(id.data.endsWith('-1') ? 0 : 5, id.data.endsWith('-1') ? 4 : 9)
+    if (!first.startsWith(year + '-') || end < first || end >= shiftDate(first, 7 * 30)) continue
+    if (terms.some((item) => item.semester === id.data || (item.first <= end && item.last >= first))) continue
+    terms.push({ semester: id.data, first, last: end, source: '网络学堂' })
+  }
+  return terms
+}
 async function learning(portal: Portal, operation: string, id: unknown, signal: AbortSignal) {
   const get = (path: string, form?: Record<string, string>) =>
     portal.json('learn', '/b/' + path, signal, { csrf: true, form })
-  if (operation === 'courses') {
-    const term = (await get('kc/zhjw_v_code_xnxq/getCurrentAndNextSemester')).result
+  if (operation === 'courses' || operation === 'calendar') {
+    const response = await get('kc/zhjw_v_code_xnxq/getCurrentAndNextSemester')
+    const terms = learningTerms(response)
+    if (operation === 'calendar') {
+      check(terms.length, '网络学堂未返回可核对的学期日期。')
+      return terms
+    }
+    const term = response.result
     const current = part(term?.id ?? term?.xnxq ?? term)
     const result = await get(
       'wlxt/kc/v_wlkc_xs_xkb_kcb_extend/student/loadCourseBySemesterId/' + current + '/zh',
     )
     return {
+      terms,
       rows: pageRows(result).map((r) => ({
         id: part(r.wlkcid),
         name: name(r.kcm || r.zywkcm),
@@ -226,6 +266,7 @@ export function schoolReader(portal: Portal): Read {
   return async (topic, args, signal) => {
     const [arg, second] = args
     switch (topic) {
+      case 'calendar':
       case 'courses':
       case 'files':
       case 'notices':

@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { beijing, type CampusResult } from './shared.ts'
+import { CalendarPanel } from './calendar-panel.tsx'
+import { combineTerms, publishedTerms, schoolWeek, termName, weekLabel } from './academic-calendar.ts'
 import type { CampusQuery } from './campus.ts'
 
-const study = { agenda: '七日日程', courses: '网络学堂', rain: '雨课堂', oj: 'OJ 作业' }
+const study = { agenda: '七日日程', calendar: '周历校历', courses: '网络学堂', rain: '雨课堂', oj: 'OJ 作业' }
 const life = {
   card: '校园卡',
   electricity: '宿舍电费',
@@ -31,6 +33,7 @@ type Props = {
 export function Services({ mode, active, connected, load }: Props) {
   const academic = mode === 'study'
   const [topic, setTopic] = useState<Topic>(academic ? 'agenda' : 'card')
+  const [terms, setTerms] = useState(publishedTerms)
   const [date, setDate] = useState(() => beijing())
   const [rain, setRain] = useState(false),
     [oj, setOj] = useState(false)
@@ -56,12 +59,13 @@ export function Services({ mode, active, connected, load }: Props) {
   }
   async function query(request: CampusQuery, caption = '') {
     if (working.current) return
-    working.current = true
-    setBusy(true)
     setTopic(request.topic)
     setScope(request)
     setCaption(caption)
     clear()
+    if (request.topic === 'calendar') return
+    working.current = true
+    setBusy(true)
     try {
       if (request.topic === 'card') {
         if (!threshold || Number(threshold) < 0 || Number(threshold) > 99999)
@@ -74,11 +78,13 @@ export function Services({ mode, active, connected, load }: Props) {
       const data = await load({
         ...request,
         ...(request.topic === 'agenda'
-          ? { date, rain, oj }
+          ? { date: request.date ?? date, rain, oj }
           : request.topic === 'card'
             ? { threshold: Number(threshold) }
             : {}),
       })
+      const term = data.calendar?.term
+      if (term?.source === '网络学堂') setTerms((previous) => combineTerms([term, ...previous]))
       setResult(data)
       if (request.topic === 'card') setBalance(data.balance)
     } catch (e) {
@@ -102,6 +108,7 @@ export function Services({ mode, active, connected, load }: Props) {
     }
   }, [active, topic, balance, threshold])
   if (!active) return null
+  const week = schoolWeek(date || beijing(), terms)
   return (
     <section>
       <div className="ot-head ot-row">
@@ -116,149 +123,172 @@ export function Services({ mode, active, connected, load }: Props) {
             </button>
           ))}
         </div>
-        <div className="ot-row ot-flex ot-filters">
-          {agenda && (
-            <>
-              <input
-                aria-label="起始日期"
-                type="date"
-                value={date}
-                onChange={(e) => {
-                  setDate(e.target.value)
-                  clear()
-                }}
-              />
-              <label className="ot-row">
+        {topic === 'calendar' ? (
+          <CalendarPanel
+            initial={date}
+            terms={terms}
+            onTerms={(extra) => setTerms(combineTerms(extra))}
+            load={load}
+            onAgenda={(monday) => {
+              setDate(monday)
+              void query({ topic: 'agenda', date: monday })
+            }}
+          />
+        ) : (
+          <div className="ot-row ot-flex ot-filters">
+            {agenda && (
+              <>
                 <input
-                  type="checkbox"
-                  checked={rain}
+                  aria-label="起始日期"
+                  type="date"
+                  value={date}
                   onChange={(e) => {
-                    setRain(e.target.checked)
+                    setDate(e.target.value)
                     clear()
                   }}
                 />
-                雨课堂
-              </label>
-              <label className="ot-row">
-                <input
-                  type="checkbox"
-                  checked={oj}
-                  onChange={(e) => {
-                    setOj(e.target.checked)
-                    clear()
-                  }}
-                />
-                OJ
-              </label>
-              <div className="ot-row ot-seg">
-                {['极简', '实用', '完整'].map((name) => (
-                  <button key={name} aria-pressed={display === name} onClick={() => setDisplay(name)}>
-                    {name}
+                <label className="ot-row">
+                  <input
+                    type="checkbox"
+                    checked={rain}
+                    onChange={(e) => {
+                      setRain(e.target.checked)
+                      clear()
+                    }}
+                  />
+                  雨课堂
+                </label>
+                <label className="ot-row">
+                  <input
+                    type="checkbox"
+                    checked={oj}
+                    onChange={(e) => {
+                      setOj(e.target.checked)
+                      clear()
+                    }}
+                  />
+                  OJ
+                </label>
+                <div className="ot-row ot-seg">
+                  {['极简', '实用', '完整'].map((name) => (
+                    <button key={name} aria-pressed={display === name} onClick={() => setDisplay(name)}>
+                      {name}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+            {detail && (
+              <>
+                <b>{caption}</b>
+                {Object.entries(sub).map(([key, label]) => (
+                  <button
+                    key={key}
+                    aria-pressed={topic === key}
+                    onClick={() => query({ ...scope, topic: key as Topic }, caption)}
+                  >
+                    {label}
                   </button>
                 ))}
-              </div>
-            </>
-          )}
-          {detail && (
-            <>
-              <b>{caption}</b>
-              {Object.entries(sub).map(([key, label]) => (
-                <button
-                  key={key}
-                  aria-pressed={topic === key}
-                  onClick={() => query({ ...scope, topic: key as Topic }, caption)}
-                >
-                  {label}
-                </button>
-              ))}
-            </>
-          )}
-          {topic === 'card' && (
-            <label className="ot-row">
-              余额预警线
-              <input
-                type="number"
-                min="0"
-                max="99999"
-                step="0.01"
-                value={threshold}
-                onChange={(e) => {
-                  setThreshold(e.target.value)
-                  clear()
-                }}
-              />
-              元
-            </label>
-          )}
-          {topic === 'classrooms' && (
-            <>
-              <b>{caption}</b>
+              </>
+            )}
+            {topic === 'card' && (
               <label className="ot-row">
-                教学周
+                余额预警线
                 <input
                   type="number"
-                  min="1"
-                  max="60"
-                  value={scope.week ?? ''}
+                  min="0"
+                  max="99999"
+                  step="0.01"
+                  value={threshold}
                   onChange={(e) => {
+                    setThreshold(e.target.value)
                     clear()
-                    setScope({ ...scope, week: Number(e.target.value) })
                   }}
                 />
+                元
               </label>
-              <select
-                aria-label="星期"
-                value={scope.weekday ?? 0}
-                onChange={(e) => {
-                  clear()
-                  setScope({ ...scope, weekday: Number(e.target.value) || undefined })
-                }}
-              >
-                <option value="0">全周</option>
-                {[...'一二三四五六日'].map((n, i) => (
-                  <option key={i} value={i + 1}>
-                    周{n}
-                  </option>
-                ))}
-              </select>
-              <select
-                aria-label="大节"
-                value={scope.period ?? 0}
-                onChange={(e) => {
-                  clear()
-                  setScope({ ...scope, period: Number(e.target.value) || undefined })
-                }}
-              >
-                <option value="0">全天</option>
-                {[1, 2, 3, 4, 5, 6].map((n) => (
-                  <option key={n} value={n}>
-                    第 {n} 大节
-                  </option>
-                ))}
-              </select>
-            </>
-          )}
-          <button className="ot-primary" onClick={() => query(scope, caption)}>
-            {result ? '刷新' : '查询' + labels[topic]}
-          </button>
-          {topic === 'news' && (
-            <>
-              <button
-                disabled={(scope.page ?? 1) <= 1}
-                onClick={() => query({ topic, page: scope.page! - 1 })}
-              >
-                上一页
-              </button>
-              <button
-                disabled={!result?.entries.length}
-                onClick={() => query({ topic, page: (scope.page ?? 1) + 1 })}
-              >
-                下一页
-              </button>
-            </>
-          )}
-        </div>
+            )}
+            {topic === 'classrooms' && (
+              <>
+                <b>{caption}</b>
+                <label className="ot-row">
+                  教学周
+                  <input
+                    type="number"
+                    min="1"
+                    max="60"
+                    value={scope.week ?? ''}
+                    onChange={(e) => {
+                      clear()
+                      setScope({ ...scope, week: Number(e.target.value) })
+                    }}
+                  />
+                </label>
+                <select
+                  aria-label="星期"
+                  value={scope.weekday ?? 0}
+                  onChange={(e) => {
+                    clear()
+                    setScope({ ...scope, weekday: Number(e.target.value) || undefined })
+                  }}
+                >
+                  <option value="0">全周</option>
+                  {[...'一二三四五六日'].map((n, i) => (
+                    <option key={i} value={i + 1}>
+                      周{n}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="大节"
+                  value={scope.period ?? 0}
+                  onChange={(e) => {
+                    clear()
+                    setScope({ ...scope, period: Number(e.target.value) || undefined })
+                  }}
+                >
+                  <option value="0">全天</option>
+                  {[1, 2, 3, 4, 5, 6].map((n) => (
+                    <option key={n} value={n}>
+                      第 {n} 大节
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
+            <button className="ot-primary" onClick={() => query(scope, caption)}>
+              {result ? '刷新' : '查询' + labels[topic]}
+            </button>
+            {topic === 'news' && (
+              <>
+                <button
+                  disabled={(scope.page ?? 1) <= 1}
+                  onClick={() => query({ topic, page: scope.page! - 1 })}
+                >
+                  上一页
+                </button>
+                <button
+                  disabled={!result?.entries.length}
+                  onClick={() => query({ topic, page: (scope.page ?? 1) + 1 })}
+                >
+                  下一页
+                </button>
+              </>
+            )}
+          </div>
+        )}
       </fieldset>
+      {agenda && date && (
+        <button
+          className="ot-text ot-agenda-calendar"
+          onClick={() => query({ topic: 'calendar' })}
+          disabled={busy}
+        >
+          {week.term ? termName(week.term) + ' · ' : ''}
+          {weekLabel(week)}　查看周历 ›
+        </button>
+      )}
       {balance !== undefined && balance < Number(threshold) && (
         <p className="ot-error" role="alert">
           校园卡余额偏低，上次查询为 {balance.toFixed(2)} 元。余额恢复后刷新将自动撤回提醒。
@@ -274,7 +304,7 @@ export function Services({ mode, active, connected, load }: Props) {
           {failure.message}
         </p>
       )}
-      {!busy && !result && (
+      {topic !== 'calendar' && !busy && !result && (
         <div className="ot-note">
           <b>{academic ? '学习安排' : '校园服务'}</b>
           <p>

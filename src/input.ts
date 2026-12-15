@@ -29,7 +29,7 @@ export const hm = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/)
 const keys = <T extends object>(o: T) =>
   Object.keys(o) as [Extract<keyof T, string>, ...Extract<keyof T, string>[]]
 const area = z.enum(keys(titles))
-const semester = z
+export const semester = z
   .string()
   .regex(/^\d{4}-\d{4}-[123]$/)
   .refine((s) => +s.slice(0, 4) + 1 === +s.slice(5, 9))

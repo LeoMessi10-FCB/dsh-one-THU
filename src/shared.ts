@@ -1,3 +1,4 @@
+import type { SchoolWeek, Term } from './academic-calendar.ts'
 export const route = '/api/plugins/one-thu/request'
 export const titles = {
   course: '本科选课',
@@ -88,7 +89,14 @@ export type CampusEntry = {
   building?: string
   week?: number
 }
-export type CampusResult = { entries: CampusEntry[]; notes: string[]; balance?: number; low?: boolean }
+export type CampusResult = {
+  calendar?: SchoolWeek
+  terms?: Term[]
+  entries: CampusEntry[]
+  notes: string[]
+  balance?: number
+  low?: boolean
+}
 export type Lesson = { day: string; hours: string; title: string; detail: string }
 type Score = { teacher: string; mean: number; count: number }
 export type Ratings = {

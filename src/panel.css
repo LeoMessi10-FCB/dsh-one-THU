@@ -430,6 +430,185 @@
     padding-inline: 12px;
   }
 }
+.ot-cal {
+  --cal-accent: light-dark(#73418c, #d4a6f0);
+  --cal-wash: color-mix(in srgb, var(--cal-accent) 9%, transparent);
+  margin: 22px 0;
+}
+.ot-cal-toolbar {
+  margin-bottom: 22px;
+}
+.ot-cal-sync {
+  margin-left: auto;
+}
+.ot-cal-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: clamp(18px, 4cqw, 44px);
+  margin: 8px 0 22px;
+}
+.ot-cal-month,
+.ot-cal-summary {
+  min-width: 0;
+}
+.ot-cal-month {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 16px;
+  align-self: start;
+}
+.ot-cal h3 {
+  font-size: 19px;
+  margin: 0;
+  line-height: 1.4;
+}
+.ot-cal h4 {
+  font-size: 14px;
+  margin: 20px 0 6px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 9px;
+}
+.ot-cal-title {
+  justify-content: space-between;
+  gap: 5px;
+}
+.ot-panel .ot-cal-title button {
+  height: 31px;
+  padding-inline: 10px;
+}
+.ot-panel .ot-cal-month .ot-cal-title button {
+  font-size: 20px;
+  width: 31px;
+}
+.ot-cal-week {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  align-items: center;
+  border-radius: 9px;
+  text-align: center;
+  padding: 3px 0;
+}
+.ot-cal-days {
+  margin: 18px 0 6px;
+}
+.ot-panel .ot-cal-week small {
+  font-size: 12px;
+}
+.ot-panel .ot-cal-week[data-active='true'] {
+  background: var(--cal-wash);
+}
+.ot-cal-week[data-active='true'] small {
+  color: var(--cal-accent);
+  font-weight: 600;
+}
+.ot-panel .ot-cal-week button {
+  position: relative;
+  border: 0;
+  font-size: 14px;
+  background: transparent;
+  height: 40px;
+  padding: 0;
+}
+.ot-panel .ot-cal-week button[data-outside='true'] {
+  color: var(--sub);
+}
+.ot-panel .ot-cal-week button[aria-current='date'] {
+  box-shadow: inset 0 0 0 1px var(--cal-accent);
+}
+.ot-panel .ot-cal-week button[aria-pressed='true'] {
+  background: var(--ink);
+  color: var(--paper);
+  font-weight: 600;
+  box-shadow: none;
+}
+.ot-panel .ot-cal-week button[data-event='true']::after,
+.ot-cal-caption i {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--cal-accent);
+  display: inline-block;
+}
+.ot-cal-week button::after {
+  position: absolute;
+  bottom: 4px;
+}
+.ot-panel .ot-cal-week button[data-event='true'][aria-pressed='true']::after {
+  background: currentColor;
+}
+.ot-cal-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  margin-top: 12px;
+}
+.ot-cal-caption i {
+  margin: 0 7px 2px 0;
+}
+.ot-cal-caption a {
+  font-size: 13px;
+  color: var(--cal-accent);
+  text-underline-offset: 3px;
+}
+.ot-cal-term summary {
+  cursor: pointer;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+  font-weight: 600;
+}
+.ot-cal-summary .ot-primary {
+  margin-top: 8px;
+}
+.ot-panel .ot-cal-event {
+  border: 0;
+  width: 100%;
+  padding: 7px 0;
+  height: auto;
+  text-align: left;
+  white-space: normal;
+  justify-content: flex-start;
+  align-items: baseline;
+  gap: 12px;
+}
+.ot-cal-event time {
+  color: var(--sub);
+  min-width: 6.8em;
+  flex-shrink: 0;
+  font-size: 12px;
+}
+.ot-panel .ot-agenda-calendar {
+  margin: -10px 0 14px;
+  padding: 0;
+  white-space: normal;
+  text-align: left;
+  height: auto;
+}
+@container campus (max-width:790px) {
+  .ot-cal-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ot-cal-sync {
+    margin-left: 0;
+  }
+}
+@container campus (max-width:480px) {
+  .ot-cal-month {
+    padding: 12px 8px;
+  }
+  .ot-panel .ot-cal-week button {
+    height: 36px;
+  }
+  .ot-panel .ot-cal-toolbar :is(select, input, button) {
+    padding-inline: 7px;
+  }
+  .ot-panel .ot-cal-event {
+    gap: 7px;
+  }
+}
 
 .ot-scores > .ot-row {
   justify-content: space-between;
