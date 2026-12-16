@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { Board } from './board.ts'
 import { campusQuery } from './campus.ts'
 import { beijing, libraries, semester, type CampusResult } from './shared.ts'
-import { check, day, hm, libraryId, message, Notice, query, LoginRequired } from './input.ts'
+import { checkInput, day, hm, libraryId, message, InputError, query, LoginRequired } from './input.ts'
 
 // Keep the public tools small. The combined request is read-only and never issues refs.
 export const campusTool = campusQuery.extend({
@@ -56,7 +56,7 @@ function parse<S extends z.ZodRawShape>(schema: z.ZodObject<S>, value: unknown, 
   const fields = result.error.issues
     .map((i) => i.path[0])
     .filter((k) => typeof k === 'string' && Object.hasOwn(schema.shape, k))
-  throw new Notice(
+  throw new InputError(
     '请核对' +
       (fields.length ? '字段 ' + [...new Set(fields)].join('、') : '参数，删除不适用字段') +
       '。示例 ' +
@@ -103,7 +103,7 @@ export function searchInput(input: unknown) {
     if (q.start && !q.end) missing.push('end')
     if (q.end && !q.start) missing.push('start')
   }
-  check(
+  checkInput(
     !missing.length,
     '缺少 ' +
       missing.join('、') +
@@ -118,7 +118,7 @@ export function studyInput(input: unknown) {
   if (topic === 'plan') return parse(planInput, input, planExample())
   if (topic === 'records') {
     const data = parse(recordInput, input, '{"topic":"records","keyword":"未完成课组"}')
-    check(data.keyword || Object.keys(data).length === 1, '请用 keyword 选择一项查询，如学分进度。')
+    checkInput(data.keyword || Object.keys(data).length === 1, '请用 keyword 选择一项查询，如学分进度。')
     return data
   }
   if (topic === 'services') return parse(directoryInput, input, '{"topic":"services","keyword":"考试安排"}')
@@ -127,7 +127,7 @@ export function studyInput(input: unknown) {
     ? JSON.stringify({ topic, courseId: 'COURSE_ID' })
     : '{"topic":"agenda","date":"' + beijing() + '"}'
   const q = parse(campusQuery, input, example)
-  check(!detail || q.courseId, '缺少 courseId，请先查询 courses。示例 ' + example)
+  checkInput(!detail || q.courseId, '缺少 courseId，请先查询 courses。示例 ' + example)
   return q
 }
 
@@ -228,6 +228,7 @@ export async function dayPlan(
     sport,
     rule: '排除 scheduleConflict 或 started 为真的场次。保留整场，运动计划另列。仅查询，未预约。',
     failures,
+    incompleteSources: data?.incompleteSources,
     elapsedMs,
   }
 }

@@ -35,7 +35,12 @@ export async function exams(
       chunk.every((r) => r.courseName && day.safeParse(r.date).success),
       '校方日历字段不完整，无法确认考试。',
     )
-    items.push(...chunk)
+    // A one-day request can return a wider calendar. Validate before narrowing the response.
+    for (const row of chunk) {
+      if (row.category.trim() !== '考试' || (date && row.date !== date)) continue
+      check(row.date >= first && row.date <= last, '教务返回了未知的考试日期，请核对。')
+      items.push(row)
+    }
   }
   const time = (raw: string) => {
     const value = raw
@@ -45,11 +50,7 @@ export async function exams(
     return hm.safeParse(value).success ? value : ''
   }
   const rows = items
-    .filter((r) => r.category.trim() === '考试')
-    .map((r) => {
-      check(r.courseName && r.date >= first && r.date <= last, '教务返回了未知的考试日期，请核对。')
-      return [r.date, r.courseName, time(r.startTime), time(r.endTime), plain(r.location)]
-    })
+    .map((r) => [r.date, r.courseName, time(r.startTime), time(r.endTime), plain(r.location)])
     .sort((a, b) => (a[0] + a[2]).localeCompare(b[0] + b[2]))
   const distinct = Array.from(new Map(rows.map((row) => [JSON.stringify(row), row])).values())
   const overlaps = distinct.map(([date, , start, end], i) =>

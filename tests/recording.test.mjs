@@ -207,11 +207,36 @@ test('recording: one read-only plan respects dependency order, partial branches 
   assert.equal(board.refs.size, 0)
   fail = true
   const partial = await study(args)
+  assert.equal(partial.status, 'partial')
   assert.equal(partial.seats.length, 1)
   assert.match(partial.failures.join(''), /seat\/64.*连接失败/)
   assert.doesNotMatch(JSON.stringify(partial), /private-detail|七天以外|非当日课程/)
   assert.ok(partial.sport)
   assert.equal(board.refs.size, 0)
+})
+test('structured errors remain failures and distinguish service verification from partial data', async (t) => {
+  freeze(t)
+  const { study } = fixture(
+    () => {},
+    new lib.Campus(async (op) => {
+      if (op === 'schedule') return [{ date, courseName: '示例', startTime: '09:00' }]
+      if (op === 'courses') return { rows: [] }
+      throw new lib.ServiceVerification('请完成服务验证。')
+    }),
+  )
+  await assert.rejects(study({ topic: 'rain' }), (e) => {
+    assert.deepEqual(JSON.parse(e.message), {
+      status: 'error',
+      where: 'one_thu_campus rain',
+      kind: 'verification',
+      message: '请完成服务验证。',
+    })
+    return true
+  })
+  const result = await study({ topic: 'agenda', date, rain: true })
+  assert.equal(result.status, 'partial')
+  assert.deepEqual(result.incompleteSources, ['雨课堂'])
+  assert.equal(result.entries[0].title, '示例')
 })
 test('tool validation gives a safe field name, tool, action and example without doing any I/O', async (t) => {
   freeze(t)

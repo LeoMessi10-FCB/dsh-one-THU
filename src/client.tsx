@@ -1360,12 +1360,16 @@ export function apply(ctx: any) {
     ctx.locale.register(locale, { zh: { title: zh.meta.title }, en: { title: en.meta.title } }),
   )
   const t = ctx.locale.bind(locale)
-  ctx.slots.inject('tool.call.toolview', () =>
-    ctx.slots.register(
-      { name: 'tool.call.toolview', key: 'one_thu_campus', locale },
-      (props: React.ComponentProps<typeof CampusCall>) => <CampusCall {...props} {...directoryProps} />,
-    ),
-  )
+  for (const key of ['one_thu_search', 'one_thu_campus', 'one_thu_action']) {
+    ctx.slots.inject('tool.call.toolview', () =>
+      ctx.slots.register(
+        { name: 'tool.call.toolview', key, locale },
+        (props: React.ComponentProps<typeof CampusCall>) => (
+          <CampusCall {...props} {...directoryProps} tool={key} />
+        ),
+      ),
+    )
+  }
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: id, locale }, Panel))
   ctx.slots.inject('sidebar.panellist', () =>
     ctx.slots.register(

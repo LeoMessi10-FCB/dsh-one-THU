@@ -97,6 +97,7 @@ export type CampusEntry = {
 }
 export type CampusResult = {
   scheduleIncomplete?: boolean
+  incompleteSources?: string[]
   calendar?: SchoolWeek
   terms?: Term[]
   entries: CampusEntry[]

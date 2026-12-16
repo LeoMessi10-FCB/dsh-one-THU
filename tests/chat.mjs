@@ -5,6 +5,16 @@ import { appendFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
 
+function toolText(result) {
+  const blocks = result?.content
+  assert.equal(blocks?.length, 1)
+  assert.equal(blocks[0].type, 'text')
+  const value = JSON.parse(blocks[0].text.replace(/^Error:\s*/, ''))
+  assert.equal(typeof value.status, 'string')
+  assert.equal(!!result.is_error, value.status === 'error')
+  return value
+}
+
 /** Deterministic Messages-compatible loopback model for a real Web chat turn. */
 export async function chatFixture(
   bundle,
@@ -61,6 +71,9 @@ Portal.prototype.launch=async function(){
         : `
 const liveText=Portal.prototype.text
 Portal.prototype.text=async function(site,path,...args){
+ if(site==='academic' && path.includes('bks_jxrl_all') && path.includes('p_start_date=20270109&p_end_date=20270109')){
+   return JSON.stringify(['20270108','20270109','20270110'].map(nq=>({nq,fl:'考试',nr:'示例考试',kssj:'09:00',jssj:'11:00'})))
+ }
  if(site!=='academic'||!path.includes('queryFaScjgmx_gr'))return liveText.call(this,site,path,...args)
  return '<table class="table-striped"><tr><td>必修</td><td>示例计算课组</td><td>00000001</td><td>测试课程</td><td>2</td><td>选课</td><td></td><td>5</td><td>3</td><td>2</td><td>1</td><td>否</td></tr></table>'
 }
@@ -98,18 +111,36 @@ Portal.prototype.json=async function(site,path,signal,options={}){
     )
     if (tools.includes('one_thu_search')) {
       if (directory) {
+        const value = results.length ? toolText(results.at(-1)) : undefined
         if (!results.length) {
           name = 'one_thu_campus'
+          input = { topic: 'records', keyword: '考试安排', date: '2027-01-09', semester: '2026-2027-1' }
+        } else if (
+          results.length === 1 &&
+          value.status === 'error' &&
+          value.kind === 'input' &&
+          value.message.includes('二选一')
+        ) {
+          name = 'one_thu_campus'
+          input = { topic: 'records', keyword: '考试安排', date: '2027-01-09' }
+        } else if (
+          results.length === 2 &&
+          value.status === 'ok' &&
+          value.matches === 1 &&
+          value.rows[0].slice(0, 4).join(' ') === '2027-01-09 示例考试 09:00 11:00'
+        ) {
+          name = 'one_thu_campus'
           input = { topic: 'records', keyword: '未完成课组' }
-        } else if (results.length === 1 && result.includes('示例计算课组') && result.includes('差学分')) {
+        } else if (results.length === 3 && result.includes('示例计算课组') && result.includes('差学分')) {
           name = 'one_thu_campus'
           input = { topic: 'services', keyword: '考场' }
-        } else if (results.length === 2 && result.includes('考试安排')) {
+        } else if (results.length === 4 && result.includes('考试安排')) {
           const ref = result.match(/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}/i)?.[0]
           name = 'one_thu_action'
           input = { operation: 'guide', items: [{ ref }] }
         } else {
-          denied = result.includes('未获得本人本次批准')
+          denied =
+            value.status === 'denied' && value.completedCount === 0 && result.includes('未获得本人本次批准')
           text = denied ? '已保留在当前对话，未打开校方网页' : '办事导航测试失败'
         }
       } else if (recording) {
@@ -132,6 +163,7 @@ Portal.prototype.json=async function(site,path,signal,options={}){
           const room = JSON.stringify(results[0].content)
           const ok =
             results.length === 2 &&
+            results.every((r) => toolText(r).status === 'ok') &&
             !/样例间[01]|13:00/.test(room) &&
             ['样例间2', '15:00', '16:30', 'minPeople', 'maxPeople'].every((k) => room.includes(k)) &&
             [
@@ -237,13 +269,21 @@ Portal.prototype.json=async function(site,path,signal,options={}){
     async exercise(page) {
       const input = page.locator('[contenteditable="true"]:visible, textarea:visible').first()
       if (directory) {
-        await input.fill('查我的未完成课组，再从办事导航里找到考场查询，帮我打开。')
+        await input.fill('查 2027 年 1 月 9 日的考试和我的未完成课组，再从办事导航里找到考场查询，帮我打开。')
         await input.press('Enter')
         const deny = page.getByRole('button', { name: /拒绝/ }).first()
         await deny.waitFor({ timeout: 60000 })
+        const summaries = page.locator('.ot-tool-call > summary')
+        await summaries.filter({ hasText: '教务日历 · 2027-01-09' }).first().waitFor()
+        await page.getByRole('alert').filter({ hasText: '二选一' }).first().waitFor()
+        const services = summaries.filter({ hasText: 'one_thu_campus services · 已返回' }).first()
+        await services.waitFor()
+        const link = page.getByRole('link', { name: '打开考试安排（学习）' }).first()
+        await link.waitFor({ state: 'hidden' })
+        await services.click()
+        assert.equal(await page.locator('summary').filter({ hasText: '教务 · 培养方案完成情况' }).count(), 1)
         await page.locator('summary').filter({ hasText: '教务 · 培养方案完成情况' }).first().click()
         await page.getByRole('cell', { name: '示例计算课组' }).first().waitFor()
-        const link = page.getByRole('link', { name: '打开考试安排（学习）' }).first()
         await link.waitFor()
         assert.match(await link.getAttribute('href'), /^https:\/\/info\.tsinghua\.edu\.cn\/f\//)
         await page.screenshot({ path: '.smoke/directory-chat.png' })
@@ -257,6 +297,35 @@ Portal.prototype.json=async function(site,path,signal,options={}){
           .waitFor()
         await deny.click()
         await page.getByText('已保留在当前对话，未打开校方网页').first().waitFor({ timeout: 30000 })
+        await summaries
+          .filter({ hasText: /one_thu_action guide.*未批准，未执行/ })
+          .first()
+          .waitFor()
+        assert.equal(await summaries.count(), 5)
+        await services.click()
+        await summaries.filter({ hasText: '教务 · 培养方案完成情况' }).first().click()
+        await link.waitFor({ state: 'hidden' })
+        for (const [colorScheme, color] of [
+          ['dark', 'rgb(173, 178, 184)'],
+          ['light', 'rgb(129, 133, 140)'],
+        ]) {
+          await page.emulateMedia({ colorScheme })
+          await page.waitForFunction(
+            (expected) => {
+              const rows = [...document.querySelectorAll('.ot-tool-call > summary')]
+              return (
+                rows.length === 5 &&
+                rows.every(
+                  (row) =>
+                    getComputedStyle(row).color === expected && getComputedStyle(row).fontWeight === '400',
+                )
+              )
+            },
+            color,
+            { timeout: 5000 },
+          )
+          await page.screenshot({ path: '.smoke/tool-calls-' + colorScheme + '.png' })
+        }
         assert.ok(denied)
         console.log('DSH records → services → guide → approval → rejection verified')
         return
@@ -269,6 +338,21 @@ Portal.prototype.json=async function(site,path,signal,options={}){
         const reply = page.getByText(/录屏场景工具结果已核对|录屏场景测试失败/).first()
         await reply.waitFor({ timeout: 60000 })
         assert.match(await reply.innerText(), /已核对/)
+        const summaries = page.locator('.ot-tool-call > summary')
+        for (const label of ['one_thu_search space/search', 'one_thu_campus plan'])
+          await summaries
+            .filter({ hasText: '清华校园 · ' + label + ' · 已返回' })
+            .first()
+            .waitFor()
+        assert.equal(await summaries.count(), 2)
+        assert.equal(
+          new Set(await summaries.evaluateAll((rows) => rows.map((row) => getComputedStyle(row).color))).size,
+          1,
+        )
+        await summaries.first().click()
+        const body = page.locator('.ot-tool-call[open] pre').first()
+        await body.waitFor()
+        assert.equal(JSON.parse(await body.innerText()).status, 'ok')
         console.log('DSH chat → space/search + campus plan → offline recording contract verified')
         return
       }

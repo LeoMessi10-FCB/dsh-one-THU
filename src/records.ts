@@ -1,4 +1,4 @@
-import { check, message } from './input.ts'
+import { checkInput, message } from './input.ts'
 import { progress, termPlan, personalProgram, transcript } from './curriculum.ts'
 import { countdown, discussions, dormSpace, exams, fitness, homework } from './study-records.ts'
 import { catalog } from './catalog.ts'
@@ -99,18 +99,18 @@ export function resolveRecord(keyword: string): RecordName {
   const name = Object.hasOwn(recordAliases, keyword)
     ? recordAliases[keyword]
     : recordNames.find((n) => n === keyword)
-  check(name, '未识别查询项目，请用 records 省略 keyword 查看可用项目。')
+  checkInput(name, '未识别查询项目，请用 records 省略 keyword 查看可用项目。')
   return name
 }
 export function validateRecord(q: RecordRequest) {
   const name = resolveRecord(q.keyword)
-  check(
+  checkInput(
     requiresCourse(name) ? !!q.courseId : !q.courseId,
     requiresCourse(name) ? '缺少 courseId，请先用 courses 获取课程。' : '此查询不使用 courseId。',
   )
-  check(name !== '馆藏检索' || q.filter, '馆藏检索需要 filter，如“线性代数”。')
-  check(!q.date || (name === '考试安排' && !q.semester), 'date 仅用于考试安排，与 semester 二选一。')
-  check(!q.semester || name === '学期计划' || name === '考试安排', 'semester 仅用于学期计划和考试安排。')
+  checkInput(name !== '馆藏检索' || q.filter, '馆藏检索需要 filter，如“线性代数”。')
+  checkInput(!q.date || (name === '考试安排' && !q.semester), 'date 仅用于考试安排，与 semester 二选一。')
+  checkInput(!q.semester || name === '学期计划' || name === '考试安排', 'semester 仅用于学期计划和考试安排。')
   return name
 }
 export function pageSheet(sheet: Sheet, name: RecordName, page = 1, filter?: string): RecordPage {
@@ -126,7 +126,7 @@ export function pageSheet(sheet: Sheet, name: RecordName, page = 1, filter?: str
       : sheet.rows
   const size = 12,
     start = (page - 1) * size
-  check(page === 1 || start < rows.length, '该页超出已读取的结果，请从第 1 页查询。')
+  checkInput(page === 1 || start < rows.length, '该页超出已读取的结果，请从第 1 页查询。')
   const limit = name === '作业详情' ? 1200 : 160
   const cut = (value: string) => (value.length > limit ? value.slice(0, limit) + '…' : value)
   return {

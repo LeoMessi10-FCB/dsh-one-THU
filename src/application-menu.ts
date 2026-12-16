@@ -107,12 +107,13 @@ export async function serviceWindow(home: Page, signal: AbortSignal, timeout: nu
     await destination.bringToFront()
     handedOff = true
     if (!url.hostname.endsWith('.tsinghua.edu.cn'))
-      return { message: '校方跳转到了校外站点，请先核对网址和身份，插件已停止操作。' }
+      return { status: 'stopped', message: '校方跳转到了校外站点，请先核对网址和身份，插件已停止操作。' }
+    const verification = url.hostname === 'id.tsinghua.edu.cn' && target?.name !== '用户电子身份服务'
     return {
-      message:
-        url.hostname === 'id.tsinghua.edu.cn' && target?.name !== '用户电子身份服务'
-          ? '已打开校方认证页，请在校园窗口完成验证。插件未提交业务。'
-          : '已打开「' + target!.name + '」入口，权限和办理结果以校方页面为准。插件未提交业务。',
+      status: verification ? 'verification' : 'opened',
+      message: verification
+        ? '已打开校方认证页，请在校园窗口完成验证。插件未提交业务。'
+        : '已打开「' + target!.name + '」入口，权限和办理结果以校方页面为准。插件未提交业务。',
     }
   } finally {
     if (!handedOff) await page.close().catch(() => {})

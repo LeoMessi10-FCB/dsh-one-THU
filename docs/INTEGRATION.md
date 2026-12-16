@@ -22,7 +22,7 @@
 | `src/records.ts`、`src/record-types.ts`、`src/record-panel.tsx` | 直接查询的固定事项、参数校验、分页和面板 |
 | `src/curriculum.ts`、`src/study-records.ts`、`src/catalog.ts`、`src/record-pages.ts` | 培养方案、学业与生活接口、公开馆藏、校内业务列表读取 |
 
-Host 注入 `connection`、`tools`、`approval`。客户端使用宿主的 React 兼容运行时、`slots` 与 `locale`，注册 `sidebar.panellist` 入口、`main` 视图及 `tool.call.toolview` 下的 `one_thu_campus` 查询卡片。Host 配置为严格对象，空对象即可启动。
+Host 注入 `connection`、`tools`、`approval`。客户端使用宿主的 React 兼容运行时、`slots` 与 `locale`，注册 `sidebar.panellist` 入口、`main` 视图。三个工具在 `tool.call.toolview` 共用同一折叠行，摘要跟随 DSH 的浅灰色标签与字号。审批仍由 DSH 展示。Host 配置为严格对象，空对象即可启动。
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -31,11 +31,24 @@ Host 注入 `connection`、`tools`、`approval`。客户端使用宿主的 React
 
 ## 对话工具
 
-返回值是文本。查询成功时返回 JSON 字符串，操作被拒绝时返回提示。工具描述中的 JSON Schema 用于 DSH 参数展示，Host 还会严格校验未知字段、日期、范围、操作与目标是否匹配。学校返回的文本仅作为数据处理。
+三个工具均以一个 `text` 块向模型返回 JSON 对象文本，解析一次即可读取顶层 `status` 与业务字段。审批未通过也按此格式返回。工具描述中的 JSON Schema 用于 DSH 参数展示，Host 还会严格校验未知字段、日期、范围、操作与目标是否匹配。学校返回的文本仅作为数据处理。
+
+| `status` | 处理方式 |
+| --- | --- |
+| `ok` | 调用正常返回。是否登录看 `connected`，数据范围看来源、分页和提示 |
+| `partial` | 保留已取得的数据。查 `failures`、`incompleteSources`、`notes` 或操作回执，不能推断未读部分为空 |
+| `verification`、`closed` | 本人仍需验证或业务未开放。成功打开窗口不代表通过验证 |
+| `denied`、`stopped`、`uncertain` | 本次未获批准、操作停止或结果未知。结果未知应查校方记录，禁止自动重试 |
+| `opened` | 只打开或定位校方页面，后续人工操作以官网记录为准 |
+| `error` | 插件抛出含 `where`、`kind`、`message` 的 JSON 文本，保留 DSH 的失败标志 |
+
+DSH 在工具异常文本前添加 `Error: `。读取时先检查宿主错误标志，再去掉开头的这个前缀并解析 JSON。宿主自身的中断或拒绝可能只有原始错误，须保留。插件的 `kind` 区分 `input` 参数错误、`unverified` 未识别列表、`portal` 门户登录、`verification` 业务验证、`closed` 业务未开放、`network`、`timeout`、`response` 和 `other`。错误不返回空列表。
 
 ### `one_thu_search`
 
 必填 `area` 和 `action`。登录和状态为全局操作，约定使用 `area=course`。日期为北京时间 `YYYY-MM-DD`。
+
+课程查询行的 `courseCode` 和 `section` 分别给出课号和课序号。两者均按字符串读取，查询同班评分时原样传递，保留前导零。
 
 | area | action | 其他输入 |
 | --- | --- | --- |
@@ -121,7 +134,7 @@ Host 注入 `connection`、`tools`、`approval`。客户端使用宿主的 React
 {"operation":"enroll","items":[{"ref":"<本对话中返回的 ref>","flag":"required","rank":1}],"waitlist":false}
 ```
 
-Host 先生成预览，向 `ctx.approval.request` 传入当前 `agent`、`callId`、`signal`、`toolName` 和完整核对摘要。只有 `allowed-once` 进入确认环节。传入自称批准的字段会被拒绝。审批异常、拒绝或取消都会释放确认单。返回 `message`、`lines` 及可选 `uncertain`。不确定时必须先回查学校记录。
+Host 先生成预览，向 `ctx.approval.request` 传入当前 `agent`、`callId`、`signal`、`toolName` 和完整核对摘要。只有 `allowed-once` 进入确认环节。传入自称批准的字段会被拒绝。审批异常、拒绝或取消都会释放确认单。回执含 `operation`、`message` 和适用的 `completedCount`、`lines`、`uncertain`。计数只指已确认完成的插件操作。不确定时必须先回查学校记录。
 
 ### `one_thu_campus`
 
@@ -179,7 +192,7 @@ Host 先生成预览，向 `ctx.approval.request` 传入当前 `agent`、`callId
 {"topic":"records","keyword":"考试安排","date":"2026-12-16"}
 ```
 
-- `semester` 用于学期计划或考试安排。考试也可以单独传 `date`，按日只查一次。按学期使用有明确起止日期的校历，分段最多 42 天。只列教务标记为考试的日历事件。与其他考试冲突仅比较同一天有明确起止时间的事件。
+- `semester` 用于学期计划或考试安排。考试也可以单独传 `date`，按日只查一次。先验证日历字段，再从校方可能返回的多日记录中选出指定日期的考试。按学期使用有明确起止日期的校历，分段最多 42 天，越出学期的考试仍报错。只列教务标记为考试的日历事件。去重后只比较同一天有明确起止时间的考试。
 - 先查 `courses`，再传该课程的 `courseId` 查询作业详情或课程讨论。作业详情只在 `filter` 唯一匹配标题时请求说明。其余情况仅列提交和批改状态。讨论最多前 6 个板块各 30 条标题，未读帖子正文。
 - 馆藏检索必须传 `filter`，由无登录资料的 Chrome 访问水木搜索。其他普通列表按空格分词，在本机已读行内取交集。方案课程筛选词与课组名称完全一致时优先匹配该组。
 - 响应包括 `name`、`source`、`observedAt`、`columns`、`rows`、`note`、`matches`、`page`，可选 `summary`、`next`。每行按列名顺序排列，空字符串表示未知。汇总统计在筛选之前计算。每页最多 12 行，普通单元格超 160 字或作业单元格超 1200 字以省略号结尾。翻页传 `next`，会重新读来源。页数仅针对读到的范围。

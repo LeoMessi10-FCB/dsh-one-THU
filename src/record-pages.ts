@@ -1,7 +1,7 @@
 import type { Page } from 'playwright'
 import { applicationMenu, dashboard, follow } from './application-menu.ts'
 import { serviceList } from './directory.ts'
-import { check, Notice, ServiceVerification } from './input.ts'
+import { check, UnverifiedList, ServiceVerification } from './input.ts'
 import type { Portal } from './portal.ts'
 import type { RecordName, Sheet } from './record-types.ts'
 
@@ -360,7 +360,7 @@ export async function visibleSheet(
   const url = new URL(page.url())
   if (url.hostname === 'id.tsinghua.edu.cn' || (await page.locator('input[type=password]:visible').count()))
     throw new ServiceVerification(name + '需要单独验证，请在办事导航打开对应校方入口。')
-  throw new Notice(name + '未显示可核对的列表，可能需要选择条件或另行授权。不能据此判断没有记录。')
+  throw new UnverifiedList(name + '未显示可核对的列表，可能需要选择条件或另行授权。不能据此判断没有记录。')
 }
 export async function readService(portal: Portal, name: RecordName, signal: AbortSignal) {
   return portal.readWindow(signal, async (page, timeout) => {

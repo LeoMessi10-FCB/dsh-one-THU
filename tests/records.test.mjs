@@ -180,6 +180,38 @@ test('grades are requested separately, no identity fields, readable assignments 
   assert.match(JSON.stringify(one), /附件.pdf/)
   assert.doesNotMatch(JSON.stringify(one), /secret|bad\(|private|student-id|87/)
 })
+test('a daily exam query accepts a wider school response but returns only that day with one read', async () => {
+  const windows = []
+  const exam = { fl: '考试', nq: '20270109', kssj: '09:00', jssj: '11:00', nr: '示例甲' }
+  const events = [
+    { ...exam, nq: '20270108', nr: '前一天' },
+    exam,
+    { ...exam, fl: '课程', nr: '普通课' },
+    { ...exam, nq: '20270110', nr: '后一天' },
+    exam,
+  ]
+  const portal = {
+    text: async (_, path) => {
+      const query = new URL(path, 'https://example.test').searchParams
+      windows.push([query.get('p_start_date'), query.get('p_end_date')])
+      return 'm(' + JSON.stringify(events) + ');'
+    },
+  }
+  const daily = await lib.exams(portal, signal(), '2027-01-09')
+  assert.deepEqual(windows, [['20270109', '20270109']])
+  assert.deepEqual(daily.rows, [['2027-01-09', '示例甲', '09:00', '11:00', '', '']])
+  const semester = await lib.exams(portal, signal(), undefined, '2026-2027-1')
+  assert.deepEqual(
+    daily.rows,
+    semester.rows.filter(([day]) => day === '2027-01-09'),
+  )
+  assert.deepEqual((await lib.exams(portal, signal(), '2027-01-11')).rows, [])
+  events.push({ ...exam, nq: '20270230' })
+  await assert.rejects(lib.exams(portal, signal(), '2027-01-09'), /字段不完整/)
+  events.pop()
+  events.push({ ...exam, nq: '20270710' })
+  await assert.rejects(lib.exams(portal, signal(), undefined, '2026-2027-1'), /未知的考试日期/)
+})
 test('exam chunks respect school limits, only explicit exams qualify, no duplicate conflict', async () => {
   const windows = []
   const event = { fl: '考试', nq: '20261216', kssj: '09:00', jssj: '11:00', dd: '示例教室', nr: '课程甲' }
@@ -335,7 +367,11 @@ test('Chrome confines projections to visible recognized fields and the actual de
   await page.goto('https://example.tsinghua.edu.cn/')
   const result = await lib.visibleSheet(page, '网上报修', signal(), 300)
   assert.deepEqual(result.rows, [['2026-12-16', '已受理', '电灯']])
-  await assert.rejects(lib.visibleSheet(page, '当前借阅', signal(), 100), /未显示/)
+  await assert.rejects(lib.visibleSheet(page, '当前借阅', signal(), 100), (error) => {
+    assert.match(error.message, /未显示.*不能据此判断没有记录/)
+    assert.equal(lib.failureKind(error), 'unverified')
+    return true
+  })
   await page.goto('https://example.tsinghua.edu.cn.invalid/')
   await assert.rejects(lib.visibleSheet(page, '网上报修', signal(), 100), /未显示/)
   await page.goto('https://discover.lib.tsinghua.edu.cn/')

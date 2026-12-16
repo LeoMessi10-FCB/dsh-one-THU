@@ -224,7 +224,7 @@ try {
     assert.ok(snapshot, 'No tool probe')
     assert.deepEqual(JSON.parse(snapshot[1]), [
       ['one_thu_action', 'one_thu_campus', 'one_thu_search'],
-      { connected: false, message: '校园尚未连接，请先点击「校园登录」。' },
+      { status: 'ok', connected: false, message: '校园尚未连接，请先点击「校园登录」。' },
       14,
     ])
     await button('体育场馆').click()

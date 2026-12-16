@@ -2,10 +2,17 @@ import { z } from 'zod'
 import { activities, titles, courseCategories, operations, libraries } from './shared.ts'
 
 export class Notice extends Error {}
+export class InputError extends Notice {}
+export class UnverifiedList extends Notice {}
+export function checkInput(test: unknown, msg: string): asserts test {
+  if (!test) throw new InputError(msg)
+}
 export class LoginRequired extends Notice {}
 export class ServiceVerification extends Notice {}
 export class ServiceClosed extends Notice {}
 export function failureKind(error: unknown) {
+  if (error instanceof InputError) return 'input'
+  if (error instanceof UnverifiedList) return 'unverified'
   if (error instanceof LoginRequired) return 'portal'
   if (error instanceof ServiceVerification) return 'verification'
   if (error instanceof ServiceClosed) return 'closed'

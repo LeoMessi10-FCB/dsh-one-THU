@@ -166,10 +166,18 @@ export class Campus {
       const notes: string[] = [],
         entries: CampusEntry[] = []
       const result: CampusResult = { notes, entries }
+      function incomplete(label: string) {
+        const sources = (result.incompleteSources ??= [])
+        if (!sources.includes(label)) sources.push(label)
+      }
       const external = async (source: 'rain' | 'oj', ...range: string[]) => {
         const data = await call(source, ...range)
         const assignments = rows(data)
-        if (data.partial) notes.push((source === 'rain' ? '雨课堂' : 'OJ') + '仅显示部分作业。')
+        if (data.partial) {
+          const label = source === 'rain' ? '雨课堂' : 'OJ'
+          incomplete(label)
+          notes.push(label + '仅显示部分作业。')
+        }
         const notice = '未明确标记已交的作业会显示为待核对，请在课程页面确认。'
         if (source === 'rain') {
           if (data.incompleteStatus || assignments.some((row) => row.status === '状态待核对'))
@@ -189,13 +197,14 @@ export class Campus {
           result.calendar = schoolWeek(from)
           for (const event of eventsBetween(from, to))
             notes.push('校历 · ' + milestoneDate(event) + ' · ' + event.title)
-          const part = async (label: string, load: () => Promise<CampusEntry[]>) => {
+          const part = async (label: string, load: () => Promise<CampusEntry[]>, source = label) => {
             try {
               entries.push(...(await load()))
             } catch (e) {
               if (e instanceof LoginRequired) throw e
               operationSignal.throwIfAborted()
               if (label === '课程') result.scheduleIncomplete = true
+              incomplete(source)
               notes.push(
                 label + '未完整加载。' + (e instanceof z.ZodError ? '学校返回结构异常。' : message(e)),
               )
@@ -227,7 +236,10 @@ export class Campus {
             const courses = await call('courses')
             if (courses.terms?.length) result.calendar = schoolWeek(from, combineTerms(courses.terms))
             const all = rows(courses).filter((r) => r.summary?.pendingHomework !== 0)
-            if (all.length > 20) notes.push('待查课程过多，本次仅核对前 20 门。')
+            if (all.length > 20) {
+              incomplete('网络学堂')
+              notes.push('待查课程过多，本次仅核对前 20 门。')
+            }
             // Only read an already-authenticated course list in pairs. Settle
             // the pair before releasing the lock or reporting a fatal error.
             for (let i = 0; i < Math.min(20, all.length); i += 2) {
@@ -236,10 +248,14 @@ export class Campus {
               operationSignal.throwIfAborted()
               for (const [j, item] of batch.entries()) {
                 const name = text(pair[j].name)
-                await part('课程「' + name + '」的作业', async () => {
-                  if (item.status === 'rejected') throw item.reason
-                  return due(rows(item.value), name)
-                })
+                await part(
+                  '课程「' + name + '」的作业',
+                  async () => {
+                    if (item.status === 'rejected') throw item.reason
+                    return due(rows(item.value), name)
+                  },
+                  '网络学堂',
+                )
               }
             }
             notes.push('网络学堂按课程待交数筛选，作业列表可能不完整。')

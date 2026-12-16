@@ -245,7 +245,19 @@ type CallBlock = {
   error?: { code?: string }
   meta?: { stopped?: boolean }
 }
-type ViewProps = { phase: string; block: CallBlock; inspect?: () => void }
+type ViewProps = { tool: string; phase: string; block: CallBlock; inspect?: () => void }
+const states: Record<string, string> = {
+  input: '参数有误',
+  unverified: '列表未核实',
+  portal: '门户待登录',
+  partial: '部分结果',
+  verification: '待本人验证',
+  closed: '未开放',
+  opened: '已打开页面',
+  denied: '未批准，未执行',
+  uncertain: '结果待核对，请勿重试',
+  stopped: '操作已停止',
+}
 function parsed(text?: string) {
   try {
     return JSON.parse(text ?? '')
@@ -256,14 +268,45 @@ function parsed(text?: string) {
 
 // The client renders named links, not a page of ticket-bearing URLs for the model.
 // Preserve the original call for inspection even for unknown or failed topics.
-export function CampusCall({ phase, block, inspect, load, visit }: ViewProps & Props) {
+export function CampusCall({ tool, phase, block, inspect, load, visit }: ViewProps & Props) {
   const args = block.call?.argsRaw ?? block.argsRaw
-  const topic = parsed(args)?.topic
+  const params = parsed(args)
+  const topic = tool === 'one_thu_campus' ? params?.topic : undefined
+  const method =
+    tool === 'one_thu_search'
+      ? [params?.area, params?.action].filter(Boolean).join('/')
+      : (topic ?? params?.operation)
   const result = block.content?.map((c) => c.text).join('\n')
   const done = phase === 'result'
   const stopped = block.error?.code === 'interrupted' || block.meta?.stopped
-  const data = done && !stopped && !block.isError && topic === 'services' ? parsed(result) : undefined
-  const record = done && !stopped && !block.isError && topic === 'records' ? parsed(result) : undefined
+  const value = done && !stopped ? parsed(result?.replace(/^Error:\s*/, '')) : undefined
+  const data = !block.isError && topic === 'services' ? value : undefined
+  const record =
+    !block.isError &&
+    topic === 'records' &&
+    typeof value?.source === 'string' &&
+    Array.isArray(value.columns) &&
+    Array.isArray(value.rows)
+      ? value
+      : undefined
+  const status = block.isError ? value?.kind : value?.status
+  const state = stopped
+    ? '已停止'
+    : !done
+      ? '处理中'
+      : Object.hasOwn(states, status)
+        ? states[status]
+        : block.isError
+          ? '失败'
+          : '已返回'
+  const summary = ['清华校园', [tool, typeof method === 'string' ? method : ''].join(' ').trim(), state]
+  if (record)
+    summary.push(
+      record.source,
+      '第 ' + record.page + ' 页',
+      '本页 ' + record.rows.length + ' 条 / 共 ' + record.matches + ' 条',
+    )
+  else if (Number.isInteger(value?.total)) summary.push('共 ' + value.total + (data ? ' 项' : ' 条'))
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [failed, setFailed] = useState('')
@@ -292,69 +335,101 @@ export function CampusCall({ phase, block, inspect, load, visit }: ViewProps & P
       ? common
       : (live ?? [])
   return (
-    <div style={{ fontSize: 13, lineHeight: 1.75, overflowWrap: 'anywhere', padding: '4px 0' }}>
-      <details>
-        <summary style={{ cursor: 'pointer' }}>
-          清华校园 · one_thu_campus {typeof topic === 'string' ? topic : ''} ·{' '}
-          {stopped ? '已停止' : block.isError ? '失败' : done ? '已返回' : '查询中'}
+    <div
+      style={{
+        fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
+        fontWeight: 400,
+        lineHeight: 1.75,
+        overflowWrap: 'anywhere',
+        color: 'var(--dsw-alias-label-secondary)',
+      }}
+    >
+      <details className="ot-tool-call">
+        <summary
+          style={{
+            cursor: 'pointer',
+            color: 'var(--dsw-alias-label-tertiary)',
+            fontWeight: 400,
+            lineHeight: 'calc(24px + var(--dsh-content-font-delta, 0px))',
+          }}
+        >
+          {summary.join(' · ')}
         </summary>
-        <pre style={{ whiteSpace: 'pre-wrap', maxHeight: 260, overflow: 'auto' }}>
-          {args}
-          {'\n'}
-          {result}
-        </pre>
-        {inspect && <button onClick={inspect}>查看调用记录</button>}
+        {record ? (
+          <>
+            {record.summary && (
+              <div>
+                {Object.entries(record.summary)
+                  .map(([k, v]) => k + ' ' + v)
+                  .join(' · ')}
+              </div>
+            )}
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ whiteSpace: 'nowrap', borderSpacing: '12px 4px', textAlign: 'left' }}>
+                <thead>
+                  <tr>
+                    {record.columns.map((col: unknown, i: number) => (
+                      <th key={i}>{String(col)}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {record.rows.filter(Array.isArray).map((row: unknown[], i: number) => (
+                    <tr key={i}>
+                      {row.map((cell, j) => (
+                        <td key={j} style={{ whiteSpace: 'normal', minWidth: '5em' }}>
+                          {String(cell === '' || cell == null ? '—' : cell)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <small>{String(record.note ?? '')}</small>
+          </>
+        ) : data ? (
+          <div>
+            <div>
+              办事导航 · {data.source === 'INFO' ? '本人门户' : '常用入口'}及校方网站 · 共 {data.total} 项
+              {data.next ? '，本页 ' + entries.length + ' 项' : ''}
+            </div>
+            {data.categories && data.source === 'INFO' && !live && (
+              <button disabled={busy} onClick={() => run()}>
+                读取当前门户并展开分类
+              </button>
+            )}
+            <ServiceGroups compact entries={entries} busy={busy} open={run} expanded={!!data.groups} />
+            {!entries.length && !data.categories && <div>{data.hint}</div>}
+            {(busy || message) && <div role="status">{busy ? '正在连接校园窗口…' : message}</div>}
+            {failed && <div role="alert">{failed}</div>}
+          </div>
+        ) : (
+          <pre style={{ whiteSpace: 'pre-wrap', maxHeight: 260, overflow: 'auto', margin: '4px 0' }}>
+            {value ? JSON.stringify(value, null, 2) : result || args}
+          </pre>
+        )}
+        {inspect && (
+          <button
+            style={{
+              background: 'none',
+              padding: 0,
+              border: 0,
+              color: 'inherit',
+              font: 'inherit',
+              textDecoration: 'underline',
+              textUnderlineOffset: 3,
+              cursor: 'pointer',
+            }}
+            onClick={inspect}
+          >
+            查看调用记录
+          </button>
+        )}
       </details>
       {block.isError && (
         <div role="alert" style={{ color: 'var(--dsw-alias-state-error-primary)' }}>
-          {result || '查询失败，请展开查看。'}
-        </div>
-      )}
-      {typeof record?.source === 'string' && Array.isArray(record.columns) && Array.isArray(record.rows) && (
-        <details>
-          <summary style={{ cursor: 'pointer' }}>
-            {record.source} · 本页 {record.rows.length} 条
-          </summary>
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ whiteSpace: 'nowrap', borderSpacing: '12px 4px', textAlign: 'left' }}>
-              <thead>
-                <tr>
-                  {record.columns.map((col: unknown, i: number) => (
-                    <th key={i}>{String(col)}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {record.rows.filter(Array.isArray).map((row: unknown[], i: number) => (
-                  <tr key={i}>
-                    {row.map((cell, j) => (
-                      <td key={j} style={{ whiteSpace: 'normal', minWidth: '5em' }}>
-                        {String(cell || '—')}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <small>{String(record.note ?? '')}</small>
-        </details>
-      )}
-      {data && (
-        <div>
-          <div>
-            办事导航 · {data.source === 'INFO' ? '本人门户' : '常用入口'}及校方网站 · 共 {data.total} 项
-            {data.next ? '，本页 ' + entries.length + ' 项' : ''}
-          </div>
-          {data.categories && data.source === 'INFO' && !live && (
-            <button disabled={busy} onClick={() => run()}>
-              读取当前门户并展开分类
-            </button>
-          )}
-          <ServiceGroups compact entries={entries} busy={busy} open={run} expanded={!!data.groups} />
-          {!entries.length && !data.categories && <div>{data.hint}</div>}
-          {(busy || message) && <div role="status">{busy ? '正在连接校园窗口…' : message}</div>}
-          {failed && <div role="alert">{failed}</div>}
+          {typeof value?.message === 'string' ? value.message : result || '操作失败，请展开查看。'}
         </div>
       )}
     </div>
