@@ -10,16 +10,16 @@ const key = (x: unknown) => clean(x).replace(/\s+/g, '').replace(/（/g, '(').re
 const round = (x: number) => Math.round(x * 100) / 100
 type Entry = {
   communityId: string
-  name: string
   department: string
   teacher: string
   mean: number
   count: number
 }
-let saved: { until: number; rows: Entry[] } | undefined
+let saved: { until: number; byName: Map<string, Entry[]> } | undefined
 
 async function readIndex(signal: AbortSignal) {
-  if (saved && saved.until > Date.now()) return saved.rows
+  signal.throwIfAborted()
+  if (saved && saved.until > Date.now()) return saved.byName
   // One public resource. Never send the course, teacher, user or campus session.
   const response = await fetch(publicIndex, {
     credentials: 'omit',
@@ -35,7 +35,7 @@ async function readIndex(signal: AbortSignal) {
     chunks.push(Buffer.from(bytes))
   }
   const data = JSON.parse(Buffer.concat(chunks).toString('utf8')).courses
-  const rows: Entry[] = []
+  const byName = new Map<string, Entry[]>()
   const seen = new Set<string>()
   for (const entry of Object.values(data) as Record<string, unknown>[]) {
     const id = String(entry.sqid ?? ''),
@@ -60,16 +60,20 @@ async function readIndex(signal: AbortSignal) {
       '社区评分数据无法核对。',
     )
     seen.add(id)
-    rows.push({ communityId: id, name, teacher, department, mean: round(mean), count })
+    const row = { communityId: id, teacher, department, mean: round(mean), count }
+    const matches = byName.get(name)
+    if (matches) matches.push(row)
+    else byName.set(name, [row])
   }
-  check(rows.length, '社区未返回评分索引。')
+  check(byName.size, '社区未返回评分索引。')
   signal.throwIfAborted()
-  saved = { until: Date.now() + 900000, rows }
-  return rows
+  saved = { until: Date.now() + 900000, byName }
+  return byName
 }
 export async function communityRatings(name: string, signal: AbortSignal) {
-  const target = key(name)
-  return (await readIndex(signal)).filter((r) => r.name === target).map(({ name, ...entry }) => entry)
+  const index = await readIndex(signal)
+  signal.throwIfAborted()
+  return index.get(key(name))?.map((entry) => ({ ...entry })) ?? []
 }
 
 // A community sqid is a separate identifier. Never substitute a school section number.

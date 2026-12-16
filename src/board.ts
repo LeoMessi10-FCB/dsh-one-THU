@@ -29,7 +29,7 @@ const clean = (s: string) => s.replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g,
 // summary still covers all courts, without keeping the other targets alive.
 function chatPage(options: Option[], { grids, ...rest }: Result, request: Query, schedule?: Schedule) {
   const page = request.page ?? 1
-  const summary = grids?.map((g) => courtSummary(g, options, request.date, schedule))
+  const summary = grids && courtSummary(grids, options, request.date, schedule)
   const date = request.date
   if (request.summaryOnly) {
     // Keep draws / timed entry alongside the courts, without creating action targets.
@@ -63,32 +63,40 @@ function chatPage(options: Option[], { grids, ...rest }: Result, request: Query,
       total <= 25
         ? undefined
         : grids
-          ? '每页 25 条，按 page 翻页或用 court 和 start 查询具体场次。'
+          ? '每页25条，用page翻页或court+start精查。'
           : '只显示前 25 条，请缩小关键词或在面板查看完整结果。',
   }
   return { result, visible: options.slice(offset, offset + 25) }
 }
 
-function courtSummary(grid: SportGrid, options: Option[], date?: string, schedule?: Schedule) {
-  const periods = new Map<string, SportPeriod>()
+function courtSummary(grids: SportGrid[], options: Option[], date?: string, schedule?: Schedule) {
+  // Labels are validated without NUL in the projection. Keep identically named venues in different modes apart.
+  const groups = new Map(grids.map((g) => [g.title + '\0' + g.mode, new Map<string, SportPeriod>()]))
   for (const { row } of options) {
-    if (!row.court || row.title !== grid.title || row.mode !== grid.mode) continue
+    if (!row.court) continue
+    const periods = groups.get(row.title + '\0' + row.mode)
+    check(periods, '未能核对场馆与预约模式。')
     const period = row.start + '–' + row.end
-    const time: SportPeriod = periods.get(period) ?? {
-      period,
-      started: row.started || undefined,
-      warning: clashes(schedule, date, row.start, row.end) || undefined,
-      courts: [],
+    let time = periods.get(period)
+    if (!time) {
+      time = {
+        period,
+        started: row.started || undefined,
+        warning: clashes(schedule, date, row.start, row.end) || undefined,
+        courts: [],
+      }
+      periods.set(period, time)
     }
     time.courts.push(row.court)
-    periods.set(period, time)
   }
-  return {
+  return grids.map((grid) => ({
     venue: grid.title,
     mode: grid.mode || undefined,
     courtCount: grid.courts.length,
-    times: [...periods.values()].sort((a, b) => a.period.localeCompare(b.period)),
-  }
+    times: [...groups.get(grid.title + '\0' + grid.mode)!.values()].sort((a, b) =>
+      a.period.localeCompare(b.period),
+    ),
+  }))
 }
 
 export class Board {

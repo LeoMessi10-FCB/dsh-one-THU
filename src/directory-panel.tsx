@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useMemo, useState } from 'react'
 import {
   findServices,
   groupServices,
@@ -270,7 +270,8 @@ function parsed(text?: string) {
 // Preserve the original call for inspection even for unknown or failed topics.
 export function CampusCall({ tool, phase, block, inspect, load, visit }: ViewProps & Props) {
   const args = block.call?.argsRaw ?? block.argsRaw
-  const params = parsed(args)
+  const params = useMemo(() => parsed(args), [args])
+  const [expanded, setExpanded] = useState(false)
   const topic = tool === 'one_thu_campus' ? params?.topic : undefined
   const method =
     tool === 'one_thu_search'
@@ -279,7 +280,10 @@ export function CampusCall({ tool, phase, block, inspect, load, visit }: ViewPro
   const result = block.content?.map((c) => c.text).join('\n')
   const done = phase === 'result'
   const stopped = block.error?.code === 'interrupted' || block.meta?.stopped
-  const value = done && !stopped ? parsed(result?.replace(/^Error:\s*/, '')) : undefined
+  const value = useMemo(
+    () => (done && !stopped ? parsed(result?.replace(/^Error:\s*/, '')) : undefined),
+    [done, stopped, result],
+  )
   const data = !block.isError && topic === 'services' ? value : undefined
   const record =
     !block.isError &&
@@ -325,15 +329,17 @@ export function CampusCall({ tool, phase, block, inspect, load, visit }: ViewPro
       setBusy(false)
     }
   }
-  const entries: Service[] = data?.groups
-    ? Object.entries(data.groups).flatMap(([category, names]) =>
-        Array.isArray(names)
-          ? names.filter((name) => typeof name === 'string').map((name) => ({ category, name }))
-          : [],
-      )
-    : data?.categories && data.source === '常用'
-      ? common
-      : (live ?? [])
+  const entries: Service[] = !expanded
+    ? []
+    : data?.groups
+      ? Object.entries(data.groups).flatMap(([category, names]) =>
+          Array.isArray(names)
+            ? names.filter((name) => typeof name === 'string').map((name) => ({ category, name }))
+            : [],
+        )
+      : data?.categories && data.source === '常用'
+        ? common
+        : (live ?? [])
   return (
     <div
       style={{
@@ -344,7 +350,7 @@ export function CampusCall({ tool, phase, block, inspect, load, visit }: ViewPro
         color: 'var(--dsw-alias-label-secondary)',
       }}
     >
-      <details className="ot-tool-call">
+      <details className="ot-tool-call" onToggle={(event) => setExpanded(event.currentTarget.open)}>
         <summary
           style={{
             cursor: 'pointer',
@@ -355,7 +361,7 @@ export function CampusCall({ tool, phase, block, inspect, load, visit }: ViewPro
         >
           {summary.join(' · ')}
         </summary>
-        {record ? (
+        {!expanded ? null : record ? (
           <>
             {record.summary && (
               <div>
@@ -409,7 +415,7 @@ export function CampusCall({ tool, phase, block, inspect, load, visit }: ViewPro
             {value ? JSON.stringify(value, null, 2) : result || args}
           </pre>
         )}
-        {inspect && (
+        {expanded && inspect && (
           <button
             style={{
               background: 'none',

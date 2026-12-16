@@ -278,6 +278,14 @@ Portal.prototype.json=async function(site,path,signal,options={}){
         await page.getByRole('alert').filter({ hasText: '二选一' }).first().waitFor()
         const services = summaries.filter({ hasText: 'one_thu_campus services · 已返回' }).first()
         await services.waitFor()
+        const folded = () =>
+          page.locator('.ot-tool-call').evaluateAll((calls) => ({
+            calls: calls.length,
+            descendants: calls.reduce((sum, el) => sum + el.querySelectorAll('*').length, 0),
+            bodies: calls.filter((el) => el.querySelector('table,pre,.ot-link-list')).length,
+          }))
+        console.log('Folded calls', await folded())
+        assert.deepEqual(await folded(), { calls: 5, descendants: 5, bodies: 0 })
         const link = page.getByRole('link', { name: '打开考试安排（学习）' }).first()
         await link.waitFor({ state: 'hidden' })
         await services.click()
@@ -305,6 +313,16 @@ Portal.prototype.json=async function(site,path,signal,options={}){
         await services.click()
         await summaries.filter({ hasText: '教务 · 培养方案完成情况' }).first().click()
         await link.waitFor({ state: 'hidden' })
+        await page
+          .locator('.ot-tool-call table, .ot-tool-call .ot-link-list')
+          .first()
+          .waitFor({ state: 'detached' })
+        console.log('Folded after inspection', await folded())
+        assert.deepEqual(await folded(), { calls: 5, descendants: 5, bodies: 0 })
+        await services.click()
+        await link.waitFor()
+        await services.click()
+        await link.waitFor({ state: 'detached' })
         for (const [colorScheme, color] of [
           ['dark', 'rgb(173, 178, 184)'],
           ['light', 'rgb(129, 133, 140)'],

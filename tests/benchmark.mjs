@@ -30,7 +30,7 @@ async function sample(name, task, rounds = 15) {
     }),
   )
 }
-function sports(venues, count, periods) {
+function sports(venues, count, periods, withSchedule = false) {
   const available = Array.from({ length: venues * count * periods }, (_, i) => {
     const venue = Math.floor(i / (count * periods)),
       court = Math.floor(i / periods) % count
@@ -47,9 +47,23 @@ function sports(venues, count, periods) {
       endTime: String(start + 1).padStart(2, '0') + ':00',
     }
   })
-  const q = { action: 'search', area: 'sport', keyword: '网球', date }
+  const q = {
+    action: 'search',
+    area: 'sport',
+    keyword: '网球',
+    date,
+    ...(withSchedule ? { summaryOnly: true } : {}),
+  }
+  const agent = {}
+  const day = new Date(date).getUTCDay() || 7
+  const lessons = Array.from({ length: 20 }, (_, i) => ({
+    name: '演示课' + i,
+    spans: [{ day, begin: 480 + (i % 10) * 60, end: 530 + (i % 10) * 60 }],
+  }))
   return async () => {
     const board = new lib.Board({}, { query: async () => lib.project(q, { available }) })
+    if (withSchedule)
+      board.schedules.set(agent, { semester: '2026-2027-1', courses: lessons, expires: Date.now() + 60000 })
     const tools = {}
     lib.register(
       {
@@ -63,10 +77,14 @@ function sports(venues, count, periods) {
       },
       board,
     )
-    const raw = await tools.one_thu_search.execute(q, { agent: {}, signal })
+    const raw = await tools.one_thu_search.execute(q, { agent, signal })
     const page = JSON.parse(raw)
     assert.equal(page.total, available.length)
-    assert.equal(page.rows.length, Math.min(25, available.length))
+    if (withSchedule) {
+      assert.equal(page.rows, undefined)
+      assert.equal(board.refs.size, 0)
+      assert.ok(page.summary.every((g) => g.times.every((t) => t.warning?.includes('演示课'))))
+    } else assert.equal(page.rows.length, Math.min(25, available.length))
     assert.equal(page.summary.flatMap((g) => g.times.flatMap((t) => t.courts)).length, available.length)
     // Same text-block heuristic as DSH 0.2.2-rc.5 token-meter, not billed tokens.
     return {
@@ -83,6 +101,7 @@ const sizes = Object.fromEntries(
 console.log(JSON.stringify({ node: process.version, sizes }))
 await sample('small', sports(1, 16, 5))
 await sample('large', sports(4, 64, 10))
+await sample('summaryWithTimetable', sports(4, 64, 10, true), 25)
 const courses = Array.from({ length: 12 }, (_, i) => ({ id: 'c' + i, name: '课程' + i }))
 await sample(
   'agenda',

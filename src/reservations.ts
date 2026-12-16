@@ -245,8 +245,7 @@ export function project(request: Query, data: any): Search {
     }
   } else if (request.area === 'sport') {
     context.date = request.date
-    context.bookingRule =
-      '按日期、场馆、场号和完整起止时间列校方整场，不可拆订。运动计划另列，费用未核实，勿推算。'
+    context.bookingRule = '列日期、馆、场号和整场起止，不拆订。运动计划另列，费用勿推算。'
     const parseTime = parseRepeated(time),
       parseLabel = parseRepeated(label),
       parseId = parseRepeated(safeId)
@@ -318,12 +317,24 @@ export function project(request: Query, data: any): Search {
         },
       })
     }
+    // Rank each distinct court once for repeated periods. Equal labels keep their source order.
+    const ranks = new Map<string, number>()
+    if (identities.size && identities.size < options.length) {
+      const courts = [...new Set(options.map((o) => o.row.court ?? ''))].sort(compareCourt)
+      let rank = 0
+      for (const [index, court] of courts.entries()) {
+        if (index && compareCourt(courts[index - 1], court)) rank++
+        ranks.set(court, rank)
+      }
+    }
     options.sort(
       (a, b) =>
         Number(a.row.started) - Number(b.row.started) ||
         (a.row.start === b.row.start ? 0 : a.row.start! < b.row.start! ? -1 : 1) ||
         (a.row.title === b.row.title ? 0 : compareVenue(a.row.title, b.row.title)) ||
-        compareCourt(a.row.court ?? '', b.row.court ?? ''),
+        (ranks.size
+          ? ranks.get(a.row.court ?? '')! - ranks.get(b.row.court ?? '')!
+          : compareCourt(a.row.court ?? '', b.row.court ?? '')),
     )
     for (const lottery of request.court || request.start ? [] : list.parse(data.lottery ?? []))
       for (const plan of list.parse(lottery.plans)) {

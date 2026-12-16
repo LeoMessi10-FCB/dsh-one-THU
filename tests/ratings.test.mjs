@@ -111,6 +111,11 @@ test('official and community results fail independently and remain read-only in 
   assert.match(first.notes.join(), /社区评分暂时/)
   const second = (await run({ ...q, courseCode: undefined })).ratings
   assert.equal(second.community.length, 3)
+  const snapshot = await lib.communityRatings(q.keyword, s)
+  snapshot[0].teacher = '不应写入缓存'
+  assert.deepEqual(await lib.communityRatings(q.keyword, s), second.community)
+  assert.deepEqual(await lib.communityRatings('无此课程', s), [])
+  await assert.rejects(lib.communityRatings(q.keyword, AbortSignal.abort()), { name: 'AbortError' })
   assert.deepEqual(
     second.community.map((r) => [r.communityId, r.mean, r.count]),
     [

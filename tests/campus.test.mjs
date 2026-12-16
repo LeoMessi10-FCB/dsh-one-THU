@@ -92,6 +92,23 @@ test('seven day agenda combines independent sources, handles partial responses a
   assert.match(result.notes.join(), /部分作业/)
   assert.doesNotMatch(JSON.stringify(result), /private/)
 })
+test('agenda bounds the seven-day window and preserves valid rows alongside an invalid date', async () => {
+  const rows = ['2026-12-13', date, '2026-12-20', '2026-12-21'].map((day) => ({ date: day, courseName: day }))
+  const campus = new Campus(async (op) => (op === 'schedule' ? rows : { rows: [] }))
+  const query = () => campus.query({ topic: 'agenda', date }, signal)
+  const valid = await query()
+  assert.deepEqual(
+    valid.entries.map((e) => e.title),
+    [date, '2026-12-20'],
+  )
+  assert.ok(!valid.scheduleIncomplete)
+  rows.push({ date: '2026-02-30', courseName: '无效日期' })
+  const incomplete = await query()
+  assert.deepEqual(incomplete.entries, valid.entries)
+  assert.equal(incomplete.scheduleIncomplete, true)
+  assert.deepEqual(incomplete.incompleteSources, ['课程'])
+  assert.match(incomplete.notes.join(), /日期缺失或无效/)
+})
 test('card balance recovery, classroom day index, explicit query allowlist and field projection', async () => {
   let balance = 9
   const status = new Array(42).fill(0)
