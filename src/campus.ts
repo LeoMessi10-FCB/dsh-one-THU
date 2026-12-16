@@ -36,8 +36,7 @@ export const campusQuery = z.strictObject({
   courseId: z
     .string()
     .regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,89}$/)
-    .optional()
-    .describe('homework/notices/files用courses返回值'),
+    .optional(),
   rain: z.boolean().optional().describe('日程含雨课堂'),
   oj: z.boolean().optional().describe('日程含OJ'),
   building: z

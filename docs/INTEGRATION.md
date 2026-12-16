@@ -18,8 +18,9 @@
 | `src/reservations.ts`、`src/venues.ts` | 场地可用区间、预约记录、参与人和申请校验 |
 | `src/school.ts`、`src/campus.ts` | 学习与生活读取、日期换算、日程聚合和字段筛选 |
 | `src/client.tsx`、`src/services.tsx`、`src/shared.ts`、`src/panel.css` | 侧栏和主面板、清单、核对弹窗、日程与预警 |
+| `src/directory.ts`、`src/directory-panel.tsx`、`src/directory-host.ts`、`src/application-menu.ts` | 常用服务、检索和别名、面板、短期引用和 INFO 实际菜单跳转 |
 
-Host 注入 `connection`、`tools`、`approval`。客户端使用宿主的 React 兼容运行时、`slots` 与 `locale`，注册 `sidebar.panellist` 入口和 `main` 视图。Host 配置为严格对象，空对象即可启动。
+Host 注入 `connection`、`tools`、`approval`。客户端使用宿主的 React 兼容运行时、`slots` 与 `locale`，注册 `sidebar.panellist` 入口、`main` 视图及 `tool.call.toolview` 下的 `one_thu_campus` 查询卡片。Host 配置为严格对象，空对象即可启动。
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -107,7 +108,7 @@ Host 注入 `connection`、`tools`、`approval`。客户端使用宿主的 React
 | `rank`、`drop` | 对已选课改志愿或退选。改志愿时在目标项中传新 `rank` |
 | `reserve` | 顶层 `start`、`end` 格式为 `HH:mm`，必须在当前空闲区间内。研讨间可传 `members` 学号字符串数组，排除本人。活动室需 `subject`、`organizer`、`usage`、`participants`、`type`，类型枚举见 `src/shared.ts` |
 | `sport`、`open` | 打开校方普通预约或座位图，后续选择、验证和付款由本人完成 |
-| `guide` | 仅限当前体育目录返回的独立入口。按名称点击并校验校方页面，无自定义网址，不接受须知 |
+| `guide` | 当前体育目录的独立入口或本次办事导航查询的一项。仅打开校方页面，不接受自定义网址、条款或提交参数 |
 | `lottery` | 报名已查到的体育抽签，重新核对计划和场次 |
 | `cancel` | 核对并取消本人体育、研讨间或座位预约 |
 | `revoke`、`remove` | 撤销待审申请并删除草稿，或仅删除指定草稿 |
@@ -122,10 +123,11 @@ Host 先生成预览，向 `ctx.approval.request` 传入当前 `agent`、`callId
 
 ### `one_thu_campus`
 
-只读。必填 `topic`。返回 `entries`、`notes` 和适用的 `balance`、`low`。对话最多返回 60 行及 `total`、截断提示。面板显示本次取得的完整结果。
+只读。必填 `topic`。常规列表返回 `entries`、`notes` 和适用的 `balance`、`low`。对话最多返回 60 行及 `total`、截断提示。面板显示本次取得的完整结果。办事导航和综合计划使用单独结构。
 
 | topic | 参数与说明 |
 | --- | --- |
+| `services` | 可选 `keyword`（最多 64 字）、`page`（从 1 起）、`sync`（默认本地，显式 true 用本人 INFO 目录替换常用菜单）。两种模式均含补充校方网站 |
 | `calendar` | 默认查北京当天。填 `date` 定位某天，或填 `semester` 查整学期，加 `week` 查指定周。学期末位 1、2、3 分别表示秋、春、夏。仅填周次按当前学期定位。可选 `sync: true` 补查网络学堂学期日期 |
 | `plan` | 仅对话。必传目标 `date`、分馆数组 `libraries` 和运动或场馆 `sport`。可选 `rain`、`oj`。只读，不生成操作引用 |
 | `agenda` | `date` 为七天起始日，默认今天。`calendar` 标注起始日所在周，`notes` 列出与这七天相交的校历事项。`rain`、`oj` 为可选布尔值。部分来源失败写入 `notes`，未知截止时间的待交项仍保留 |
@@ -158,6 +160,14 @@ Host 先生成预览，向 `ctx.approval.request` 传入当前 `agent`、`callId
 
 默认校历在本地计算。只有显式同步才读取网络学堂的学期接口，返回脱敏的 `terms`，不会查询个人课程或日程。已有清华校历优先。通过 `agenda` 查个人日程时，直接复用课程查询取得的学期信息。校历说明不会变更课表或计入待交数。
 
+### 查找和打开办事入口
+
+`{"topic":"services"}` 只返回来源、总数、`categories` 分类计数和检索提示。按分类名称传 `keyword` 可以查一类，按事项或别名可以查具体链接。例如 `{"topic":"services","keyword":"考场"}` 的 `groups` 包含 `{"学习":["考试安排"]}`。每页最多 10 个名称。有下一页时用 `next` 作为下次的 `page`。搜索词只在本机匹配。模型无需读取所有网址、菜单或重复的分类文字，也不应把可见性解释为权限或业务数据。
+
+仅命中单一入口或有唯一全名精确匹配时返回一个 `ref` 与 `actions:["guide"]`，可能另附插件内路径 `native`。精确匹配同时还有其他候选时，`target` 标出引用对应项。其余情况先按完整名称重查。对话中的链接由 Web 客户端根据分类和名称渲染，用户自己点链接不触发模型调用。未展开的分类不挂载条目。查询和打开都不接收任意 URL。
+
+本人明确要求打开时，使用 `one_thu_action` 及 `{"operation":"guide","items":[{"ref":"<本次条目的 ref>"}]}`。引用限定同一对话最近一页、五分钟内、一次使用，退出或切换身份后失效。仅 `allowed-once` 后打开。身份敏感的业务页面保留给本人操作。工具不读取业务页正文，不执行页面中返回的脚本字符串。
+
 ## 面板通道
 
 面板使用宿主所有者权限下的精确路由 `POST /api/plugins/one-thu/request`。请求头为 `Content-Type: application/json` 和 `x-one-thu: panel`。请求体为 `{"method":"query","params":{"area":"course","action":"status"}}` 形式，文本长度小于 32768。响应设置 `Cache-Control: no-store`，参数或业务异常返回 400 和 `error`。
@@ -165,7 +175,9 @@ Host 先生成预览，向 `ctx.approval.request` 传入当前 `agent`、`callId
 | method | params | 结果 |
 | --- | --- | --- |
 | `diagnostics` | 空对象 | 本次运行最近 24 条读取的 `history`，仅含工具与动作、毫秒数、结果分类和时间，不落盘 |
-| `query`、`campus` | 与相应查询工具一致，综合 `plan` 仅对话支持 | 结构化查询对象 |
+| `query`、`campus` | 常规查询参数，综合 `plan` 仅对话支持，面板导航使用下列独立方法 | 结构化查询对象 |
+| `directory` | 空对象 | 当前 INFO 分类与名称，加补充官网。离线搜索不走此通道 |
+| `visit` | 仅 `category` 与 `name` | 面板本人点击后打开固定校方地址或现场核对唯一同名同类条目再点击。只返回提示 |
 | `preview` | 与操作工具一致 | `ticket`、`preview`、`lines`，只进行校验与核对 |
 | `confirm` | 仅 `ticket` | 消费一次确认单，回查目标，返回结果和已完成的引用 |
 | `discard` | 仅 `ticket` | 丢弃当前面板的确认单 |

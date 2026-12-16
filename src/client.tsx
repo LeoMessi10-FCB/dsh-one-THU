@@ -3,6 +3,7 @@ import css from './panel.css'
 import { SportDirectory, CourtBoard, type CourtView } from './sport-panel.tsx'
 import { clearFilters, useFilter } from './panel-state.ts'
 import { Services } from './services.tsx'
+import { CampusCall, DirectoryPanel } from './directory-panel.tsx'
 import type { CampusResult, ReadTiming } from './shared.ts'
 import {
   beijing,
@@ -118,10 +119,16 @@ async function call<T = Result>(method: string, params: unknown): Promise<T> {
     body: JSON.stringify({ method, params }),
   })
   const result = await res.json().catch(() => null)
-  if (method === 'campus' || (method === 'query' && !['status', 'login'].includes((params as Query).action)))
+  if (
+    method === 'campus' ||
+    method === 'directory' ||
+    method === 'visit' ||
+    (method === 'query' && !['status', 'login'].includes((params as Query).action))
+  )
     window.dispatchEvent(new Event('one-thu-read'))
   if (
     method === 'confirm' ||
+    method === 'visit' ||
     (method === 'query' && (result?.kind === 'verification' || (params as Query).action === 'verify')) ||
     (method === 'campus' &&
       [
@@ -144,6 +151,10 @@ async function call<T = Result>(method: string, params: unknown): Promise<T> {
       kind: result?.kind,
     })
   return result
+}
+const directoryProps: React.ComponentProps<typeof DirectoryPanel> = {
+  load: () => call('directory', {}),
+  visit: (entry) => call('visit', entry),
 }
 function Dialog({ children, close }: { children: React.ReactNode; close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -1101,7 +1112,7 @@ function Diagnostics() {
   )
 }
 function Panel({ t }: { t: (key: string) => string }) {
-  const [area, setArea] = useFilter<Area | 'study' | 'life'>('panel.area', 'course')
+  const [area, setArea] = useFilter<Area | 'study' | 'life' | 'directory'>('panel.area', 'course')
   const [auth, setAuth] = useState<Result>()
   const [pending, setPending] = useState(false)
   const [reset, setReset] = useState(0)
@@ -1161,7 +1172,7 @@ function Panel({ t }: { t: (key: string) => string }) {
       setHide(false)
     }
   }
-  const sections = { ...titles, study: '学习日程', life: '校园生活' }
+  const sections = { ...titles, study: '学习日程', life: '校园生活', directory: '办事导航' }
   return (
     <div className="ot-panel">
       <style>{css}</style>
@@ -1262,11 +1273,15 @@ function Panel({ t }: { t: (key: string) => string }) {
         <nav aria-label="校园服务">
           {(Object.keys(sections) as (keyof typeof sections)[]).map((k) => (
             <button key={k} aria-pressed={area === k} onClick={() => setArea(k)}>
-              <Icon name={k === 'study' ? 'date' : k === 'life' ? 'campus' : k} size={18} />
+              <Icon
+                name={k === 'study' ? 'date' : k === 'life' ? 'campus' : k === 'directory' ? 'list' : k}
+                size={18}
+              />
               {sections[k]}
             </button>
           ))}
         </nav>
+        {area === 'directory' && <DirectoryPanel key={reset} {...directoryProps} />}
         {(['study', 'life'] as const).map((k) => (
           <Services
             key={k + reset}
@@ -1293,6 +1308,12 @@ export function apply(ctx: any) {
     ctx.locale.register(locale, { zh: { title: zh.meta.title }, en: { title: en.meta.title } }),
   )
   const t = ctx.locale.bind(locale)
+  ctx.slots.inject('tool.call.toolview', () =>
+    ctx.slots.register(
+      { name: 'tool.call.toolview', key: 'one_thu_campus', locale },
+      (props: React.ComponentProps<typeof CampusCall>) => <CampusCall {...props} {...directoryProps} />,
+    ),
+  )
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: id, locale }, Panel))
   ctx.slots.inject('sidebar.panellist', () =>
     ctx.slots.register(

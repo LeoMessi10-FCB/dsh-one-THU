@@ -148,6 +148,7 @@
   border-bottom: 1px solid var(--line);
 }
 .ot-panel nav button {
+  flex-shrink: 0;
   background: none;
   color: var(--sub);
   height: 49px;
@@ -162,6 +163,60 @@
   color: var(--ink);
   border-color: currentColor;
   font-weight: 600;
+}
+.ot-services .ot-entries {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 266px), 1fr));
+  gap: 10px;
+  margin: 16px 0;
+}
+.ot-groups > details {
+  border-bottom: 1px solid var(--line);
+}
+.ot-groups > details > summary {
+  font-weight: 600;
+  padding: 12px 0;
+}
+.ot-groups > details > summary:hover {
+  color: var(--accent);
+}
+.ot-services .ot-entries a {
+  display: flex;
+  color: var(--ink);
+  text-decoration: none;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  position: relative;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  height: auto;
+  padding: 14px 34px 14px 14px;
+  text-align: left;
+  white-space: normal;
+  font-size: 15px;
+}
+.ot-services .ot-entries a:is(:hover, :focus-visible) {
+  background: var(--tint);
+  border-color: var(--accent);
+}
+.ot-services .ot-entries a[aria-disabled='true'] {
+  opacity: 0.55;
+}
+.ot-entries a span {
+  position: absolute;
+  top: 12px;
+  right: 13px;
+  color: var(--sub);
+}
+.ot-services .ot-search select:first-child:nth-last-child(2) {
+  flex: 0 1 160px;
+  max-width: 40%;
+  border-right: 1px solid var(--line);
+  border-radius: 0;
+}
+.ot-services .ot-head {
+  margin-bottom: 16px;
 }
 .ot-row {
   display: flex;

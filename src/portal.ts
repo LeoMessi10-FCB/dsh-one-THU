@@ -1,6 +1,8 @@
 import { chromium, type BrowserContext, type Browser, type Page } from 'playwright'
 import { backgroundAuth, enterService, requireUser, prompts, bindEmail, emailPrompt } from './handoff.ts'
 import { BrowserProfile } from './browser-profile.ts'
+import { dashboard, serviceWindow } from './application-menu.ts'
+import type { Service } from './directory.ts'
 import type { SportService } from './shared.ts'
 import { sportsPage, openSport, openSportService, type CourtTarget } from './sports-page.ts'
 import type { Query } from './input.ts'
@@ -35,7 +37,6 @@ function trustedCookieDomain(domain: string) {
   )
   return parent && [...serviceHosts].some((site) => site.endsWith('.' + host))
 }
-const dashboard = new URL('/f/info/gxfw_fg/common/index', sites.home).href
 const interactive = (site: Site) =>
   site === 'course' ||
   site === 'space' ||
@@ -310,6 +311,23 @@ export class Portal {
     const page = await this.tab(site, signal, true)
     await page.bringToFront()
     return { opened: true, message: prompts[site] }
+  }
+  async directory(signal: AbortSignal, target?: Service) {
+    const release = this.hold()
+    try {
+      // A user-requested visit needs a visible browser. Restore directly in
+      // that mode instead of first launching and then closing a headless one.
+      if (target && !this.active && (await this.profile.enabled())) {
+        await this.start(signal, true, false)
+        this.restoring = true
+      }
+      if (target) await this.foreground(signal)
+      const home = await this.tab('home', signal)
+      check(!target || !this.background, '正在恢复校园连接，请稍后再打开入口。')
+      return await serviceWindow(home, signal, Math.min(30000, this.config.queryTimeoutMs), target)
+    } finally {
+      release()
+    }
   }
   async spaceNeedsEmail() {
     const page = await this.tabs.get('space')

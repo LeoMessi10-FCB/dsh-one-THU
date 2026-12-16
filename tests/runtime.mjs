@@ -19,6 +19,7 @@ await build({
       'campus',
       'week',
       'portal',
+      'directory',
       'school',
       'venues',
       'sports-page',

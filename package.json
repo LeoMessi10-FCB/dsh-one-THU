@@ -22,6 +22,7 @@
     "docs/GUIDE.md",
     "docs/INTEGRATION.md",
     "docs/MAINTENANCE.md",
+    "docs/CAMPUS-COVERAGE.md",
     "docs/CHANGELOG.md",
     "docs/images/panel.png",
     "docs/images/courts.png",
@@ -42,6 +43,7 @@
       "immediately": true,
       "inject": [
         "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-tool",
         "@deepseek-ai/dsh-client-ui-sidebar",
         "@deepseek-ai/dsh-client-locale"
       ]

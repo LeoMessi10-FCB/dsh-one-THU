@@ -35,6 +35,8 @@ export function apply(ctx) {
     const names = ctx.tools.schemas().filter(t=>t.name.startsWith('one_thu_')).map(t=>t.name).sort()
     const value = await ctx.tools.get('one_thu_search').execute({area:'course',action:'status'}, {agent:{},signal:AbortSignal.timeout(3000)})
     const publicWeek = await ctx.tools.get('one_thu_campus').execute({topic:'calendar',date:'2026-12-15'}, {agent:{},signal:AbortSignal.timeout(3000)})
+    const menu = await ctx.tools.get('one_thu_campus').execute({topic:'services',keyword:'考场'}, {agent:{},signal:AbortSignal.timeout(3000)})
+    console.log('DIRECTORY_RESULT '+JSON.parse(menu).groups.学习[0])
     console.log('CAMPUS_RESULT '+JSON.stringify([names,JSON.parse(value),JSON.parse(publicWeek).calendar.week]))
   }))
 }`,
@@ -46,6 +48,7 @@ const chat = process.argv.includes('--chat')
       process.argv.includes('--sport'),
       pingpong,
       process.argv.includes('--recording'),
+      process.argv.includes('--directory'),
     )
   : undefined
 await writeFile(
@@ -180,6 +183,37 @@ try {
     assert.doesNotMatch(await page.locator('.ot-history').innerText(), /微积分|2026-2027/)
     await chatAndBack()
     assert.equal(await page.getByLabel('关键词').inputValue(), '微积分')
+    assert.match(output, /DIRECTORY_RESULT 考试安排/)
+    await button('办事导航').click()
+    const group = page.locator('.ot-groups details').first()
+    assert.equal(await group.evaluate((el) => el.open), false)
+    assert.equal(await page.locator('.ot-groups a').count(), 0)
+    await group.locator('summary').click()
+    await group.getByRole('link', { name: '打开考试安排（学习）' }).waitFor()
+    await group.locator('summary').click()
+    assert.equal(await group.evaluate((el) => el.open), false)
+    await page.getByLabel('查找办事入口').fill('续借')
+    const serviceLink = (name) => page.getByRole('link', { name, exact: true }).first()
+    await serviceLink('打开清华大学图书馆（校方网站）').waitFor()
+    await chatAndBack()
+    assert.equal(await page.getByLabel('查找办事入口').inputValue(), '续借')
+    await serviceLink('打开清华大学图书馆（校方网站）').click()
+    await page.getByRole('alert').filter({ hasText: '校园登录' }).waitFor()
+    await button('清空筛选').click()
+    await button('毕业要求').click()
+    await serviceLink('打开培养方案完成情况（学习）').waitFor()
+    await button('清空筛选').click()
+    await page.getByLabel('服务分类').selectOption('财务')
+    await serviceLink('打开学费、住宿费电子发票下载（财务）').waitFor()
+    await page.screenshot({ path: '.smoke/directory.png' })
+    await page.setViewportSize({ width: 390, height: 810 })
+    await page.getByLabel('服务分类').selectOption('公共服务')
+    await delay(550)
+    if (await button('清华校园').isVisible()) await button('清华校园').click()
+    await delay(450)
+    await page.screenshot({ path: '.smoke/directory-mobile.png' })
+    assert.ok(await page.locator('.ot-panel').evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
+    await page.setViewportSize({ width: 1376, height: 840 })
     for (const tab of ['体育场馆', '研讨间', '自习座位', '活动室']) {
       await button(tab).click()
       await page.getByRole('heading', { name: tab, exact: true }).waitFor()
@@ -701,7 +735,7 @@ try {
     console.log(
       'DSH ' +
         version +
-        ' packed web profile OK, tools, 7 tabs, calendar, agenda, card alert, owner Fetch and simulated confirmation verified',
+        ' packed web profile OK, tools, 8 tabs, directory, calendar, agenda, card alert, owner Fetch and simulated confirmation verified',
     )
   } finally {
     const unexpected = errors.filter((m) => !m.includes('400 (Bad Request)'))

@@ -138,6 +138,36 @@ async function browserFixture(t, setup) {
   return { portal, s, starts }
 }
 
+test('a directory visit restores the saved profile once, without a second sign-in or a headless round trip', async (t) => {
+  const { portal, s, starts } = await browserFixture(t, async (ctx) => {
+    await ctx.route('**/*', (route) =>
+      route.fulfill({
+        contentType: 'text/html;charset=utf-8',
+        body:
+          new URL(route.request().url()).hostname === 'info.tsinghua.edu.cn'
+            ? '<script>if(localStorage.mock==="yes")setTimeout(()=>document.body.innerHTML=\'<a href="/logout">退出</a>\',180)</script>'
+            : '<p>school site</p>',
+      }),
+    )
+  })
+  await portal.login(s, true)
+  const first = await portal.tabs.get('home')
+  await first.evaluate(() => (localStorage.mock = 'yes'))
+  await portal.close()
+  assert.equal((await portal.status(s)).remembered, true)
+  const result = await portal.directory(s, { category: '公共服务', name: '清华云盘' })
+  assert.match(result.message, /已打开/)
+  assert.deepEqual(starts, [false, false])
+  assert.equal((await portal.status(s)).connected, true)
+  await assert.rejects(portal.hide(s), /关闭另开的校园标签页/)
+  const web = portal.context.pages().find((page) => page.url().startsWith('https://cloud.tsinghua.edu.cn/'))
+  await web.close()
+  assert.equal((await portal.hide(s)).background, true)
+  await portal.directory(s, { category: '公共服务', name: '清华云盘' })
+  assert.deepEqual(starts, [false, false, true, false])
+  assert.equal((await portal.status(s)).connected, true)
+})
+
 test('mode switches carry only campus session cookies, protect interactive work and surface secondary sign-in', async (t) => {
   const { portal: p, s, starts } = await browserFixture(t)
   await assert.rejects(p.hide(s), /保留登录/)

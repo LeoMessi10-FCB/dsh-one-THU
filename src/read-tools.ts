@@ -6,9 +6,18 @@ import { check, day, hm, libraryId, message, Notice, query, LoginRequired } from
 
 // Keep the public tools small. The combined request is read-only and never issues refs.
 export const campusTool = campusQuery.extend({
-  topic: z.enum([...campusQuery.shape.topic.options, 'plan']),
+  topic: z.enum([...campusQuery.shape.topic.options, 'plan', 'services']),
+  keyword: z.string().trim().min(1).max(64).optional(),
+  sync: z.boolean().optional().describe('services读本人门户目录，calendar补查学期'),
+  page: campusQuery.shape.page.describe('news/services从1起'),
   libraries: z.array(libraryId).min(1).max(6).optional().describe('plan分馆，如["北馆","西馆"]'),
   sport: query.shape.keyword.describe('plan运动或场馆，如北体乒乓球'),
+})
+const directoryInput = z.strictObject({
+  topic: z.literal('services'),
+  keyword: campusTool.shape.keyword,
+  sync: campusTool.shape.sync,
+  page: campusTool.shape.page,
 })
 const planInput = z.strictObject({
   topic: z.literal('plan'),
@@ -96,6 +105,7 @@ export function searchInput(input: unknown) {
 export function studyInput(input: unknown) {
   const topic = (input as { topic?: unknown } | null)?.topic
   if (topic === 'plan') return parse(planInput, input, planExample())
+  if (topic === 'services') return parse(directoryInput, input, '{"topic":"services","keyword":"考试安排"}')
   const detail = topic === 'homework' || topic === 'notices' || topic === 'files'
   const example = detail
     ? JSON.stringify({ topic, courseId: 'COURSE_ID' })

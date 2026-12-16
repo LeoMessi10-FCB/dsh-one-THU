@@ -6,7 +6,13 @@ import { join } from 'node:path'
 import assert from 'node:assert/strict'
 
 /** Deterministic Messages-compatible loopback model for a real Web chat turn. */
-export async function chatFixture(bundle, sport = false, pingpong = false, recording = false) {
+export async function chatFixture(
+  bundle,
+  sport = false,
+  pingpong = false,
+  recording = false,
+  directory = false,
+) {
   // Only the extracted copy uses offline school responses. Never touch the workstation's login.
   const now = new Date(Date.now() + 8 * 3600000)
   const tomorrow = recording || now.getUTCHours() >= 19
@@ -86,7 +92,19 @@ Portal.prototype.json=async function(site,path,signal,options={}){
       results.length,
     )
     if (tools.includes('one_thu_search')) {
-      if (recording) {
+      if (directory) {
+        if (!results.length) {
+          name = 'one_thu_campus'
+          input = { topic: 'services', keyword: '考场' }
+        } else if (results.length === 1 && result.includes('考试安排')) {
+          const ref = result.match(/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}/i)?.[0]
+          name = 'one_thu_action'
+          input = { operation: 'guide', items: [{ ref }] }
+        } else {
+          denied = result.includes('未获得本人本次批准')
+          text = denied ? '已保留在当前对话，未打开校方网页' : '办事导航测试失败'
+        }
+      } else if (recording) {
         const date = new Date(+now + 86400000).toISOString().slice(0, 10)
         if (results.length < 2) {
           name = results.length ? 'one_thu_campus' : 'one_thu_search'
@@ -210,6 +228,29 @@ Portal.prototype.json=async function(site,path,signal,options={}){
     baseURL: 'http://127.0.0.1:' + server.address().port,
     async exercise(page) {
       const input = page.locator('[contenteditable="true"]:visible, textarea:visible').first()
+      if (directory) {
+        await input.fill('从办事导航里找到考场查询，帮我打开。')
+        await input.press('Enter')
+        const deny = page.getByRole('button', { name: /拒绝/ }).first()
+        await deny.waitFor({ timeout: 60000 })
+        const link = page.getByRole('link', { name: '打开考试安排（学习）' }).first()
+        await link.waitFor()
+        assert.match(await link.getAttribute('href'), /^https:\/\/info\.tsinghua\.edu\.cn\/f\//)
+        await page.screenshot({ path: '.smoke/directory-chat.png' })
+        await page.locator('.ot-link-list summary').first().click()
+        await link.waitFor({ state: 'hidden' })
+        await page.locator('.ot-link-list summary').first().click()
+        await link.waitFor()
+        await page
+          .getByText(/打开校方入口.*学习.*考试安排/)
+          .first()
+          .waitFor()
+        await deny.click()
+        await page.getByText('已保留在当前对话，未打开校方网页').first().waitFor({ timeout: 30000 })
+        assert.ok(denied)
+        console.log('DSH services → guide → approval → rejection verified')
+        return
+      }
       if (recording) {
         await input.fill(
           '只查询。明天14至17点两人讨论一小时，最多两个房间。另查课表、待交、北馆和西馆余座与北体乒乓球整场。',
