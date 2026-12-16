@@ -38,7 +38,7 @@ type Host = {
   }
   tools: { register: (tool: object) => Disposer }
   approval: { request: (req: Execution & { reason: string; toolName: string }) => Promise<string> }
-  on: (event: 'dispose', callback: Disposer) => unknown
+  effect: (setup: () => Disposer) => unknown
 }
 
 const output = { schema: { type: 'string' }, render: (_: unknown, text: string) => [{ type: 'text', text }] }
@@ -116,7 +116,11 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
       release?.()
     }
   }
-  ctx.on('dispose', () => {
+  // Cordis awaits effect cleanup on unload. A listener for "dispose" is only
+  // an event subscription and is removed without closing the browser.
+  const lifetime = new AbortController()
+  ctx.effect(() => () => {
+    lifetime.abort()
     campus.close()
     return board.close()
   })
@@ -135,7 +139,8 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
         const raw = await request.text()
         check(raw.length < 32768, '请求过大。')
         const { method, params } = JSON.parse(raw)
-        const signal = request.signal
+        const signal = AbortSignal.any([request.signal, lifetime.signal])
+        signal.throwIfAborted()
         if (method === 'diagnostics') return response({ history })
         if (method === 'directory') {
           check(

@@ -157,7 +157,7 @@ test('official and community results fail independently and remain read-only in 
   const tools = {}
   lib.register(
     {
-      on() {},
+      effect() {},
       connection: { fetch: { register() {} } },
       tools: {
         register(t) {

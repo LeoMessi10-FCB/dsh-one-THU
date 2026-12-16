@@ -15,7 +15,7 @@ function tool(portal) {
   const board = new lib.Board(new lib.Courses(portal), new lib.Reservations(portal))
   lib.register(
     {
-      on() {},
+      effect() {},
       connection: { fetch: { register() {} } },
       tools: {
         register(t) {

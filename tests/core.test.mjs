@@ -94,8 +94,8 @@ test('tool approval is one-shot and never accepted from arguments', async () => 
           return decision
         },
       },
-      on: (_, fn) => {
-        dispose = fn
+      effect: (setup) => {
+        dispose = setup()
       },
     },
     board,

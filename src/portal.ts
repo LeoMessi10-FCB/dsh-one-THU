@@ -83,7 +83,7 @@ function portalVerified(target: string) {
 export class Portal {
   private readonly profile = new BrowserProfile()
   private remembered = false
-  private closing = false
+  private closing?: Promise<void>
   private browser?: Browser
   private context?: BrowserContext
   private opening?: Promise<void>
@@ -126,14 +126,15 @@ export class Portal {
     await old?.close().catch(() => {})
   }
   close() {
-    return this.shutdown(false)
+    // Unload may overlap a confirmed logout. Wait for its cleanup, including
+    // the profile lock, rather than racing it or starting a second shutdown.
+    return (this.closing ??= this.shutdown(false))
   }
-  logout() {
-    return this.shutdown(true)
+  async logout() {
+    check(!this.closing, '正在退出，请稍后再试。')
+    await (this.closing = this.shutdown(true))
   }
   private async shutdown(forget: boolean) {
-    check(!this.closing, '正在退出，请稍后再试。')
-    this.closing = true
     try {
       this.onReset?.()
       await this.opening?.catch(() => {})
@@ -142,7 +143,7 @@ export class Portal {
       await this.profile.release()
       if (forget) await this.profile.forget()
     } finally {
-      this.closing = false
+      this.closing = undefined
     }
   }
   private async launch(signal: AbortSignal, remember: boolean, headless = false) {

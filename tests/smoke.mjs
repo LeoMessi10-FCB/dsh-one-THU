@@ -144,10 +144,12 @@ try {
   await page.goto(url, { waitUntil: 'domcontentloaded' })
   const button = (name) => page.getByRole('button', { name, exact: true }).first()
   try {
+    // The first-run notice can arrive after the sidebar becomes interactive.
+    // Only dismiss that notice, never a campus confirmation or DSH approval.
+    await page.addLocatorHandler(page.getByText('预览版说明', { exact: true }), async () => {
+      await button('继续').click()
+    })
     await button('清华校园').waitFor()
-    await button('继续')
-      .click({ timeout: 4500 })
-      .catch(() => {})
     if (chat) await chat.exercise(page)
     await button('清华校园').click()
     await page.locator('.ot-panel').waitFor()

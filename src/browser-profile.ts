@@ -8,6 +8,7 @@ function home() {
   return resolve(configured ? configured.replace(/^~(?=[\\/]|$)/, () => homedir()) : join(homedir(), '.dsh'))
 }
 const busy = '保留的校园窗口正在使用中，请先关闭其他 DSH 实例中的校园窗口。'
+const inHost = '当前 DSH 正在使用保留的校园窗口（可能在后台）。如刚重载插件，请稍后重试。若持续出现，请正常重启 DSH，无需退出校园登录。'
 const unsafe = '无法安全访问本机校园资料，请检查 DSH 数据目录权限。'
 const missing = (e: unknown) => (e as NodeJS.ErrnoException).code === 'ENOENT'
 
@@ -38,7 +39,7 @@ export class BrowserProfile {
     return !!stat
   }
   async acquire() {
-    check(!this.held, busy)
+    check(!this.held, inHost)
     try {
       await mkdir(this.root, { recursive: true, mode: 0o700 })
       const exists = await this.safeDirectory()
@@ -50,13 +51,15 @@ export class BrowserProfile {
         if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
         const owner = Number(await readFile(this.lock, 'utf8'))
         check(Number.isSafeInteger(owner) && owner > 0, busy)
-        // Signal zero only checks process existence after an unclean shutdown.
+        // A sibling plugin instance may still own a live headless Chromium.
+        check(owner !== process.pid, inHost)
+        let exited = false
         try {
           process.kill(owner, 0)
-          throw new Notice(busy)
         } catch (error) {
-          check((error as NodeJS.ErrnoException).code === 'ESRCH', busy)
+          exited = (error as NodeJS.ErrnoException).code === 'ESRCH'
         }
+        check(exited, busy)
         await unlink(this.lock)
         await claim()
       }

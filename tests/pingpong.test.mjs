@@ -20,7 +20,7 @@ async function setup(t) {
   const tools = {}
   lib.register(
     {
-      on() {},
+      effect() {},
       connection: { fetch: { register() {} } },
       tools: {
         register(t) {
@@ -150,7 +150,7 @@ test('API tennis courts with simultaneous starts stay distinct through chat page
   const board = new lib.Board(new lib.Courses(portal), new lib.Reservations(portal))
   lib.register(
     {
-      on() {},
+      effect() {},
       connection: { fetch: { register() {} } },
       tools: {
         register(t) {
@@ -247,7 +247,7 @@ test('summary covers later pages and warnings without creating references', asyn
   const tools = {}
   lib.register(
     {
-      on() {},
+      effect() {},
       connection: { fetch: { register() {} } },
       tools: {
         register(t) {

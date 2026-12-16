@@ -45,7 +45,7 @@ test('DSH services are read-only, paged and require an owner-bound, single-use g
   const board = new lib.Board({ portal }, {})
   lib.register(
     {
-      on() {},
+      effect() {},
       tools: { register: (t) => (tools[t.name] = t) },
       connection: { fetch: { register: (r) => (route = r) } },
       approval: {

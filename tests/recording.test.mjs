@@ -81,7 +81,7 @@ function fixture(read, campus = new lib.Campus(() => assert.fail('unexpected cam
   const board = new lib.Board({ portal: {}, close() {} }, venues)
   lib.register(
     {
-      on() {},
+      effect() {},
       tools: {
         register(tool) {
           tools[tool.name] = tool

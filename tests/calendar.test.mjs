@@ -120,7 +120,7 @@ test('DSH calendar tool and panel return the same public week with no login or p
   let tool, route
   lib.register(
     {
-      on() {},
+      effect() {},
       tools: {
         register(t) {
           if (t.name === 'one_thu_campus') tool = t

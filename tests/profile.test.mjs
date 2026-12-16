@@ -51,7 +51,7 @@ test('only a local opt-in persists a dedicated browser, normal shutdown keeps it
             },
           },
         },
-        on() {},
+        effect() {},
       },
       board,
     )
@@ -137,6 +137,98 @@ async function browserFixture(t, setup) {
   })
   return { portal, s, starts }
 }
+
+test('unloading a host with a headless window releases the lock before same-process reactivation', async (t) => {
+  const { portal, starts, s } = await browserFixture(t)
+  const lock = join(process.env.DSH_HOME, 'plugins-data/one-thu/web/browser.lock')
+  function mount() {
+    let route, dispose
+    lib.apply({
+      effect(setup) {
+        dispose = setup()
+      },
+      connection: { fetch: { register: (api) => (route = api) } },
+      tools: { register() {} },
+    }, { browser: 'chrome' })
+    return {
+      dispose,
+      post(method, params) {
+        return route.fetch(new Request('http://localhost' + route.path, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-one-thu': 'panel' },
+          body: JSON.stringify({ method, params }),
+        }))
+      },
+    }
+  }
+
+  // Seed the isolated profile, then mount two successive plugin activations.
+  await portal.login(s, true)
+  await (await portal.tabs.get('home')).evaluate(() => { localStorage.mock = 'yes' })
+  await portal.close()
+  const first = mount()
+  const login = { area: 'course', action: 'login' }
+  const restored = await (await first.post('query', login)).json()
+  assert.equal(restored.background, true)
+  assert.equal(await readFile(lock, 'utf8'), String(process.pid))
+  await assert.rejects(portal.login(s), /当前 DSH 正在使用/)
+  await assert.rejects(portal.logout(), /当前 DSH 正在使用/)
+  assert.equal(await readFile(lock, 'utf8'), String(process.pid))
+
+  await first.dispose()
+  await assert.rejects(access(lock), { code: 'ENOENT' })
+  // A late request from the retired panel cannot resurrect or erase a browser.
+  assert.equal((await first.post('remember', { confirmed: true })).status, 400)
+  assert.equal((await first.post('close', { confirmed: true })).status, 400)
+  const next = mount()
+  try {
+    const resumed = await (await next.post('query', login)).json()
+    assert.equal(resumed.connected, true)
+    assert.equal(resumed.background, true)
+    assert.deepEqual(starts, [false, true, true])
+  } finally {
+    await next.dispose()
+  }
+  await assert.rejects(access(lock), { code: 'ENOENT' })
+  assert.equal((await portal.status(s)).remembered, true)
+})
+
+test('host unload waits for a confirmed logout and cannot race deletion', async (t) => {
+  const { portal, s } = await browserFixture(t)
+  await portal.login(s, true)
+  const lock = join(process.env.DSH_HOME, 'plugins-data/one-thu/web/browser.lock')
+  const logout = portal.logout()
+  const unload = portal.close()
+  await unload
+  await assert.rejects(access(lock), { code: 'ENOENT' })
+  assert.equal((await portal.status(s)).remembered, undefined)
+  await logout
+})
+
+test('a live foreign owner stays protected, then an exited owner can be recovered', async (t) => {
+  const { portal, s, starts } = await browserFixture(t)
+  const web = join(process.env.DSH_HOME, 'plugins-data/one-thu/web')
+  const lock = join(web, 'browser.lock')
+  await mkdir(web, { recursive: true })
+  const other = process.pid + 1
+  await writeFile(lock, String(other))
+  const kill = process.kill
+  const probe = t.mock.method(process, 'kill', (pid, signal) => {
+    if (pid === other && signal === 0) return true
+    return kill(pid, signal)
+  })
+  await assert.rejects(portal.login(s, true), /其他 DSH/)
+  assert.equal(await readFile(lock, 'utf8'), String(other))
+  assert.deepEqual(starts, [])
+  probe.mock.mockImplementationOnce(() => {
+    throw Object.assign(new Error(), { code: 'ESRCH' })
+  })
+  await portal.login(s, true)
+  probe.mock.restore()
+  assert.equal(await readFile(lock, 'utf8'), String(process.pid))
+  await portal.close()
+  await assert.rejects(access(lock), { code: 'ENOENT' })
+})
 
 test('a directory visit restores the saved profile once, without a second sign-in or a headless round trip', async (t) => {
   const { portal, s, starts } = await browserFixture(t, async (ctx) => {
@@ -401,7 +493,7 @@ async function externalFixture(t) {
   let panel
   lib.register(
     {
-      on() {},
+      effect() {},
       tools: {
         register(tool) {
           tools[tool.name] = tool

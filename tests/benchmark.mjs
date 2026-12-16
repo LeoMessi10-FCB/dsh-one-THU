@@ -67,7 +67,7 @@ function sports(venues, count, periods, withSchedule = false) {
     const tools = {}
     lib.register(
       {
-        on() {},
+        effect() {},
         tools: {
           register(t) {
             tools[t.name] = t

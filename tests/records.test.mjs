@@ -347,7 +347,7 @@ test('all advertised queries resolve, chat and panel use the same constrained co
   )
   lib.register(
     {
-      on() {},
+      effect() {},
       tools: {
         register: (t) => {
           tools[t.name] = t
