@@ -4,7 +4,7 @@
 
 ## 安装包与升级
 
-在带图形会话的 Windows 或 macOS 账户中运行 DSH，准备 Node.js 22.19 或更高版本、pnpm、系统 Chrome（Windows 也可用 Edge）。用 `dsh --version` 核对兼容版本 `0.2.2-rc.5`。请使用自己的本机 Web Profile。校园窗口会在运行 DSH 宿主的电脑上打开。
+在带图形会话的 Windows 或 macOS 账户中运行 DSH，准备 Node.js 22.19 或更高版本、pnpm、系统 Chrome（Windows 也可用 Edge）。用 `dsh --version` 核对兼容版本 `0.2.2-rc.5` 或 `0.3.0-rc.2`。请使用自己的本机 Web Profile。校园窗口会在运行 DSH 宿主的电脑上打开。
 
 从源码安装见[首页](../README.md#从源码安装)。使用压缩包时，在压缩包所在目录运行本系统对应的命令。DSH 会处理安装依赖，首次安装可能需要连接包仓库。
 

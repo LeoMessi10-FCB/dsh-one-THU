@@ -28,7 +28,10 @@ function dshCli() {
 }
 const cli = dshCli()
 const version = JSON.parse(await readFile(join(dirname(cli), '../package.json'), 'utf8')).version
-assert.equal(version, pkg.engines.dsh)
+assert.ok(
+  pkg.engines.dsh.split('||').some((range) => range.trim() === version),
+  `DSH ${version} is not in engines.dsh ${pkg.engines.dsh}`,
+)
 await mkdir('.smoke', { recursive: true })
 const home = await mkdtemp(resolve('.smoke/dsh-'))
 const dir = join(home, 'profiles/web'),
@@ -50,7 +53,8 @@ await writeFile(
 export const inject=['tools','appReady']
 export function apply(ctx) {
   ctx.effect(()=>ctx.appReady.onReady(async ()=>{
-    const names = ctx.tools.schemas().filter(t=>t.name.startsWith('one_thu_')).map(t=>t.name).sort()
+    const all = ctx.tools.getAll ? ctx.tools.getAll() : ctx.tools.schemas()
+    const names = all.filter(t=>t.name.startsWith('one_thu_')).map(t=>t.name).sort()
     const value = await ctx.tools.get('one_thu_search').execute({area:'course',action:'status'}, {agent:{},signal:AbortSignal.timeout(3000)})
     const publicWeek = await ctx.tools.get('one_thu_campus').execute({topic:'calendar',date:'2026-12-15'}, {agent:{},signal:AbortSignal.timeout(3000)})
     const menu = await ctx.tools.get('one_thu_campus').execute({topic:'services',keyword:'考场'}, {agent:{},signal:AbortSignal.timeout(3000)})
@@ -125,6 +129,18 @@ try {
       : r.abort(),
   )
   page.setDefaultTimeout(10000)
+  // DSH animates its sidebar offscreen when the viewport becomes narrow.
+  const narrow = async (width, height) => {
+    await page.setViewportSize({ width, height })
+    await page.waitForFunction(
+      ({ width }) => {
+        const rect = document.querySelector('.ot-panel')?.getBoundingClientRect()
+        return !!rect && rect.left <= 1 && rect.width >= width - 10
+      },
+      { width },
+      { timeout: 5000 },
+    )
+  }
   await page.goto(url, { waitUntil: 'domcontentloaded' })
   const button = (name) => page.getByRole('button', { name, exact: true }).first()
   try {
@@ -174,7 +190,7 @@ try {
       assert.match(await page.locator('dialog[open]').innerText(), /乒16/)
       await page.keyboard.press('Escape')
       await button('按时间').click()
-      await page.setViewportSize({ width: 390, height: 810 })
+      await narrow(390, 810)
       await court.scrollIntoViewIfNeeded()
       await delay(350)
       await page.locator('.ot-courts').screenshot({ path: '.smoke/courts-mobile.png' })
@@ -234,7 +250,7 @@ try {
     await page.getByLabel('服务分类').selectOption('财务')
     await serviceLink('打开学费、住宿费电子发票下载（财务）').waitFor()
     await page.screenshot({ path: '.smoke/directory.png' })
-    await page.setViewportSize({ width: 390, height: 810 })
+    await narrow(390, 810)
     await page.getByLabel('服务分类').selectOption('公共服务')
     await delay(550)
     if (await button('清华校园').isVisible()) await button('清华校园').click()
@@ -296,7 +312,7 @@ try {
     await page.getByLabel('校历学期').selectOption('2026-2027-3')
     await page.getByLabel('跳转教学周').selectOption('11')
     await page.getByText('2027-09-06 至 2027-09-12', { exact: true }).waitFor()
-    await page.setViewportSize({ width: 390, height: 850 })
+    await narrow(390, 850)
     await page.emulateMedia({ colorScheme: 'dark' })
     await calendarDate.fill('2027-04-30')
     await page.locator('.ot-cal-summary').getByText('校庆及劳动节放假调休', { exact: true }).waitFor()
@@ -626,7 +642,7 @@ try {
       ],
     )
     await page.locator('.ot-panel').screenshot({ path: '.smoke/space-filter.png' })
-    await page.setViewportSize({ width: 390, height: 840 })
+    await narrow(390, 840)
     await page.getByLabel('总人数', { exact: true }).click({ trial: true })
     assert.ok(await page.locator('.ot-panel').evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
     await page.locator('.ot-panel').screenshot({ path: '.smoke/space-narrow.png', animations: 'disabled' })
@@ -645,7 +661,7 @@ try {
     assert.equal(await ratings.locator('meter').count(), 7)
     assert.match(await ratings.innerText(), /课序号 01/)
     assert.match(await ratings.innerText(), /社区条目 #722/)
-    await page.setViewportSize({ width: 390, height: 810 })
+    await narrow(390, 810)
     await delay(350)
     assert.ok(await ratings.evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
     await page.locator('dialog[open]').screenshot({ path: '.smoke/ratings-mobile.png' })
@@ -677,7 +693,7 @@ try {
     await button('查询学分进度').click()
     await page.getByText('58.5 学分', { exact: true }).waitFor()
     await page.locator('.ot-records').screenshot({ path: '.smoke/records.png' })
-    await page.setViewportSize({ width: 390, height: 840 })
+    await narrow(390, 840)
     await button('示例数学基础').click()
     await button('按课号查班').waitFor()
     assert.ok(await page.locator('.ot-panel').evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
@@ -710,7 +726,7 @@ try {
     await recordCategory.selectOption('图书与空间')
     await itemSelect.selectOption('小班辅导')
     assert.equal(await page.locator('.ot-records input[type=date]').inputValue(), '')
-    await page.setViewportSize({ width: 390, height: 840 })
+    await narrow(390, 840)
     assert.ok(await page.locator('.ot-records').evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
     await page.setViewportSize({ width: 1376, height: 840 })
     for (const [category, item, hint] of [
@@ -812,7 +828,7 @@ try {
     await delay(450)
     await page.screenshot({ path: '.smoke/dark.png' })
     await page.emulateMedia({ colorScheme: 'light' })
-    await page.setViewportSize({ width: 390, height: 810 })
+    await narrow(390, 810)
     await delay(500)
     await page.screenshot({ path: '.smoke/mobile.png' })
     const mobileGate = await gate.boundingBox()
