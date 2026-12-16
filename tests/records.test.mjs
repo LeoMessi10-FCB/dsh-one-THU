@@ -141,6 +141,7 @@ test('term plan joins selected sections by code, surviving failure of the second
   const partial = await lib.queryRecords(board, q, signal())
   assert.equal(partial.rows.length, 1)
   assert.match(partial.note, /未能对照/)
+  assert.deepEqual(partial.incompleteSources, ['已选课程'])
   assert.doesNotMatch(partial.note, /private/)
 })
 test('grades are requested separately, no identity fields, readable assignments only after narrowing', async () => {

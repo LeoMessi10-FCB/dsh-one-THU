@@ -161,6 +161,7 @@ export async function dayPlan(
     }
   }
   const data = await part('agenda', () => agenda({ topic: 'agenda', date, rain, oj }, signal))
+  const incomplete = new Set(data?.incompleteSources)
   if (data?.scheduleIncomplete) failures.push('agenda · 教务日程未完整加载，详见 agenda.notes。')
   const agendaItems =
     data?.entries.filter(
@@ -181,6 +182,7 @@ export async function dayPlan(
       board.read(owner, { area: 'seat', action: 'search', date, library }, signal, 'snapshot'),
     )
     if (!snapshot) continue
+    if (snapshot.incompleteSources?.length) incomplete.add(name)
     const rows = (snapshot.rows ?? [])
       .filter((r) => r.snapshot)
       .sort((a, b) => b.snapshot!.available - a.snapshot!.available)
@@ -203,6 +205,7 @@ export async function dayPlan(
       'snapshot',
     ),
   )
+  for (const source of sport?.incompleteSources ?? []) incomplete.add(source)
   if (verified) {
     for (const group of sport?.summary ?? [])
       for (const slot of group.times) {
@@ -228,7 +231,7 @@ export async function dayPlan(
     sport,
     rule: '排除 scheduleConflict 或 started 为真的场次。保留整场，运动计划另列。仅查询，未预约。',
     failures,
-    incompleteSources: data?.incompleteSources,
+    incompleteSources: incomplete.size ? [...incomplete] : undefined,
     elapsedMs,
   }
 }

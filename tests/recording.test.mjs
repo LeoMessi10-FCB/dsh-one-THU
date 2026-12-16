@@ -214,6 +214,36 @@ test('recording: one read-only plan respects dependency order, partial branches 
   assert.ok(partial.sport)
   assert.equal(board.refs.size, 0)
 })
+test('partial venue data stays partial through projections and a combined plan', async (t) => {
+  freeze(t)
+  const { search, study } = fixture(
+    (q) =>
+      q.area === 'space'
+        ? { rooms: spaces, failed: 1 }
+        : q.area === 'seat'
+          ? seats
+          : { ...sports, errors: ['测试场馆'] },
+    new lib.Campus(async (op) => (op === 'schedule' ? [] : { rows: [] })),
+  )
+  const room = await search(filter)
+  assert.equal(room.status, 'partial')
+  assert.ok(room.rows.length)
+  const summary = await search({
+    area: 'sport',
+    action: 'search',
+    date,
+    keyword: '乒乓球',
+    summaryOnly: true,
+  })
+  assert.equal(summary.status, 'partial')
+  assert.deepEqual(summary.incompleteSources, ['体育场馆'])
+  const plan = await study({ topic: 'plan', date, libraries: ['北馆'], sport: '乒乓球' })
+  assert.deepEqual(plan.incompleteSources, ['体育场馆'])
+  assert.equal(plan.status, 'partial')
+  assert.equal(plan.seats.length, 1)
+  assert.deepEqual(plan.sport.summary[0].times[0].courts, ['乒16'])
+  assert.ok(!JSON.stringify(plan).includes('"ref"'))
+})
 test('structured errors remain failures and distinguish service verification from partial data', async (t) => {
   freeze(t)
   const { study } = fixture(

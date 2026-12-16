@@ -1,3 +1,4 @@
+import type { Coverage } from './shared.ts'
 // Public vocabulary shared by the sidebar and chat. No per-user results in UI storage.
 export const recordGroups = {
   培养方案: [
@@ -61,7 +62,7 @@ export const dedicatedReads = new Set<RecordName>([
   '馆藏检索',
   '学费发票',
 ])
-export type Sheet = {
+export type Sheet = Coverage & {
   source: string
   columns: string[]
   rows: string[][]

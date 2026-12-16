@@ -57,7 +57,11 @@ function readStatus(result: unknown) {
   if ('serviceState' in result && result.serviceState === '待本人验证') return 'verification'
   if ('serviceState' in result && result.serviceState === '未开放') return 'closed'
   if ('failures' in result && Array.isArray(result.failures) && result.failures.length) return 'partial'
-  return 'incompleteSources' in result && result.incompleteSources ? 'partial' : 'ok'
+  return 'incompleteSources' in result &&
+    Array.isArray(result.incompleteSources) &&
+    result.incompleteSources.length
+    ? 'partial'
+    : 'ok'
 }
 // Throw so DSH preserves isError. Only include allowlisted labels and sanitized messages.
 function toolError(where: string, error: unknown) {
@@ -199,6 +203,7 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
           const { community, ...ratings } = result.ratings
           return toolText({
             ...ratings,
+            incompleteSources: result.incompleteSources,
             community: community.map(({ communityId, ...entry }) => ({ ...entry, sqid: communityId })),
             scale: { official: 7, community: 5 },
           })

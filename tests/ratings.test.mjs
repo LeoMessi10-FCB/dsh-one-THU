@@ -164,6 +164,8 @@ test('official and community results fail independently and remain read-only in 
   )
   const data = JSON.parse(await tools.one_thu_search.execute(q, { agent: {}, signal: s }))
   assert.deepEqual(data.scale, { official: 7, community: 5 })
+  assert.equal(data.status, 'partial')
+  assert.deepEqual(data.incompleteSources, ['官方教评'])
   assert.match(data.source, /THU选课社区/)
   assert.equal(data.official.length, 0)
   assert.match(data.notes.join(), /学校未开放/)

@@ -267,6 +267,9 @@ export class RatingsReader {
       notes,
       source,
     }
-    return { ratings }
+    const incompleteSources = []
+    if (school.status === 'rejected') incompleteSources.push('官方教评')
+    if (publicData.status === 'rejected') incompleteSources.push('社区评分')
+    return { ratings, incompleteSources: incompleteSources.length ? incompleteSources : undefined }
   }
 }

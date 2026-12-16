@@ -3,7 +3,7 @@ import { progress, termPlan, personalProgram, transcript } from './curriculum.ts
 import { countdown, discussions, dormSpace, exams, fitness, homework } from './study-records.ts'
 import { catalog } from './catalog.ts'
 import { readService } from './record-pages.ts'
-import { semester } from './shared.ts'
+import { markIncomplete, semester } from './shared.ts'
 import {
   recordGroups,
   recordNames,
@@ -63,6 +63,7 @@ async function readSheet(
           sheet.note += ' 只按同课号对照，未匹配不等于未修。'
         } catch (e) {
           current.throwIfAborted()
+          markIncomplete(sheet, '已选课程')
           sheet.note += ' 已选课未能对照。' + message(e)
         }
         return sheet

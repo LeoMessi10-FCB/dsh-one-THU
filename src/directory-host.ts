@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { Board } from './board.ts'
-import { check, mutation, query } from './input.ts'
+import { check, type Change, query } from './input.ts'
 import {
   findServices,
   groupServices,
@@ -108,12 +108,10 @@ export class Directory {
 
   // Keep the existing guide operation and its allowed-once decision. Ordinary
   // sports guide refs still go through Board.prepare and Board.confirm.
-  take(owner: object, args: unknown) {
+  take(owner: object, change: Change) {
     const grant = this.latest.get(owner)
-    if (!grant || (args as { operation?: unknown } | null)?.operation !== 'guide') return
-    const change = mutation.parse(args)
-    if (change.items[0].ref !== grant.ref) return
-    guide.parse(args)
+    if (!grant || change.operation !== 'guide' || change.items[0].ref !== grant.ref) return
+    guide.parse(change)
     const { service, expires, session } = grant
     const valid = () =>
       check(

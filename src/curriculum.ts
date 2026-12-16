@@ -120,6 +120,7 @@ export function progress(html: string, view: '学分进度' | '未完成课组' 
   summary['待核对课组'] = groups.filter((r) => r[2] === '待核对').length
   return {
     source: '教务 · 培养方案完成情况',
+    incompleteSources: skipped ? ['培养方案完成情况'] : undefined,
     summary,
     columns: detail
       ? [...courseColumns, '修读状态', '课组状态']
@@ -221,6 +222,7 @@ export function termPlan(html: string, term: string): Sheet {
   check(rows.length, noRows)
   return {
     source: '选课 · 学期计划 ' + term,
+    incompleteSources: unknown ? ['学期计划'] : undefined,
     columns: ['建议学期', ...courseColumns],
     rows,
     note:

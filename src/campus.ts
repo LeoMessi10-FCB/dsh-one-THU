@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { beijing, type CampusEntry, type CampusResult } from './shared.ts'
+import { beijing, markIncomplete, type CampusEntry, type CampusResult } from './shared.ts'
 import { recordsSchema as list, check, day, semester, LoginRequired, message } from './input.ts'
 import {
   combineTerms,
@@ -166,16 +166,12 @@ export class Campus {
       const notes: string[] = [],
         entries: CampusEntry[] = []
       const result: CampusResult = { notes, entries }
-      function incomplete(label: string) {
-        const sources = (result.incompleteSources ??= [])
-        if (!sources.includes(label)) sources.push(label)
-      }
       const external = async (source: 'rain' | 'oj', ...range: string[]) => {
         const data = await call(source, ...range)
         const assignments = rows(data)
         if (data.partial) {
           const label = source === 'rain' ? '雨课堂' : 'OJ'
-          incomplete(label)
+          markIncomplete(result, label)
           notes.push(label + '仅显示部分作业。')
         }
         const notice = '未明确标记已交的作业会显示为待核对，请在课程页面确认。'
@@ -204,7 +200,7 @@ export class Campus {
               if (e instanceof LoginRequired) throw e
               operationSignal.throwIfAborted()
               if (label === '课程') result.scheduleIncomplete = true
-              incomplete(source)
+              markIncomplete(result, source)
               notes.push(
                 label + '未完整加载。' + (e instanceof z.ZodError ? '学校返回结构异常。' : message(e)),
               )
@@ -237,7 +233,7 @@ export class Campus {
             if (courses.terms?.length) result.calendar = schoolWeek(from, combineTerms(courses.terms))
             const all = rows(courses).filter((r) => r.summary?.pendingHomework !== 0)
             if (all.length > 20) {
-              incomplete('网络学堂')
+              markIncomplete(result, '网络学堂')
               notes.push('待查课程过多，本次仅核对前 20 门。')
             }
             // Only read an already-authenticated course list in pairs. Settle
@@ -292,7 +288,10 @@ export class Campus {
         case 'files': {
           check(request.courseId, '请先用 courses 取得 courseId，再查询课程详情。')
           const data = await call(request.topic, request.courseId)
-          if (data.complete === false) notes.push('来源未保证列表完整，请在网络学堂核对。')
+          if (data.complete === false) {
+            markIncomplete(result, '网络学堂')
+            notes.push('来源未保证列表完整，请在网络学堂核对。')
+          }
           if (request.topic === 'homework') entries.push(...due(rows(data), '学堂'))
           else
             for (const resource of rows(data))

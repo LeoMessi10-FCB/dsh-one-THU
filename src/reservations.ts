@@ -6,6 +6,7 @@ import type { CourtTarget } from './sports-page.ts'
 import {
   beijing,
   compareCourt,
+  titles,
   sportServices,
   type SportGrid,
   type SportService,
@@ -115,6 +116,12 @@ export function project(request: Query, data: any): Search {
   const options: Option[] = []
   let message: string | undefined
   const context: Result = {}
+  if (
+    data.partial ||
+    (request.area === 'sport' && data.errors?.length) ||
+    (request.area === 'space' && data.failed)
+  )
+    context.incompleteSources = [titles[request.area]]
   const grids = new Map<string, SportGrid>()
   if (request.area === 'sport' && (request.action === 'catalog' || Array.isArray(data.groups))) {
     const catalog = list
@@ -133,6 +140,7 @@ export function project(request: Query, data: any): Search {
       })
     }
     return {
+      ...context,
       options,
       catalog,
       message: data.partial

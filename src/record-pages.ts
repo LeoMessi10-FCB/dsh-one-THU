@@ -339,6 +339,7 @@ export async function visibleSheet(
         if (data && new URL(page.url()).origin === url.origin) {
           return {
             source: name + ' · ' + url.hostname,
+            incompleteSources: data.incomplete ? [name] : undefined,
             columns: data.columns,
             rows: data.rows,
             note:

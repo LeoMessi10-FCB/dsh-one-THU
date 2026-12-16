@@ -95,9 +95,16 @@ export type CampusEntry = {
   building?: string
   week?: number
 }
-export type CampusResult = {
-  scheduleIncomplete?: boolean
+// Only source labels belong here, never raw service messages or request parameters.
+export type Coverage = {
   incompleteSources?: string[]
+}
+export function markIncomplete(result: Coverage, source: string) {
+  const labels = (result.incompleteSources ??= [])
+  if (!labels.includes(source)) labels.push(source)
+}
+export type CampusResult = Coverage & {
+  scheduleIncomplete?: boolean
   calendar?: SchoolWeek
   terms?: Term[]
   entries: CampusEntry[]
@@ -125,7 +132,7 @@ export type SportPeriod = {
   courts: string[]
   scheduleConflict?: boolean
 }
-export type Result = {
+export type Result = Coverage & {
   summary?: { venue: string; mode?: string; courtCount: number; times: SportPeriod[] }[]
   date?: string
   serviceState?: '查询已授权' | '待本人验证' | '未开放'
