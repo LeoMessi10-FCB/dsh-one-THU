@@ -57,7 +57,7 @@
 
 本说明对应 `6479bda` 的源码功能。清单版本仍为 `0.4.0`，新功能列在[未发布变更](docs/CHANGELOG.md#未发布)。同名旧安装包不一定具备这些功能。
 
-面向 Windows 和 macOS、DSH `0.2.2-rc.5` 和 Node.js `>=22.19.0`。准备系统 Chrome（Windows 也可用 Edge）以及 DSH 使用的 pnpm，在项目根目录打开终端。
+面向 Windows 和 macOS、DSH `0.2.2-rc.5` 或 `0.3.0-rc.2` 和 Node.js `>=22.19.0`。准备系统 Chrome（Windows 也可用 Edge）以及 DSH 使用的 pnpm，在项目根目录打开终端。
 
 macOS（zsh 或 bash）：
 
