@@ -16,7 +16,7 @@ import {
 import { check, mutation, query, message, type Change, type Query } from './input.ts'
 
 import { RatingsReader } from './ratings.ts'
-import { week, clashes, type Schedule } from './week.ts'
+import { week, scheduleWarnings, type Schedule } from './week.ts'
 
 type Owner = object
 type Target = { owner: Owner; request: Query; option: Option; expires: number }
@@ -27,9 +27,14 @@ const clean = (s: string) => s.replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g,
 
 // Only mint capabilities for rows actually delivered to the caller. The chat
 // summary still covers all courts, without keeping the other targets alive.
-function chatPage(options: Option[], { grids, ...rest }: Result, request: Query, schedule?: Schedule) {
+function chatPage(
+  options: Option[],
+  { grids, ...rest }: Result,
+  request: Query,
+  warningFor = scheduleWarnings(),
+) {
   const page = request.page ?? 1
-  const summary = grids && courtSummary(grids, options, request.date, schedule)
+  const summary = grids && courtSummary(grids, options, warningFor)
   const date = request.date
   if (request.summaryOnly) {
     // Keep draws / timed entry alongside the courts, without creating action targets.
@@ -39,7 +44,7 @@ function chatPage(options: Option[], { grids, ...rest }: Result, request: Query,
       detail: row.detail,
       info: row.info,
       started: row.started || undefined,
-      warning: clashes(schedule, date, row.start, row.end) || undefined,
+      warning: warningFor(row.start, row.end) || undefined,
     }))
     return {
       result: {
@@ -69,7 +74,11 @@ function chatPage(options: Option[], { grids, ...rest }: Result, request: Query,
   return { result, visible: options.slice(offset, offset + 25) }
 }
 
-function courtSummary(grids: SportGrid[], options: Option[], date?: string, schedule?: Schedule) {
+function courtSummary(
+  grids: SportGrid[],
+  options: Option[],
+  warningFor: ReturnType<typeof scheduleWarnings>,
+) {
   // Labels are validated without NUL in the projection. Keep identically named venues in different modes apart.
   const groups = new Map(grids.map((g) => [g.title + '\0' + g.mode, new Map<string, SportPeriod>()]))
   for (const { row } of options) {
@@ -82,7 +91,7 @@ function courtSummary(grids: SportGrid[], options: Option[], date?: string, sche
       time = {
         period,
         started: row.started || undefined,
-        warning: clashes(schedule, date, row.start, row.end) || undefined,
+        warning: warningFor(row.start, row.end) || undefined,
         courts: [],
       }
       periods.set(period, time)
@@ -101,6 +110,7 @@ function courtSummary(grids: SportGrid[], options: Option[], date?: string, sche
 
 export class Board {
   private ratings = new RatingsReader()
+  private nextRefExpiry = Infinity
   private readonly refs = new Map<string, Target>()
   private readonly waiting = new Map<string, Plan>()
   private readonly busy = new Set<Area>()
@@ -116,21 +126,30 @@ export class Board {
     this.session.abort()
     this.session = new AbortController()
     this.refs.clear()
+    this.nextRefExpiry = Infinity
     this.waiting.clear()
     this.schedules = new WeakMap()
   }
   async close() {
     this.abort.abort()
     this.refs.clear()
+    this.nextRefExpiry = Infinity
     this.waiting.clear()
     await this.courses.close()
   }
   private purge(area?: Area) {
     if (area === 'course') this.schedules = new WeakMap()
-    for (const [key, t] of this.refs)
-      if (t.expires <= Date.now() || t.request.area === area) this.refs.delete(key)
-    for (const [key, p] of this.waiting)
-      if (p.expires <= Date.now() || p.targets[0].request.area === area) this.waiting.delete(key)
+    const now = Date.now()
+    // This lower bound only schedules cleanup. Writes independently check each target's expiry.
+    if (area || this.nextRefExpiry <= now) {
+      this.nextRefExpiry = Infinity
+      for (const [key, target] of this.refs) {
+        if (target.expires <= now || target.request.area === area) this.refs.delete(key)
+        else this.nextRefExpiry = Math.min(this.nextRefExpiry, target.expires)
+      }
+    }
+    for (const [key, plan] of this.waiting)
+      if (plan.expires <= now || plan.targets[0].request.area === area) this.waiting.delete(key)
   }
   // A multi-service read must belong to one identity for its entire lifetime.
   sessionSignal(signal: AbortSignal) {
@@ -269,10 +288,9 @@ export class Board {
         if (request.area === 'sport') return chatPage(options, rest, request).result
         return { ...rest, rows: options.map((item) => ({ ...item.row, ref: '', actions: [] })) }
       }
+      const warningFor = scheduleWarnings(this.schedules.get(owner), request.date)
       const { result, visible } =
-        view === 'chat'
-          ? chatPage(options, rest, request, this.schedules.get(owner))
-          : { result: rest, visible: options }
+        view === 'chat' ? chatPage(options, rest, request, warningFor) : { result: rest, visible: options }
       if (view === 'chat' && request.summaryOnly) return result
       const expires = Date.now() + 30 * 60000
       const rows = visible.map((option) => {
@@ -281,12 +299,18 @@ export class Board {
         if (row.actions.length)
           this.refs.set(ref, { owner, request, option: { ...option, row: { ...row } }, expires })
         if (request.area !== 'course' && request.action === 'search' && !(view === 'chat' && row.court)) {
-          const warning = clashes(this.schedules.get(owner), request.date, row.start, row.end)
+          const warning = warningFor(row.start, row.end)
           if (warning) row.info += ' · ' + warning
         }
         return row
       })
-      while (this.refs.size > 5000) this.refs.delete(this.refs.keys().next().value!)
+      if (this.refs.size) this.nextRefExpiry = Math.min(this.nextRefExpiry, expires)
+      if (this.refs.size > 5000) {
+        for (const key of this.refs.keys()) {
+          this.refs.delete(key)
+          if (this.refs.size <= 5000) break
+        }
+      }
       return { ...result, rows }
     })
   }
@@ -355,7 +379,10 @@ export class Board {
     check(items.length === 1 || operation === 'enroll', '除选课外每次只能处理一条记录。')
     const targets = items.map(({ ref, flag, rank }) => {
       const target = this.refs.get(ref)
-      check(target && target.owner === owner, '目标不存在或已过期，请在当前会话重新查询。')
+      check(
+        target && target.expires > Date.now() && target.owner === owner,
+        '目标不存在或已过期，请在当前会话重新查询。',
+      )
       check(target.option.row.actions.includes(operation), '此记录不支持该操作。')
       check(
         (!flag || operation === 'enroll') && (!rank || operation === 'rank' || operation === 'enroll'),
@@ -414,9 +441,7 @@ export class Board {
         if (operation === 'drop') lines.push('退选后可能无法恢复名额。')
       } else {
         if (operation === 'sport' || operation === 'reserve') {
-          const warning = clashes(
-            this.schedules.get(owner),
-            request.date,
+          const warning = scheduleWarnings(this.schedules.get(owner), request.date)(
             change.start ?? option.row.start,
             change.end ?? option.row.end,
           )

@@ -36,6 +36,41 @@ const fixture = async () => {
   return { board, owner, change, state, written }
 }
 
+test('reference cleanup respects exact deadlines even if the wall clock moves backwards', async () => {
+  const { board, owner, change } = await fixture()
+  const originalNow = Date.now
+  const expires = board.refs.get(change.items[0].ref).expires
+  try {
+    Date.now = () => expires - 31 * 60000
+    const earlier = await board.read(owner, q, signal)
+    const deadline = board.refs.get(earlier.rows[0].ref).expires
+    Date.now = () => deadline - 1
+    board.purge()
+    assert.equal(board.refs.size, 6)
+    Date.now = () => deadline
+    board.purge()
+    assert.deepEqual(
+      [...board.refs.keys()],
+      change.items.map((item) => item.ref),
+    )
+    Date.now = () => expires
+    await assert.rejects(board.prepare(owner, change, signal), /过期/)
+    assert.equal(board.refs.size, 0)
+  } finally {
+    Date.now = originalNow
+  }
+})
+
+test('warning reuse is limited to one date and schedule and respects adjacent lessons', () => {
+  const schedule = { semester: q.semester, courses: [row('1001').course], expires: Date.now() + 60000 }
+  const warning = lib.scheduleWarnings(schedule, '2026-12-14')
+  assert.equal(warning('07:00', '08:00'), '')
+  assert.equal(warning('09:35', '10:00'), '')
+  assert.match(warning('09:34', '10:00'), /课程1001/)
+  assert.equal(lib.scheduleWarnings(schedule, '2026-12-15')('09:34', '10:00'), '')
+  assert.equal(lib.scheduleWarnings({ ...schedule, expires: 0 }, '2026-12-14')('09:34', '10:00'), '')
+})
+
 test('batch previews clashes, stops on unknown, rejects replay and stale rows', async () => {
   const { board, owner, change, written } = await fixture()
   const p = await board.prepare(owner, change, signal)

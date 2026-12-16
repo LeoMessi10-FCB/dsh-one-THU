@@ -1,4 +1,4 @@
-import { formatClock, type Course, type Lesson, type Row } from './shared.ts'
+import { clockMinutes, formatClock, type Course, type Lesson, type Row } from './shared.ts'
 
 const day = (n: number) => '周' + '一二三四五六日'[n - 1]
 export function week(rows: Row[]): Lesson[] {
@@ -19,17 +19,27 @@ export function week(rows: Row[]): Lesson[] {
 }
 
 export type Schedule = { semester: string; courses: Course[]; expires: number }
-export function clashes(schedule?: Schedule, date?: string, start?: string, end?: string) {
-  if (!schedule || schedule.expires <= Date.now() || !date || !start || !end) return ''
+// One result set belongs to one owner and Beijing date. Reuse each period only within that read.
+export function scheduleWarnings(schedule?: Schedule, date?: string) {
+  if (!schedule || schedule.expires <= Date.now() || !date) return () => ''
   const weekday = new Date(date).getUTCDay() || 7
-  const names = schedule.courses
-    .filter((course) =>
-      course.spans.some(
-        (span) => span.day === weekday && formatClock(span.begin) < end && start < formatClock(span.end),
-      ),
-    )
-    .map((course) => course.name)
-  return names.length
-    ? '可能与 ' + schedule.semester + ' 的 ' + names.join('、') + ' 撞课，请核对教学周与调课。'
-    : ''
+  const warnings = new Map<string, string>()
+  return (start?: string, end?: string) => {
+    if (!start || !end) return ''
+    const period = start + '–' + end
+    const cached = warnings.get(period)
+    if (cached !== undefined) return cached
+    const from = clockMinutes(start),
+      to = clockMinutes(end)
+    const names = schedule.courses
+      .filter((course) =>
+        course.spans.some((span) => span.day === weekday && span.begin < to && from < span.end),
+      )
+      .map((course) => course.name)
+    const warning = names.length
+      ? '可能与 ' + schedule.semester + ' 的 ' + names.join('、') + ' 撞课，请核对教学周与调课。'
+      : ''
+    warnings.set(period, warning)
+    return warning
+  }
 }

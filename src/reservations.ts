@@ -308,13 +308,10 @@ export function project(request: Query, data: any): Search {
         continue
       }
       const started = request.date + 'T' + start <= now
-      const info = [
-        mode,
-        started ? '已开始，请在官网核对能否入场' : '',
-        court ? '官网选场' : '具体场地和费用以校方页面为准',
-      ]
-        .filter(Boolean)
-        .join(' · ')
+      const info =
+        (mode ? mode + ' · ' : '') +
+        (started ? '已开始，请在官网核对能否入场 · ' : '') +
+        (court ? '官网选场' : '具体场地和费用以校方页面为准')
       seen.set(key, {
         id,
         target,
