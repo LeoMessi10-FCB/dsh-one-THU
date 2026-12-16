@@ -10,6 +10,7 @@
 
 - 补全[查询事项索引](CAMPUS-COVERAGE.md#按类别查事项)、[来源和状态判断](GUIDE.md#怎样看查询结果)及[接口参数](INTEGRATION.md#直接读取校园数据)。更新维护步骤与历史报告的适用版本。
 - 在[致谢](../README.md#致谢)中列出 NextTHUxk 和 thu-auto-reserve 的仓库与参考范围。
+- 适配 macOS：README、使用指南和维护手册补充 macOS 安装与测试命令；`tests/smoke.mjs` 在默认 DSH 候选不存在时改为从 PATH 定位 `dsh` 并解析到真实的 `lib/bin.js`。Windows 安装路径保持不变。
 
 ### 校园直接查询 · 2026-12-16
 

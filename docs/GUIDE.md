@@ -4,9 +4,18 @@
 
 ## 安装包与升级
 
-使用带桌面的 Windows 账户运行 DSH，准备 Node.js 22.19 或更高版本、pnpm、Chrome 或 Edge。用 `dsh --version` 核对兼容版本 `0.2.2-rc.5`。请使用自己的本机 Web Profile。校园窗口会在运行 DSH 宿主的电脑上打开。
+在带图形会话的 Windows 或 macOS 账户中运行 DSH，准备 Node.js 22.19 或更高版本、pnpm、系统 Chrome（Windows 也可用 Edge）。用 `dsh --version` 核对兼容版本 `0.2.2-rc.5`。请使用自己的本机 Web Profile。校园窗口会在运行 DSH 宿主的电脑上打开。
 
-从源码安装见[首页](../README.md#从源码安装)。使用压缩包时，在压缩包所在目录运行以下 PowerShell 命令。DSH 会处理安装依赖，首次安装可能需要连接包仓库。
+从源码安装见[首页](../README.md#从源码安装)。使用压缩包时，在压缩包所在目录运行本系统对应的命令。DSH 会处理安装依赖，首次安装可能需要连接包仓库。
+
+macOS（zsh 或 bash）：
+
+```sh
+dsh plugin --profile web add "$PWD/dsh-one-thu-0.4.0.tgz" --ignore-scripts
+dsh web
+```
+
+Windows（PowerShell）：
 
 ```powershell
 $archive = (Resolve-Path .\dsh-one-thu-0.4.0.tgz).Path
@@ -240,7 +249,7 @@ dsh web
 | 现象 | 处理 |
 | --- | --- |
 | 侧栏或工具未出现 | 核对 Web Profile、宿主版本和安装目录。重新构建链接目录并重启 DSH Web，打开新对话 |
-| 校园窗口没有打开 | 检查宿主机是否有图形桌面和可启动的 Chrome 或 Edge |
+| 校园窗口没有打开 | 检查宿主机是否有图形会话和可启动的 Chrome（Windows 也可用 Edge） |
 | 门户已连接，业务仍不可用 | 确认校园网、学校系统开放时间及当前窗口中的授权。校方未提供网页权限时，该服务暂不可用 |
 | 清单过期、记录有变化 | 在当前入口重新搜索，核实最新状态后重新预览 |
 | 操作中断、超时或结果不明 | 先查已选课、预约、申请或草稿。没有明确回执时不要重复提交 |
