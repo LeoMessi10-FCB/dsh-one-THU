@@ -7,7 +7,7 @@ import { Campus } from './campus.ts'
 import { campusTool, dayPlan, readLabel, readMessage, searchInput, studyInput } from './read-tools.ts'
 import { Courses } from './courses.ts'
 import { Reservations } from './reservations.ts'
-import { beijingIso, route, type ReadTiming } from './shared.ts'
+import { beijingIso, route, type ReadTiming, type Result } from './shared.ts'
 import {
   config,
   failureKind,
@@ -71,6 +71,11 @@ const response = (value: unknown, status = 200) =>
 export function register(ctx: Host, board: Board, campus = new Campus(schoolReader(board.courses.portal))) {
   const ui = {}
   const directory = new Directory(board)
+  // Public reads such as the calendar need no portal or profile access.
+  const panelResult = async (result: Result) =>
+    response(
+      result.remembered ? { ...result, autoLogin: await board.courses.portal.autoLoginEnabled() } : result,
+    )
   // Only owner-visible operation names and outcomes, never parameters, URLs or raw errors.
   let history: ReadTiming[] = []
   async function timed<T>(params: unknown, study: boolean, run: () => Promise<T>) {
@@ -156,13 +161,22 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
           const query = { ...input, keyword: input.keyword }
           return response(await timed(query, true, () => queryRecords(board, query, signal)))
         }
+        if (method === 'autoLogin') {
+          check(
+            params?.confirmed === true &&
+              typeof params.enabled === 'boolean' &&
+              Object.keys(params).length === 2,
+            '请在校园面板确认自动登录设置。',
+          )
+          return response(await board.courses.portal.setAutoLogin(params.enabled))
+        }
         if (method === 'remember') {
           check(params?.confirmed === true, '请先在面板选择本机保留登录。')
-          return response(await board.courses.portal.login(signal, true))
+          return await panelResult(await board.courses.portal.login(signal, true))
         }
         if (method === 'background') {
           check(params?.confirmed === true, '请在面板确认转入后台。')
-          return response(await board.courses.portal.hide(signal))
+          return await panelResult(await board.courses.portal.hide(signal))
         }
         if (method === 'close') {
           check(params?.confirmed === true, '请先确认退出校园登录。')
@@ -173,7 +187,7 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
         if (method === 'campus')
           return response(await timed(params, true, () => campusQueryWithSession(params, signal)))
         if (method === 'query')
-          return response(await timed(params, false, () => board.read(ui, params, signal)))
+          return await panelResult(await timed(params, false, () => board.read(ui, params, signal)))
         if (method === 'preview') return response(await board.prepare(ui, params, signal))
         const { ticket } = confirmation.parse(params)
         if (method === 'discard') {

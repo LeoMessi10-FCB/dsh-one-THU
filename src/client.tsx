@@ -1152,6 +1152,7 @@ function Panel({ t }: { t: (key: string) => string }) {
   const [exit, setExit] = useState(false)
   const [hide, setHide] = useState(false)
   const [remember, setRemember] = useState(false)
+  const [confirmLogin, setConfirmLogin] = useState(false)
   const version = useRef(0)
   const resetPanel = () => {
     clearFilters()
@@ -1184,10 +1185,17 @@ function Panel({ t }: { t: (key: string) => string }) {
       window.removeEventListener('one-thu-handoff', sync)
     }
   }, [pending, auth?.opened, auth?.remembered, auth?.background])
-  async function connect(action: 'login' | 'status' | 'close' | 'background') {
+  async function connect(
+    action: 'login' | 'status' | 'close' | 'background' | 'enableLogin' | 'disableLogin',
+  ) {
     version.current++
     setPending(true)
     try {
+      if (action === 'enableLogin' || action === 'disableLogin') {
+        const preference = await call('autoLogin', { confirmed: true, enabled: action === 'enableLogin' })
+        setAuth({ ...auth, ...preference })
+        return
+      }
       const connection =
         action === 'close' || action === 'background'
           ? await call(action, { confirmed: true })
@@ -1203,6 +1211,7 @@ function Panel({ t }: { t: (key: string) => string }) {
       setPending(false)
       setExit(false)
       setHide(false)
+      setConfirmLogin(false)
     }
   }
   const sections = { ...titles, study: '学习日程', life: '校园生活', directory: '办事导航' }
@@ -1260,12 +1269,42 @@ function Panel({ t }: { t: (key: string) => string }) {
             {auth?.remembered && (
               <small className="ot-remember">{auth.background ? '正在后台运行' : '已启用本机保留登录'}</small>
             )}
+            {auth?.remembered && (
+              <label className="ot-row ot-remember" title="仅使用校园专用浏览器已自动填充的密码">
+                <input
+                  type="checkbox"
+                  disabled={pending}
+                  checked={!!auth.autoLogin}
+                  onChange={(event) =>
+                    event.target.checked ? setConfirmLogin(true) : void connect('disableLogin')
+                  }
+                />
+                自动登录
+              </label>
+            )}
           </div>
         </header>
         {remember && !auth?.opened && !auth?.remembered && (
           <p className="ot-status">
             仅限个人设备。将保留独立浏览器资料，查询时可在后台连接。确认退出后清除。
           </p>
+        )}
+        {confirmLogin && (
+          <Dialog close={() => setConfirmLogin(false)}>
+            <h2 id="ot-title">开启自动登录</h2>
+            <p>
+              仅限个人设备。后台恢复时，如果校园专用浏览器已自动填充账号和密码，插件会在清华统一认证页点击一次「登录」。
+            </p>
+            <p>插件不读取密码。遇到扫码或验证码请本人处理。提交后若未确认登录成功，开关会自动关闭。</p>
+            <div className="ot-row ot-buttons">
+              <button disabled={pending} onClick={() => setConfirmLogin(false)}>
+                返回
+              </button>
+              <button className="ot-primary" disabled={pending} onClick={() => connect('enableLogin')}>
+                确认开启
+              </button>
+            </div>
+          </Dialog>
         )}
         {hide && (
           <Dialog close={() => setHide(false)}>

@@ -8,7 +8,8 @@ function home() {
   return resolve(configured ? configured.replace(/^~(?=[\\/]|$)/, () => homedir()) : join(homedir(), '.dsh'))
 }
 const busy = '保留的校园窗口正在使用中，请先关闭其他 DSH 实例中的校园窗口。'
-const inHost = '当前 DSH 正在使用保留的校园窗口（可能在后台）。如刚重载插件，请稍后重试。若持续出现，请正常重启 DSH，无需退出校园登录。'
+const inHost =
+  '当前 DSH 正在使用保留的校园窗口（可能在后台）。如刚重载插件，请稍后重试。若持续出现，请正常重启 DSH，无需退出校园登录。'
 const unsafe = '无法安全访问本机校园资料，请检查 DSH 数据目录权限。'
 const missing = (e: unknown) => (e as NodeJS.ErrnoException).code === 'ENOENT'
 
@@ -75,6 +76,32 @@ export class BrowserProfile {
     if (!this.held) return
     this.held = false
     await unlink(this.lock).catch(() => {})
+  }
+  // Keep opt-in inside the managed profile so confirmed logout also removes it.
+  private readonly autoLoginFile = join(this.path, '.one-thu-auto-login-v1')
+  async autoLoginEnabled() {
+    try {
+      if (!(await this.enabled()) || !(await this.safeDirectory())) return false
+      return (await readFile(this.autoLoginFile, 'utf8')) === 'enabled'
+    } catch (error) {
+      if (missing(error)) return false
+      throw new Notice(unsafe)
+    }
+  }
+  async setAutoLogin(enabled: boolean) {
+    check((await this.enabled()) && (await this.safeDirectory()), '请先在本机保留登录。')
+    const borrowLock = !this.held
+    if (borrowLock) await this.acquire()
+    try {
+      if (enabled) {
+        if (!(await this.autoLoginEnabled()))
+          await writeFile(this.autoLoginFile, 'enabled', { flag: 'wx', mode: 0o600 })
+      } else await unlink(this.autoLoginFile)
+    } catch (error) {
+      if (enabled || !missing(error)) throw new Notice('无法更改本机自动登录设置，请检查校园资料。')
+    } finally {
+      if (borrowLock) await this.release()
+    }
   }
   async forget() {
     if (!(await this.enabled())) return

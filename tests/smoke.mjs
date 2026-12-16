@@ -338,6 +338,7 @@ try {
     const calls = []
     let signedIn = false,
       savedProfile = false,
+      autoLogin = false,
       background = false
     let card = 12
     const sportCalls = []
@@ -366,6 +367,13 @@ try {
           },
         })
       }
+      if (method === 'autoLogin') {
+        assert.deepEqual(params, { confirmed: true, enabled: !autoLogin })
+        autoLogin = params.enabled
+        return r.fulfill({
+          json: { autoLogin, message: autoLogin ? '已开启本机自动登录。' : '已关闭本机自动登录。' },
+        })
+      }
       if (method === 'remember') {
         assert.deepEqual(params, { confirmed: true })
         signedIn = true
@@ -381,7 +389,13 @@ try {
       }
       if (method === 'background' || (method === 'query' && ['status', 'login'].includes(params.action)))
         return r.fulfill({
-          json: { opened: signedIn, connected: signedIn, remembered: signedIn || savedProfile, background },
+          json: {
+            opened: signedIn,
+            connected: signedIn,
+            remembered: signedIn || savedProfile,
+            background,
+            autoLogin,
+          },
         })
       if (params.area === 'space') {
         spaceCalls.push([method, params])
@@ -602,6 +616,19 @@ try {
     await page.getByText('已启用本机保留登录').waitFor()
     await button('检查连接').click()
     await page.getByText('门户已连接', { exact: true }).waitFor()
+    const automatic = page.getByRole('checkbox', { name: '自动登录', exact: true })
+    assert.equal(await automatic.isChecked(), false)
+    await automatic.click()
+    await page.getByText(/插件不读取密码/).waitFor()
+    await page.keyboard.press('Escape')
+    assert.equal(await automatic.isChecked(), false)
+    await automatic.click()
+    await button('确认开启').click()
+    await page.getByText('已开启本机自动登录。', { exact: true }).waitFor()
+    assert.equal(await automatic.isChecked(), true)
+    await automatic.click()
+    await page.getByText('已关闭本机自动登录。', { exact: true }).waitFor()
+    assert.equal(await automatic.isChecked(), false)
     await button('转入后台').click()
     await page.getByText(/保存填写的内容/).waitFor()
     await page.keyboard.press('Escape')

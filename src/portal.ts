@@ -1,5 +1,13 @@
 import { chromium, type BrowserContext, type Browser, type Page } from 'playwright'
-import { backgroundAuth, enterService, requireUser, prompts, bindEmail, emailPrompt } from './handoff.ts'
+import {
+  nativeLogin,
+  backgroundAuth,
+  enterService,
+  requireUser,
+  prompts,
+  bindEmail,
+  emailPrompt,
+} from './handoff.ts'
 import { BrowserProfile } from './browser-profile.ts'
 import { dashboard, serviceWindow } from './application-menu.ts'
 import type { Service } from './directory.ts'
@@ -80,6 +88,40 @@ function portalVerified(target: string) {
   if (document.querySelector('a[href*="logout"],[aria-label="退出登录"]')) return true
   return location.pathname === pathname && /退\s*出|注\s*销/.test(document.body.innerText)
 }
+// Wait for either a native fill or the school's own redirect. Neither proves authorization.
+async function loginReady(page: Page, signal: AbortSignal) {
+  const state = await page
+    .waitForFunction(
+      () => {
+        if (
+          location.origin === 'https://info.tsinghua.edu.cn' &&
+          document.querySelector('a[href*="logout"],[aria-label="退出登录"]')
+        )
+          return 'connected'
+        if (
+          location.origin === 'https://id.tsinghua.edu.cn' &&
+          performance.now() >= 500 &&
+          document.querySelector('input#i_user[type=text]:autofill') &&
+          document.querySelector('input#i_pass[type=password]:autofill')
+        )
+          return 'filled'
+        return false
+      },
+      undefined,
+      { timeout: 1600, signal },
+    )
+    .catch(() => undefined)
+  if (!state) return false
+  try {
+    return (
+      (await state.jsonValue()) === 'filled' &&
+      new URL(page.url()).origin === 'https://id.tsinghua.edu.cn' &&
+      (await page.evaluate(nativeLogin, false).catch(() => false))
+    )
+  } finally {
+    await state.dispose()
+  }
+}
 export class Portal {
   private readonly profile = new BrowserProfile()
   private remembered = false
@@ -92,6 +134,8 @@ export class Portal {
   private generation = 0
   private background = false
   private restoring = false
+  private restoreLogin = false
+  private signingIn = false
   private releasing?: Promise<void>
   private users = 0
   private switching = false
@@ -200,6 +244,7 @@ export class Portal {
           this.browser = browser
           this.remembered = saved
           this.background = headless
+          this.restoreLogin = headless && saved
           if (headless) backgroundAuth.set(context, {})
           // An incognito context can outlive its final window. Retire it before
           // the next login so no temporary data crosses the opt-in boundary.
@@ -390,6 +435,61 @@ export class Portal {
         : '已打开临时校园窗口。请完成统一认证并保留窗口，回到这里检查连接。',
     }
   }
+  autoLoginEnabled() {
+    return this.profile.autoLoginEnabled()
+  }
+  async setAutoLogin(enabled: boolean) {
+    check(
+      !this.switching && !this.closing && !this.opening && !this.users && !this.signingIn,
+      '有校园操作进行中，请稍后再更改自动登录。',
+    )
+    this.switching = true
+    try {
+      await this.profile.setAutoLogin(enabled)
+      return { autoLogin: enabled, message: enabled ? '已开启本机自动登录。' : '已关闭本机自动登录。' }
+    } finally {
+      this.switching = false
+    }
+  }
+  private async restoreHome(page: Page, signal: AbortSignal) {
+    const started = performance.now()
+    const maySignIn = this.background && this.restoreLogin
+    this.restoreLogin = false
+    this.restoring = false
+    let attempted = false
+    this.signingIn = maySignIn
+    try {
+      if (
+        maySignIn &&
+        (await this.profile.autoLoginEnabled()) &&
+        !(await page.evaluate(portalVerified, dashboard).catch(() => false)) &&
+        (await loginReady(page, signal))
+      ) {
+        signal.throwIfAborted()
+        check(page.context() === this.context && !this.closing, reminder)
+        // Disarm before the click. A failed or interrupted attempt must not loop on restart.
+        await this.profile.setAutoLogin(false)
+        signal.throwIfAborted()
+        check(page.context() === this.context && !this.closing, reminder)
+        attempted = true
+        await page.evaluate(nativeLogin, true).catch(() => false)
+      }
+      // Passive recovery keeps the same total wait even with auto-login enabled.
+      const timeout = attempted ? 6500 : Math.max(1, 3000 - (performance.now() - started))
+      const verified = await page
+        .waitForFunction(portalVerified, dashboard, { timeout, signal })
+        .then(async (handle) => {
+          await handle.dispose()
+          return true
+        })
+        .catch(() => false)
+      signal.throwIfAborted()
+      if (attempted && verified && page.context() === this.context && !this.closing)
+        await this.profile.setAutoLogin(true)
+    } finally {
+      this.signingIn = false
+    }
+  }
   async status(signal: AbortSignal) {
     if (!this.active)
       return (await this.profile.enabled())
@@ -485,13 +585,7 @@ export class Portal {
             return requireUser(openedPage, site)
           })
         if (site === 'home' && (this.background || this.restoring)) {
-          this.restoring = false
-          // Wait once after automatic SSO redirects, never on a warm status poll.
-          await openedPage
-            .waitForFunction(portalVerified, dashboard, { timeout: 3000, signal })
-            .then((handle) => handle.dispose())
-            .catch(() => {})
-          signal.throwIfAborted()
+          await this.restoreHome(openedPage, signal)
         }
         return openedPage
       })()

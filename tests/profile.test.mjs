@@ -67,6 +67,7 @@ test('only a local opt-in persists a dedicated browser, normal shutdown keeps it
   }
   const a = create()
   assert.equal((await a.portal.status(s)).remembered, undefined)
+  assert.equal((await a.post('autoLogin', { enabled: true, confirmed: true })).status, 400)
   assert.equal((await a.post('remember', {})).status, 400)
   await assert.rejects(a.board.read({}, { area: 'course', action: 'login', remember: true }, s))
   assert.equal((await a.post('background', {})).status, 400)
@@ -74,6 +75,14 @@ test('only a local opt-in persists a dedicated browser, normal shutdown keeps it
   assert.equal(starts, 0)
   assert.equal((await (await a.post('remember', { confirmed: true })).json()).remembered, true)
   assert.equal(starts, 1)
+  assert.equal((await a.post('autoLogin', { enabled: true })).status, 400)
+  assert.equal((await a.post('autoLogin', { confirmed: true, enabled: true, extra: 'ignored' })).status, 400)
+  assert.equal((await (await a.post('autoLogin', { confirmed: true, enabled: true })).json()).autoLogin, true)
+  assert.equal((await (await a.post('query', { area: 'course', action: 'status' })).json()).autoLogin, true)
+  assert.equal(
+    (await (await a.post('autoLogin', { confirmed: true, enabled: false })).json()).autoLogin,
+    false,
+  )
   const first = await a.portal.tabs.get('home')
   await first.evaluate(() => localStorage.setItem('mock', 'verified'))
   const b = create()
@@ -333,6 +342,77 @@ test('cold queries share one headless launch, status stays passive, expired port
   assert.equal((await p.status(s)).background, undefined)
   assert.deepEqual(starts, [false, true, true, true, false])
   await p.logout()
+})
+
+test('saved login uses one native autofill action on the official portal only and disarms on failure', async (t) => {
+  let success = true,
+    attempts = 0
+  const { portal, s, starts } = await browserFixture(t, async (ctx) => {
+    // Only this offline fixture emulates the browser CSS state. No credentials are supplied.
+    await ctx.addInitScript(() => {
+      const query = document.querySelector.bind(document)
+      document.querySelector = (selector) => query(selector.replace(':autofill', '[data-filled]'))
+      const matches = Element.prototype.matches
+      Element.prototype.matches = function (selector) {
+        if (selector === ':autofill:enabled') return this.hasAttribute('data-filled')
+        return matches.call(this, selector)
+      }
+    })
+    await ctx.route('**/*', (route) => {
+      const url = new URL(route.request().url())
+      const html = (body) => route.fulfill({ contentType: 'text/html;charset=utf-8', body })
+      if (url.origin === 'https://info.tsinghua.edu.cn') {
+        if (url.searchParams.has('verified')) return html('<a href="/logout">退出</a>')
+        return html(
+          '<script>setTimeout(()=>location.replace("https://id.tsinghua.edu.cn/do/off/ui/auth/login/form/test"),100)</script>',
+        )
+      }
+      if (url.pathname === '/check') {
+        attempts++
+        return route.fulfill({ json: { success } })
+      }
+      return html(`<form><input id="i_user" type="text" data-filled><input id="i_pass" type="password" data-filled>
+        <a class="btn btn-primary" onclick="fetch('/check').then(r=>r.json()).then(r=>{if(r.success)location.href='https://info.tsinghua.edu.cn/?verified'})">登录</a></form>`)
+    })
+  })
+  await portal.login(s, true)
+  const form = await portal.tabs.get('home')
+  await form.waitForURL((url) => url.hostname === 'id.tsinghua.edu.cn')
+  await form.locator('#i_pass').waitFor()
+  assert.equal(await form.evaluate(lib.nativeLogin, false), true)
+  await form.evaluate(() => document.querySelector('#i_pass').removeAttribute('data-filled'))
+  assert.equal(await form.evaluate(lib.nativeLogin, true), false)
+  await form.evaluate(() => {
+    document.querySelector('#i_pass').setAttribute('data-filled', '')
+    document.body.appendChild(document.createElement('input')).autocomplete = 'one-time-code'
+  })
+  assert.equal(await form.evaluate(lib.nativeLogin, true), false)
+  await form.evaluate(() => {
+    document.querySelector('input[autocomplete=one-time-code]').remove()
+    document.querySelector('form').action = 'https://example.org/'
+  })
+  assert.equal(await form.evaluate(lib.nativeLogin, true), false)
+  assert.equal(attempts, 0)
+  assert.equal(await portal.autoLoginEnabled(), false)
+  await portal.close()
+  await portal.setAutoLogin(true)
+  assert.equal(starts.length, 1)
+  assert.ok((await portal.login(s)).connected)
+  assert.equal(await portal.autoLoginEnabled(), true)
+  assert.equal(attempts, 1)
+  await portal.close()
+  success = false
+  await portal.start(s, true, true)
+  assert.equal((await portal.status(s)).connected, false)
+  assert.equal(await portal.autoLoginEnabled(), false)
+  assert.equal((await portal.status(s)).connected, false)
+  assert.equal(attempts, 2)
+  await portal.close()
+  await portal.start(s, true, true)
+  assert.equal((await portal.status(s)).connected, false)
+  assert.equal(attempts, 2)
+  await portal.logout()
+  assert.equal(await portal.autoLoginEnabled(), false)
 })
 
 test('restored venue reads use the ready site client even while an image is pending', async (t) => {

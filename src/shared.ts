@@ -146,6 +146,7 @@ export type Result = Coverage & {
   pages?: number
   connected?: boolean
   remembered?: boolean
+  autoLogin?: boolean
   background?: boolean
   opened?: boolean
   schedule?: Lesson[]

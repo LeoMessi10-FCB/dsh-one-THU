@@ -165,3 +165,52 @@ export async function enterService(site: Site, page: Page, origin: string, signa
       .waitFor({ timeout: 8500, state: 'attached' })
       .catch(() => {})
 }
+
+// Evaluated in the portal tab. Inspect browser autofill state only, never input values.
+// Validate the destination and controls again in the same task as the single click.
+export function nativeLogin(submit: boolean) {
+  if (
+    window.top !== window ||
+    location.origin !== 'https://id.tsinghua.edu.cn' ||
+    !location.pathname.startsWith('/do/off/ui/auth/login/form/')
+  )
+    return false
+  const visible = (element: Element) =>
+    element.getClientRects().length > 0 && getComputedStyle(element).visibility === 'visible'
+  const user = document.querySelector<HTMLInputElement>('input#i_user[type=text]')
+  const password = document.querySelector<HTMLInputElement>('input#i_pass[type=password]')
+  const form = user?.form
+  if (
+    !user ||
+    !password ||
+    !form ||
+    form !== password.form ||
+    new URL(form.action).origin !== location.origin ||
+    ![user, password].every((input) => visible(input) && input.matches(':autofill:enabled')) ||
+    form.querySelector(':invalid')
+  )
+    return false
+  const fields = document.querySelectorAll('input,textarea,select,[role=dialog],iframe')
+  if (
+    Array.from(fields).some(
+      (element) =>
+        visible(element) &&
+        element !== user &&
+        element !== password &&
+        !element.matches('input[type=checkbox]:not(:required)'),
+    )
+  )
+    return false
+  const buttons = Array.from(form.querySelectorAll<HTMLAnchorElement>('a.btn.btn-primary')).filter(
+    (button) =>
+      visible(button) &&
+      /^登\s*录$/.test(button.innerText.trim()) &&
+      !button.matches('[aria-disabled=true],.disabled') &&
+      (!button.hasAttribute('href') ||
+        button.getAttribute('href')?.startsWith('#') ||
+        /^javascript:void\(0\);?$/i.test(button.getAttribute('href') ?? '')),
+  )
+  if (buttons.length !== 1) return false
+  if (submit) buttons[0].click()
+  return true
+}

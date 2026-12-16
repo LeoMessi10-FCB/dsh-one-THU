@@ -19,6 +19,7 @@ await build({
       'campus',
       'week',
       'portal',
+      'handoff',
       'directory',
       'records',
       'record-types',
