@@ -685,6 +685,7 @@ try {
     await page.getByLabel('查询筛选词').fill('线性代数')
     assert.ok(await button('检索馆藏').isEnabled())
     await button('学习日程').click()
+    await page.locator('.ot-desk').waitFor({ state: 'detached' })
     await button('查询七日日程').click()
     for (const mode of ['极简', '完整', '实用']) {
       await button(mode).click()

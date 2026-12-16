@@ -1333,7 +1333,7 @@ function Panel({ t }: { t: (key: string) => string }) {
             </button>
           ))}
         </nav>
-        {area === 'directory' && <ServiceDesk key={reset} />}
+        {area === 'directory' && <ServiceDesk key={'directory-' + reset} />}
         {(['study', 'life'] as const).map((k) => (
           <Services
             key={k + reset}
