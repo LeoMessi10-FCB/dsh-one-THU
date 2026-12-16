@@ -1,78 +1,19 @@
 import type { Frame, Page } from 'playwright'
 import { applicationMenu, dashboard, follow } from './application-menu.ts'
 import { serviceList } from './directory.ts'
-import { check, UnverifiedList, ServiceVerification } from './input.ts'
+import { check, UnverifiedList, ServiceVerification, ServiceClosed } from './input.ts'
 import type { Portal } from './portal.ts'
-import type { RecordName, Sheet } from './record-types.ts'
+import { usesServicePage, type RecordName, type Sheet } from './record-types.ts'
+import { pageRules, type ServiceRule } from './service-rules.ts'
 
-const profiles = {
-  plan: '学年 学期 课程类别 课程属性 课组名称 课组 课程号 课号 课程名称 课程名 学分 要求学分 已修学分 完成学分 是否完成 原课程 替代课程 替代课程名称 认定结果',
-  exams: '学年 学期 课程 课程名 课程名称 课程号 考试时间 考试日期 考试地点 考场 考试教室 座位号 考试方式',
-  todo: '事项名称 事项 待办事项 待办名称 标题 流程名称 业务名称 任务名称 发起时间 到达时间 接收时间 截止时间 办理期限',
-  space:
-    '场馆 场地 场地名称 教室 地点 校区 楼宇 房间 房间名称 会议室 会议室名称 研讨间 时间 预约日期 预约时间 日期 可约时间 开始时间 结束时间 时间段 时段 容纳人数 最少人数 最多人数 人数限制 容量 剩余名额 可预约人数 预约状态',
-  activity:
-    '活动名称 讲座名称 讲座题目 讲座主题 题目 主题 课程名称 课程名 辅导科目 工作坊名称 项目名称 论文题目 学期 学年 时间 开始时间 结束时间 讲座时间 活动时间 地点 讲座地点 签到时间 学分 是否通过 认定结果 签到状态 参加状态 预约状态 报名状态 剩余名额',
-  race: '学期 学年 项目 项目名称 比赛项目 赛事名称 比赛时间 地点 距离 里程 日期 跑步日期 有效次数 有效里程 有效跑次 是否有效 成绩 是否达标 测试时间 测试地点 报名时间',
-  money:
-    '学年 学期 年度 收费年度 项目 项目名称 收费项目 费用名称 交费项目 缴费项目 费用类型 收费标准 金额 应缴金额 实缴金额 已缴金额 已交金额 未缴金额 交费日期 缴费时间 交费状态 缴费状态 票据名称 开票日期 开票时间 开票状态 发放时间 发放日期 发放金额 发放状态 资助项目',
-  application:
-    '项目名称 业务名称 事项名称 申请类型 申请项目 申请时间 提交时间 申请日期 办理时间 受理时间 处理时间 完成时间 办结时间 办理状态 申请状态 处理状态 审核状态 审批状态 审核结果 进度 当前环节 当前节点 起始时间 截止时间 截止日期 学年 学期',
-  repair:
-    '维修类型 报修类型 报修项目 服务类型 维修项目 报修时间 报修日期 受理时间 完成时间 完工时间 工单状态 报修状态 维修状态 处理状态',
-  visit:
-    '访问日期 来访日期 预约日期 入校时间 离校时间 到访时间 来访时间 申请日期 提交时间 申请时间 人数 预约状态 审核状态 审批状态',
-  food: '餐厅 餐厅名称 食堂 食堂名称 楼层 窗口 餐次 营业时间 开放时间 供应时间 菜品 菜品名称 价格 地点',
-  clinic: '科室 科室名称 门诊科室 诊室 号别 日期 排班日期 出诊日期 出诊时间 时段 剩余号源 余号 可约数',
-  research:
-    '项目名称 课题名称 项目编号 项目类型 研究方向 实验室 仪器名称 设备名称 设备类型 所属单位 课程名称 培训名称 培训时间 开放时间 可用数量 资源类型 可用额度 是否通过 培训状态 认定状态 名额 剩余名额',
-  job: '单位名称 单位 招聘单位 公司名称 职位名称 岗位 岗位名称 标题 招聘会名称 宣讲会名称 宣讲时间 举办时间 举办地点 地点 场地 工作地点 招聘人数 发布时间 截止日期',
-  checkout:
-    '离校环节 办理项目 办理事项 办理单位 离校手续 项目名称 办理状态 是否办理 完成情况 办理时间 寄送日期 转递时间 转递状态 邮寄状态',
-  loans:
-    '书名 题名 书刊名 题名与责任者 馆藏地 借阅日期 借出日期 借阅时间 应还日期 应还时间 到期日期 到期时间 续借次数 可否续借 是否可续借 续借状态 不可续借原因',
-  requests:
-    '书名 题名 书刊名 馆藏地 取书地点 取书馆 预约日期 请求日期 到书日期 保留截止日期 取书截止日期 预约状态 请求状态',
-}
-type Profile = keyof typeof profiles
-const routes: Partial<Record<RecordName, Profile>> = {
-  教学计划完成情况: 'plan',
-  课程替代: 'plan',
-  缓考申请: 'exams',
-  开放交流时间: 'space',
-  门户待办: 'todo',
-  当前借阅: 'loans',
-  预约到书: 'requests',
-  文素讲座: 'activity',
-  文素学分: 'activity',
-  文素论文: 'activity',
-  教学楼研讨间预约: 'space',
-  胜因院22号预约: 'space',
-  会议室预定: 'space',
-  小班辅导: 'activity',
-  工作坊: 'activity',
-  咨询预约: 'space',
-  阳光长跑: 'race',
-  体质测试: 'race',
-  马杯体育竞赛系统: 'race',
-  交费信息: 'money',
-  学费发票: 'money',
-  助学金查询: 'money',
-  收费标准: 'money',
-  亲友来访人员报备: 'visit',
-  临时来访报备: 'visit',
-  网上报修: 'repair',
-  餐饮服务: 'food',
-  门诊排班: 'clinic',
-  SRT: 'research',
-  算力平台: 'research',
-  实验室安全管理: 'research',
-  仪器共享服务平台: 'research',
-  境外短期研修信息: 'research',
-  海外项目: 'research',
-  招聘信息: 'job',
-  离校办理: 'checkout',
-  查询档案去向: 'checkout',
+const fixedFields: Partial<Record<RecordName, string>> = {
+  当前借阅:
+    '书名 题名 书刊名 题名与责任者 馆藏地 借阅日期 借出日期 借阅时间 应还日期 应还时间 到期日期 到期时间 续借次数 可否续借 是否可续借 续借状态 不可续借原因 馆藏位置',
+  文素讲座:
+    '活动名称 讲座名称 讲座题目 讲座主题 题目 主题 课程名称 课程名 辅导科目 工作坊名称 项目名称 论文题目 学期 学年 时间 开始时间 结束时间 讲座时间 活动时间 地点 讲座地点 签到时间 学分 是否通过 认定结果 签到状态 参加状态 预约状态 报名状态 剩余名额 讲座日期',
+  SRT: '项目名称 课题名称 项目编号 项目类型 研究方向 实验室 仪器名称 设备名称 设备类型 所属单位 课程名称 培训名称 培训时间 开放时间 可用数量 资源类型 可用额度 是否通过 培训状态 认定状态 名额 剩余名额 学年学期 批次 项目状态 是否确认 导师审核情况 院系审核情况 教务处审核情况',
+  门户待办:
+    '事项名称 事项 待办事项 待办名称 标题 流程名称 业务名称 任务名称 发起时间 到达时间 接收时间 截止时间 办理期限',
 }
 export const entryNames: Partial<Record<RecordName, string>> = {
   文素讲座: '文化素质课已听讲座',
@@ -106,19 +47,31 @@ function allowed(url: URL) {
     url.hostname !== 'id.tsinghua.edu.cn'
   )
 }
-// Only a known information tab, never a form button or a row's action.
-const sections: Partial<Record<RecordName, string[]>> = {
-  当前借阅: ['当前借阅', '在借图书', '借阅列表'],
-  预约到书: ['预约到书', '我的预约', '预约记录'],
-  网上报修: ['我的报修', '报修记录'],
-  亲友来访人员报备: ['我的报备', '报备记录'],
-  临时来访报备: ['我的报备', '报备记录'],
-  离校办理: ['离校清单', '办理进度'],
-  调宿申请: ['我的申请', '申请记录'],
-  教学楼研讨间预约: ['场地列表', '空闲查询'],
-  会议室预定: ['会议室列表'],
-}
+// Only a known information tab or the academic list query, never a row action.
 async function selectList(page: Page, name: RecordName, signal: AbortSignal) {
+  if (name === '开放交流时间' && new URL(page.url()).origin === 'https://zhjw.cic.tsinghua.edu.cn') {
+    // The academic service initially shows the department filters and an unpopulated header.
+    const query = page.locator('form a:visible').filter({ hasText: /^\s*查询\s*$/ })
+    if (
+      (await query.count()) === 1 &&
+      (await query.evaluate(
+        (el) =>
+          location.origin === 'https://zhjw.cic.tsinghua.edu.cn' &&
+          document.title.includes('开放交流') &&
+          !document.querySelector('input[type=password]') &&
+          !el.querySelector('button,input') &&
+          Array.from(document.querySelectorAll('table')).some(
+            (t) =>
+              t.getClientRects().length &&
+              t.rows.length === 1 &&
+              Array.from(t.rows[0].cells, (c) => c.innerText.replace(/\s/g, '')).join('/') ===
+                '院系/教师/时间/主题/预约',
+          ),
+      ))
+    )
+      await query.click({ timeout: 3000, signal })
+    return
+  }
   const library = name === '当前借阅' || name === '预约到书'
   if (library && new URL(page.url()).origin === 'https://discover.lib.tsinghua.edu.cn') {
     const sso = page.locator('.login_btn.unify button:visible').filter({ hasText: /^\s*统一认证\s*$/ })
@@ -172,8 +125,12 @@ async function selectList(page: Page, name: RecordName, signal: AbortSignal) {
     }
     return
   }
-  const labels = sections[name]
-  if (!labels) return
+  const labels = usesServicePage(name)
+    ? pageRules[name].tabs
+    : name === '当前借阅'
+      ? ['当前借阅', '在借图书', '借阅列表']
+      : []
+  if (!labels.length) return
   const url = new URL(page.url())
   if (
     !allowed(url) ||
@@ -181,11 +138,14 @@ async function selectList(page: Page, name: RecordName, signal: AbortSignal) {
   )
     return
   const target = page
-    .locator('[role=tab]:visible,.el-tabs__item:visible,.ant-tabs-tab:visible')
+    .locator(
+      '[role=tab]:visible,.el-tabs__item:visible,.ant-tabs-tab:visible' +
+        (library ? ',.my-lib-tab-item:visible' : ''),
+    )
     .filter({ hasText: new RegExp('^\\s*(?:' + labels.join('|') + ')\\s*$') })
   await target
     .first()
-    .waitFor({ timeout: 1500, signal })
+    .waitFor({ timeout: library ? 1500 : 550, signal })
     .catch((e) => {
       if (e.name !== 'TimeoutError') throw e
     })
@@ -195,7 +155,7 @@ async function selectList(page: Page, name: RecordName, signal: AbortSignal) {
     await target.evaluate(
       (el) =>
         el.getAttribute('aria-selected') !== 'true' &&
-        !el.matches('.is-active,.active,.ant-tabs-tab-active') &&
+        !el.matches('.is-active,.active,.on,.ant-tabs-tab-active') &&
         !el.closest('form,a,button[type=submit]') &&
         !el.querySelector('a,form,button,input'),
     )
@@ -387,22 +347,34 @@ function extract({
   fields,
   required,
   name,
+  rule,
+  label,
 }: {
   origin: string
   fields: string[]
   required: string[]
   name: RecordName
+  rule?: ServiceRule
+  label: string
 }) {
   if (location.origin !== origin || document.querySelector('input[type=password]')) return
   const visible = (el: Element) =>
     el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible'
   const text = (el: Element) => (visible(el) ? (el as HTMLElement).innerText.trim().replace(/\s+/g, ' ') : '')
   const loanTabs =
-    name === '当前借阅' ? Array.from(document.querySelectorAll('.my-lib-tab-item.on')).filter(visible) : []
-  if (loanTabs.length && !loanTabs.some((el) => text(el).startsWith('当前借阅'))) return
+    name === '当前借阅' || name === '预约到书'
+      ? Array.from(document.querySelectorAll('.my-lib-tab-item.on')).filter(visible)
+      : []
+  if (
+    loanTabs.length &&
+    (loanTabs.length !== 1 || !(rule?.tabs ?? ['当前借阅']).some((t) => text(loanTabs[0]).startsWith(t)))
+  )
+    return
   const safe = (s: string) =>
     s.length <= 128 &&
-    !/(https?:|@|\d{9}|证件|身份证|银行卡|密码|病历|诊断|处方|验证码|[\u202a-\u202e])/i.test(s)
+    !/(https?:|@|\d{9}|1[3-9]\d[ -]?\d{4}[ -]?\d{4}|证件|身份证|银行卡|密码|病历|诊断|处方|验证码|[\u202a-\u202e\u2066-\u2069])/i.test(
+      s,
+    )
   if (name === '门户待办' && location.origin === 'https://info.tsinghua.edu.cn') {
     const panel = Array.from(document.querySelectorAll('.dbsx:not(.news)')).find(
       (el) => visible(el) && Array.from(el.querySelectorAll('.hdrc')).some((h) => text(h) === '待办事项'),
@@ -419,9 +391,191 @@ function extract({
         return { columns: ['待办来源', '页面数量'], rows, incomplete: rows.length !== items.length }
     }
   }
+  // Apply the signature to both the headers and each individual row. A page
+  // containing two unrelated tables must not supply one field from each.
+  const scope = [
+    document.title,
+    ...Array.from(document.querySelectorAll('h1,h2,h3,.page-title')).slice(0, 10).map(text),
+  ]
+  const named = scope.some((v) => v.includes(name) || v.includes(label))
+  const valid = (columns: string[], row?: string[]) => {
+    const present = columns.filter(
+      (c, i) =>
+        !row || (!!row[i] && row[i] !== c && !/^(?:[-—]+|暂无数据|加载中|undefined|null)$/i.test(row[i])),
+    )
+    const evidence = present.filter((c) => required.includes(c))
+    if (!evidence.length) return false
+    if (!rule) return new Set(columns).size >= 2
+    if (new Set(present).size < 2) return false
+    const subject = present.filter((c) => rule.subject.includes(c))
+    if (!subject.some((s) => evidence.some((e) => s !== e))) return false
+    if (
+      rule.application &&
+      !named &&
+      subject.every((s) =>
+        /^(申请类别|申请类型|申请项目|申请专业|申请份数|项目名称|证明类型|业务名称|事项名称|专业名称|项目类型)$/.test(
+          s,
+        ),
+      )
+    )
+      return false
+    return true
+  }
+  const value = (cell: Element) => {
+    if (cell.querySelector('input,textarea,select,button,form,script,iframe,[contenteditable=true]'))
+      return ''
+    const s = text(cell)
+    return safe(s) ? s : ''
+  }
+  const more =
+    rule &&
+    Array.from(
+      document.querySelectorAll(
+        '.el-pagination .btn-next:not(:disabled),.ant-pagination-next:not(.ant-pagination-disabled),a[rel=next],button[aria-label="下一页"]:not(:disabled)',
+      ),
+    ).some((e) => visible(e) && e.getAttribute('aria-disabled') !== 'true')
+  const normalized = (s: string) =>
+    s
+      .normalize('NFKC')
+      .replace(/\s/g, '')
+      .replace(/[:：]$/, '')
+  const academic = location.hostname === 'zhjw.cic.tsinghua.edu.cn'
+  if (rule && name === '小班辅导' && origin === 'https://tutor.learning.tsinghua.edu.cn') {
+    // The time cell is free text, sometimes containing contact details. Never
+    // forward raw remarks or names of people/classes from the second list.
+    const rows: string[][] = []
+    let partial = !!more
+    for (const table of Array.from(document.querySelectorAll('table')).slice(0, 20)) {
+      if (!visible(table) || table.closest('form,[aria-busy=true]') || !table.rows.length) continue
+      const header = Array.from(table.rows[0].cells, (c) => normalized(text(c)))
+      if (
+        header.length !== 5 ||
+        header[0] !== '序号' ||
+        header[2] !== '科目' ||
+        !['可选时间', '已约班级'].includes(header[3])
+      )
+        continue
+      const body = Array.from(table.rows).slice(1).filter(visible)
+      if (body.length > 500) partial = true
+      for (const line of body.slice(0, 500)) {
+        if (line.cells.length === 1 && line.cells[0].colSpan === 5) continue
+        if (line.cells.length !== 5) {
+          partial = true
+          continue
+        }
+        const subject = value(line.cells[2])
+        if (!subject || !text(line.cells[3])) {
+          partial = true
+          continue
+        }
+        let time = ''
+        if (header[3] === '可选时间') {
+          const description = value(line.cells[3])
+          if (/^[周星期一二三四五六日天至每上午下晚间点分年月号时第节\d，、：:—~ -]{2,70}$/.test(description))
+            time = description
+          else partial = true
+        }
+        rows.push([subject, header[3], time])
+      }
+    }
+    if (rows.length) return { columns: ['科目', '页面栏目', '可选时间'], rows, incomplete: partial }
+  }
+  if (
+    rule &&
+    name === '境外短期研修信息' &&
+    academic &&
+    document.title.includes('境外短期研修') &&
+    !more &&
+    text(document.body).length < 240 &&
+    Array.from(document.querySelectorAll('form td')).some((e) => /^没有记录[!！。.]?$/.test(text(e)))
+  )
+    return { columns: ['页面提示'], rows: [], incomplete: false }
+  if (
+    rule &&
+    ((name === '离校办理' && origin === 'https://bylx.cic.tsinghua.edu.cn') ||
+      (academic && (name === '申请辅修学位' || name === '毕业及学位申请'))) &&
+    text(document.body).length < 240 &&
+    !document.querySelector('form,button,input,select') &&
+    Array.from(document.querySelectorAll('td')).some((e) => {
+      const status = text(e).replace(/\s/g, '')
+      return (
+        status.length <= 40 &&
+        (name === '毕业及学位申请' ? /尚未开始.*已结束/.test(status) : /未开放/.test(status))
+      )
+    })
+  )
+    return 'closed' as const
+  if (rule) {
+    // Cards are atomic. Only adjacent labels and their visible values may
+    // pair up, including the two-column tables used by application portals.
+    const cardSelector = 'dl,.el-descriptions,.ant-descriptions,.record-card,.list-group-item,table'
+    const cards = Array.from(document.querySelectorAll(cardSelector)).slice(0, 120)
+    const batches = new Map<string, { columns: string[]; rows: string[][] }>()
+    for (const card of cards) {
+      if (
+        !visible(card) ||
+        card.closest('form,[aria-busy=true]') ||
+        card.querySelector('form,input,textarea,select,[aria-busy=true]') ||
+        card.querySelector(cardSelector) ||
+        (card.matches('table') && card.querySelector('thead,[rowspan],[colspan]')) ||
+        Array.from(card.querySelectorAll('.el-loading-mask,.ant-spin-spinning')).some(visible)
+      )
+        continue
+      const pairs = card.matches('table')
+        ? Array.from(card.querySelectorAll('tr'))
+            .filter((tr) => tr.closest('table') === card && tr.children.length === 2 && visible(tr))
+            .map((tr) => [tr.children[0], tr.children[1]])
+        : Array.from(
+            card.querySelectorAll('dt,.el-descriptions__label,.ant-descriptions-item-label,.field-label'),
+          ).map((el) => [el, el.nextElementSibling])
+      const columns: string[] = [],
+        row: string[] = []
+      for (const [key, cell] of pairs) {
+        if (
+          !key ||
+          !cell ||
+          !visible(key) ||
+          !visible(cell) ||
+          cell.matches('dt,.el-descriptions__label,.ant-descriptions-item-label,.field-label') ||
+          (key.matches('dt') && !cell.matches('dd'))
+        )
+          continue
+        const title = normalized(text(key))
+        if (!fields.includes(title)) continue
+        columns.push(title)
+        row.push(value(cell))
+      }
+      if (!valid(columns, row) || new Set(columns).size !== columns.length) continue
+      const key = JSON.stringify(columns)
+      const batch = batches.get(key) ?? { columns, rows: [] }
+      batch.rows.push(row)
+      batches.set(key, batch)
+    }
+    if (batches.size) {
+      const batch = Array.from(batches.values()).sort((a, b) => b.rows.length - a.rows.length)[0]
+      return {
+        ...batch,
+        incomplete:
+          !!more || batches.size > 1 || cards.length === 120 || batch.rows.some((r) => r.includes('')),
+      }
+    }
+  }
   const tables = document.querySelectorAll('.el-table,.ant-table,table,[role=grid],[role=table]')
+  let matchedHeader = false
   for (const table of Array.from(tables).slice(0, 60)) {
-    if (!visible(table)) continue
+    if (
+      !visible(table) ||
+      table.closest('[aria-busy=true]') ||
+      (rule &&
+        table.closest('form') &&
+        !(
+          academic &&
+          (name === '阳光长跑' || name === '文素论文') &&
+          !table.querySelector('input,select,textarea,button')
+        )) ||
+      Array.from(table.querySelectorAll('.el-loading-mask,.ant-spin-spinning,[aria-busy=true]')).some(visible)
+    )
+      continue
     const lines = Array.from(table.querySelectorAll('tr,[role=row]')).filter(
       (line) =>
         visible(line) &&
@@ -433,43 +587,79 @@ function extract({
           line.querySelectorAll(
             ':scope > th,:scope > td,:scope > [role=cell],:scope > [role=columnheader],:scope > [role=gridcell]',
           ),
-        ).filter(visible)
-      const header = cells(lines[i]).map((cell) => text(cell).replace(/\s/g, ''))
+        ).filter((cell) => rule || visible(cell))
+      const headings = cells(lines[i])
+      if (headings.length > 160 || headings.some((cell) => Number(cell.getAttribute('colspan') ?? 1) !== 1))
+        continue
+      const header = headings.map((cell) => normalized(text(cell)))
       const indices = header.flatMap((label, n) => (fields.includes(label) ? [n] : []))
       const columns = indices.map((n) => header[n])
-      if (new Set(columns).size < 2 || !columns.some((c) => required.includes(c))) continue
+      if (!valid(columns) || (rule && new Set(columns).size !== columns.length)) continue
       if (name === 'SRT' && !columns.includes('项目名称') && !columns.includes('课题名称')) continue
       if (name === '当前借阅' && !columns.some((c) => ['书名', '题名', '书刊名', '题名与责任者'].includes(c)))
         continue
       if (name === '文素讲座' && !columns.some((c) => /^讲座(题目|名称|主题)$/.test(c))) continue
+      matchedHeader = true
       const rows: string[][] = []
-      let incomplete = false
+      let incomplete = !!more || lines.length - i > 501
+      // Preserve physical column positions, including hidden columns. Only carry
+      // row spans across consecutive rows in the same section of a native table.
+      const spans = new Map<number, { cell: Element; last: number }>()
+      let previous = lines[i]
       for (const line of lines.slice(i + 1, i + 501)) {
-        const values = cells(line)
+        if (previous.nextElementSibling !== line) spans.clear()
+        previous = line
+        const source = cells(line)
+        let cursor = 0
+        const index = (line as HTMLTableRowElement).sectionRowIndex
+        const values = header.map((_, n) => {
+          const span = spans.get(n)
+          if (span && index <= span.last) return span.cell
+          return source[cursor++]
+        })
         if (
-          values.length !== header.length ||
-          values.some((cell) => cell.hasAttribute('rowspan') && cell.getAttribute('rowspan') !== '1')
+          cursor !== source.length ||
+          values.some(
+            (cell) =>
+              !cell ||
+              Number(cell.getAttribute('colspan') ?? 1) !== 1 ||
+              (cell.hasAttribute('rowspan') &&
+                (!Number.isInteger(index) || !/^[1-9]\d{0,2}$/.test(cell.getAttribute('rowspan')!))),
+          )
         ) {
+          spans.clear()
           incomplete = true
           continue
         }
+        values.forEach((cell, n) => {
+          const span = Number(cell.getAttribute('rowspan') ?? '1')
+          if (cell.parentElement === line && span > 1) spans.set(n, { cell, last: index + span - 1 })
+        })
         const row = indices.map((n) => {
           const c = values[n]
-          if (c.querySelector('input,textarea,select,button,form')) return ''
-          const s = text(c)
-          if (!safe(s)) {
-            incomplete = true
-            return ''
-          }
-          return s
+          const v = value(c)
+          if (!v && text(c)) incomplete = true
+          return v
         })
-        if (
-          row.some((v, k) => v && required.includes(columns[k])) &&
-          row.some((v, k) => v && v !== columns[k])
-        )
-          rows.push(row)
+        if (valid(columns, row)) rows.push(row)
+        else incomplete = true
       }
       if (rows.length) return { columns, rows, incomplete }
+      if (rule && named && !more) {
+        const body = lines.slice(i + 1)
+        const empty = (e: Element) =>
+          /^(?:暂无数据|暂无记录|没有符合条件的记录|暂无相关记录|暂无预约记录|无匹配记录|没有数据)$/.test(
+            text(e),
+          )
+        if (
+          (body.length === 1 && empty(body[0])) ||
+          (!body.length &&
+            Array.from(
+              table.querySelectorAll('.el-table__empty-text,.ant-empty-description,.yui-dt-empty'),
+            ).some(empty))
+        )
+          return { columns, rows: [], incomplete: false }
+      }
       if (table.querySelector('[aria-busy=true],.el-loading-mask:not([style*="display: none"])')) continue
       const emptyLoans =
         name === '当前借阅' &&
@@ -480,12 +670,22 @@ function extract({
         lines.length === 1 &&
         Array.from(table.querySelectorAll('.el-table__empty-text')).some((el) => text(el) === '暂无数据')
       const emptyLectures =
-        name === '文素讲座' &&
-        location.hostname === 'zhjw.cic.tsinghua.edu.cn' &&
-        columns.includes('讲座日期') &&
+        academic &&
+        !more &&
+        ((name === '文素讲座' && columns.includes('讲座日期')) ||
+          (name === '文素学分' &&
+            ['申请相关讲座', '申请日期', '申请状态'].every((k) => columns.includes(k)))) &&
         table.querySelector('tbody.yui-dt-data') &&
         !table.querySelector('tbody.yui-dt-data tr') &&
         Array.from(table.querySelectorAll('tbody.yui-dt-message td.yui-dt-empty')).some(visible)
+      const emptyRecognition =
+        name === '公派境外修读课程认定' &&
+        location.origin === 'https://thos.tsinghua.edu.cn' &&
+        ['认定清华课程号', '认定清华课程名', '认定清华学分'].every((k) => columns.includes(k)) &&
+        !more &&
+        lines.length === i + 2 &&
+        text(lines[i + 1]) === '无数据'
+      if (emptyRecognition) return { columns, rows: [], incomplete: true }
       if (emptyLoans || emptyLectures) return { columns, rows: [], incomplete: false }
     }
   }
@@ -500,6 +700,16 @@ function extract({
       if (rows.length) return { columns: ['待办事项'], rows, incomplete: true }
     }
   }
+  if (rule && matchedHeader) return 'header' as const
+  if (
+    rule &&
+    (name === '课程替代' || name === '缓考申请') &&
+    location.origin === 'https://thos.tsinghua.edu.cn' &&
+    Array.from(document.querySelectorAll('h1,h2,h3,span,div')).some(
+      (e) => text(e).length < 48 && text(e).includes('申请表'),
+    )
+  )
+    return 'application' as const
 }
 export async function visibleSheet(
   page: Page,
@@ -507,51 +717,34 @@ export async function visibleSheet(
   signal: AbortSignal,
   timeout: number,
 ): Promise<Sheet> {
-  const kind = routes[name] ?? 'application'
-  const specific: Partial<Record<Profile, string>> = {
-    loans:
-      '借阅日期 借出日期 借阅时间 应还日期 应还时间 到期日期 到期时间 续借次数 可否续借 是否可续借 续借状态 不可续借原因',
-    requests: '取书地点 取书馆 预约日期 请求日期 到书日期 保留截止日期 取书截止日期 预约状态 请求状态',
-    clinic: '门诊科室 排班日期 出诊日期 出诊时间 剩余号源 余号 可约数',
-    money:
-      '收费标准 收费项目 费用名称 交费项目 缴费项目 费用类型 金额 应缴金额 实缴金额 已缴金额 已交金额 未缴金额 交费日期 缴费时间 交费状态 缴费状态 票据名称 开票日期 开票时间 开票状态 发放时间 发放日期 发放金额 发放状态 资助项目',
-    space:
-      '场馆 场地 场地名称 教室 房间 房间名称 会议室 会议室名称 研讨间 预约日期 预约时间 可约时间 预约状态 剩余名额',
-    todo: '事项名称 事项 待办事项 待办名称 标题 流程名称 业务名称 任务名称',
-    plan: '课组名称 课组 课程号 课号 课程名称 课程名 要求学分 已修学分 完成学分 是否完成 原课程 替代课程 替代课程名称 认定结果',
-  }
-  const required = (specific[kind] ?? profiles[kind]).split(' ')
-  const fields = [
-    ...profiles[kind].split(' '),
-    ...(name === '文素讲座' ? ['讲座日期'] : []),
-    ...(name === '当前借阅' ? ['馆藏位置'] : []),
-    ...(name === 'SRT'
-      ? ['学年学期', '批次', '项目状态', '是否确认', '导师审核情况', '院系审核情况', '教务处审核情况']
-      : []),
-    ...(['clinic', 'loans', 'requests'].includes(kind)
-      ? []
-      : [
-          '状态',
-          '日期',
-          '时间',
-          '类型',
-          '名称',
-          '截止时间',
-          '截止日期',
-          '开始时间',
-          '结束时间',
-          '申请状态',
-          '提交时间',
-          '审核状态',
-        ]),
-  ]
+  const rule = usesServicePage(name) ? pageRules[name] : undefined
+  const fields =
+    rule?.fields ??
+    (
+      (fixedFields[name] ?? '') +
+      (name === '当前借阅'
+        ? ''
+        : ' 状态 日期 时间 类型 名称 截止时间 截止日期 开始时间 结束时间 申请状态 提交时间 审核状态')
+    ).split(' ')
+  const required =
+    rule?.evidence ??
+    (name === '当前借阅'
+      ? '借阅日期 借出日期 借阅时间 应还日期 应还时间 到期日期 到期时间 续借次数 可否续借 是否可续借 续借状态 不可续借原因'.split(
+          ' ',
+        )
+      : fields)
+  const label = entryNames[name] ?? name
   await page.waitForLoadState('domcontentloaded', { timeout, signal })
   await selectList(page, name, signal)
   const end = Date.now() + Math.min(7500, timeout)
   let emptyFrame: string | undefined
+  let reason: 'header' | 'application' | 'closed' | undefined
+  let closedFrame: string | undefined
   do {
     signal.throwIfAborted()
     let currentEmpty: string | undefined
+    let currentClosed: string | undefined
+    reason = undefined
     const url = new URL(page.url())
     if (
       name === '学费发票' &&
@@ -567,19 +760,33 @@ export async function visibleSheet(
     if (
       allowed(url) &&
       name !== '学费发票' &&
-      (!['loans', 'requests'].includes(kind) || url.hostname === 'discover.lib.tsinghua.edu.cn')
+      ((name !== '当前借阅' && name !== '预约到书') || url.hostname === 'discover.lib.tsinghua.edu.cn')
     ) {
       for (const frame of page.frames().slice(0, 10)) {
         const frameURL = new URL(frame.url(), url)
         if (!allowed(frameURL) || !(await visibleFrame(frame, page, url.origin))) continue
         const data = await frame
-          .evaluate(extract, { origin: url.origin, fields, required, name })
+          .evaluate(extract, { origin: url.origin, fields, required, name, rule, label })
           .catch((e) => {
             if (!/context was destroyed|detached/i.test(String(e))) throw e
           })
         if (data && new URL(page.url()).origin === url.origin) {
+          if (typeof data === 'string') {
+            if (data === 'closed') {
+              if (closedFrame === frame.url())
+                throw new ServiceClosed(
+                  name +
+                    (name === '毕业及学位申请'
+                      ? '页面提示尚未开始或已结束，当前无法办理。'
+                      : '页面提示当前未开放。'),
+                )
+              currentClosed = frame.url()
+            }
+            if (reason !== 'header') reason = data
+            continue
+          }
           if (!data.rows.length) {
-            currentEmpty = frame.url()
+            currentEmpty = JSON.stringify([frame.url(), data.columns])
             if (emptyFrame !== currentEmpty) continue
           }
           return {
@@ -587,8 +794,11 @@ export async function visibleSheet(
             incompleteSources: data.incomplete ? [name] : undefined,
             columns: data.columns,
             rows: data.rows,
-            note:
-              name === 'SRT'
+            note: rule
+              ? rule.note +
+                (data.rows.length ? '仅统计本页。' : '校方明确显示本页为空。') +
+                (data.incomplete && data.rows.length ? '有更多分页或部分字段未能核实。' : '')
+              : name === 'SRT'
                 ? '仅列当前可见项目表，不含其他标签页、结题项目或报名资格。'
                 : data.columns[0] === '待办来源'
                   ? '门户按系统显示待办数量，不包含每项详情。'
@@ -596,18 +806,13 @@ export async function visibleSheet(
                     ? '校方当前列表明确显示为空，仅限本页范围。'
                     : '仅当前可见列表，可能有分页。' +
                       (data.incomplete ? '部分行或字段未展示。' : '') +
-                      (kind === 'loans'
-                        ? '续借资格仅以明确标记为准。'
-                        : kind === 'space'
-                          ? '空闲与本人资格须分别核对。'
-                          : kind === 'money'
-                            ? '未列出不代表欠缴或未到账。'
-                            : '未提交或变更业务。'),
+                      (name === '当前借阅' ? '续借资格仅以明确标记为准。' : '未提交或变更业务。'),
           }
         }
       }
     }
     emptyFrame = currentEmpty
+    closedFrame = currentClosed
     await page.waitForTimeout(300)
   } while (Date.now() < end)
   const url = new URL(page.url())
@@ -617,7 +822,31 @@ export async function visibleSheet(
     (await page.locator('input[type=password]:visible').count())
   )
     throw new ServiceVerification(name + '需要单独验证，请在办事导航打开对应校方入口。')
-  throw new UnverifiedList(name + '未显示可核对的列表，可能需要选择条件或另行授权。不能据此判断没有记录。')
+  if (reason === 'header')
+    throw new UnverifiedList(
+      name +
+        '已识别表头，但未显示可核对的记录或明确空表标记。请在「' +
+        label +
+        '」核对当前筛选条件，不能据此判断没有记录。',
+    )
+  if (reason === 'application')
+    throw new UnverifiedList(
+      name + '入口显示申请表，未显示可核对的办理记录。请在办事大厅核对已提交的申请。未填写或提交表单。',
+    )
+  throw new UnverifiedList(
+    name +
+      '未显示可核对的列表。' +
+      (rule
+        ? '请在「' +
+          label +
+          '」核对' +
+          rule.subject.slice(0, 2).join('或') +
+          '及' +
+          rule.evidence.slice(0, 2).join('或') +
+          '。'
+        : '可能需要选择条件或另行授权。') +
+      '不能据此判断没有记录。',
+  )
 }
 export async function readService(portal: Portal, name: RecordName, signal: AbortSignal) {
   return portal.readWindow(signal, async (page, timeout) => {

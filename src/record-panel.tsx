@@ -2,7 +2,9 @@ import React, { useState } from 'react'
 import { semester, type CampusResult } from './shared.ts'
 import {
   recordGroups,
-  dedicatedReads,
+  publicViews,
+  dateColumns,
+  usesServicePage,
   requiresCourse,
   type RecordName,
   type RecordRequest,
@@ -25,6 +27,14 @@ const instructions: Partial<Record<RecordName, string>> = {
   方案课程: '按课组、课号或课程名筛选，查看修读状态。',
   个人培养方案: '按校方方案顺序查看课程要求。详情缺失时会标出来源和未核实范围。',
   学期计划: '按课号与当前学期的已选课程对照。选中和修完是两种状态。',
+  教学计划完成情况: '按学年、学期和所属课组核对课程与学分。成绩请单独查询。',
+  文素学分: '按申请相关讲座、状态和申请日期核对。申请中的学分不计作已获得。',
+  境外短期研修信息: '仅查询教务当前显示的研修信息。申请进度可另查「海外项目」。',
+  公派境外修读课程认定: '核对当前页面的认定课程表，不能根据申请表中的空白清单判断历史记录。',
+  小班辅导: '校内列表分为可选时间与已约班级。联系方式和自由填写的说明留在校方页面。',
+  离校办理: '查询当前离校环节及办理状态。系统未开放时会单独提示。',
+  申请辅修学位: '查询当前申请状态，申请入口是否开放以教务提示为准。',
+  毕业及学位申请: '查询主修专业的申请状态。申请进度不能代替毕业资格认定。',
   考试安排: '按学期或单日查询教务日历中明确标注的考试。',
   全部成绩: '只在本次查询中读取本人成绩和绩点，不计算排名。',
   作业详情: '选择课程，填入能唯一定位作业的标题可查看说明和附件名。',
@@ -42,6 +52,8 @@ export function RecordPanel({ read, courses, term, terms, find, drafts }: Props)
   const [name, setName] = useFilter<RecordName>(scope + '.recordName', '学分进度')
   const [activeTerm, setActiveTerm] = useState(semester())
   const [date, setDate] = useState('')
+  const [campusOnly, setCampusOnly] = useState(false)
+  const publicInfo = usesServicePage(name) ? publicViews[name] : undefined
   const [filter, setFilter] = useState('')
   const [choices, setChoices] = useState<CampusResult['entries']>()
   const [courseId, setCourseId] = useState('')
@@ -50,6 +62,7 @@ export function RecordPanel({ read, courses, term, terms, find, drafts }: Props)
   const [error, setError] = useState('')
   const course = requiresCourse(name)
   const exam = name === '考试安排'
+  const dateLabel = exam ? '考试日期' : usesServicePage(name) ? dateColumns[name]?.[0] : undefined
   const byTerm = name === '学期计划' || exam
   const groups = (Object.keys(recordGroups) as Group[]).filter(
     (g) => !find || g === '培养方案' || g === '考试与成绩',
@@ -63,6 +76,7 @@ export function RecordPanel({ read, courses, term, terms, find, drafts }: Props)
     setName(item)
     setFilter(value)
     setDate('')
+    setCampusOnly(false)
   }
   async function run(work: () => Promise<void>) {
     if (pending) return
@@ -82,10 +96,11 @@ export function RecordPanel({ read, courses, term, terms, find, drafts }: Props)
         await read({
           topic: 'records',
           keyword: item,
+          ...(item === name && publicInfo && campusOnly ? { sync: true } : {}),
           ...(page > 1 ? { page } : {}),
           ...(word.trim() ? { filter: word.trim() } : {}),
           ...(requiresCourse(item) ? { courseId } : {}),
-          ...(exam && date ? { date } : byTerm ? { semester: term ?? activeTerm } : {}),
+          ...(dateLabel && date && item === name ? { date } : byTerm ? { semester: term ?? activeTerm } : {}),
         }),
       )
     })
@@ -120,10 +135,22 @@ export function RecordPanel({ read, courses, term, terms, find, drafts }: Props)
               {recordGroups[group].map((item) => (
                 <option value={item} key={item}>
                   {item}
-                  {dedicatedReads.has(item) ? '' : ' · 试读'}
                 </option>
               ))}
             </select>
+            {publicInfo && (
+              <select
+                aria-label="查询来源"
+                value={campusOnly ? 'campus' : 'public'}
+                onChange={(e) => {
+                  reset()
+                  setCampusOnly(e.target.value === 'campus')
+                }}
+              >
+                <option value="public">公开信息 · 免登录</option>
+                <option value="campus">校内列表 · 需授权</option>
+              </select>
+            )}
             {byTerm && !term && (
               <select
                 disabled={!!date}
@@ -141,12 +168,12 @@ export function RecordPanel({ read, courses, term, terms, find, drafts }: Props)
                 ))}
               </select>
             )}
-            {exam && (
+            {dateLabel && (
               <label>
-                仅查当天{' '}
+                {exam ? '仅查当天' : '筛选' + dateLabel.replace(/^开始$/, '开始日期')}{' '}
                 <input
                   type="date"
-                  aria-label="考试日期"
+                  aria-label={dateLabel === '开始' ? '开始日期' : dateLabel}
                   value={date}
                   onChange={(e) => {
                     reset()
@@ -235,10 +262,12 @@ export function RecordPanel({ read, courses, term, terms, find, drafts }: Props)
           !result &&
           !error && (
             <p className="ot-note">
-              {instructions[name] ??
-                (dedicatedReads.has(name)
-                  ? '点击查询后读取所选项目。'
-                  : '试读学校当前页面中可核对的列表。部分系统需要另行选择条件或验证，尚未逐一实号确认。')}
+              {publicInfo && !campusOnly
+                ? publicInfo
+                : (instructions[name] ??
+                  (usesServicePage(name)
+                    ? '根据校方当前可见的「' + name + '」字段核对，仅限当前页面。校内来源尚待实号核验。'
+                    : '点击查询后读取所选项目。'))}
             </p>
           )
         )}

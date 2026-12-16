@@ -1,13 +1,17 @@
-import { checkInput, message, UnverifiedList } from './input.ts'
+import { checkInput, day, hm, message, UnverifiedList } from './input.ts'
 import { progress, termPlan, personalProgram, transcript, checkProgramAccess } from './curriculum.ts'
 import { countdown, discussions, dormSpace, exams, fitness, homework } from './study-records.ts'
 import { catalog, publicJobs } from './catalog.ts'
 import { readService } from './record-pages.ts'
+import { publicRecord } from './public-records.ts'
 import { markIncomplete, semester } from './shared.ts'
 import {
   recordGroups,
   recordNames,
   recordAliases,
+  publicViews,
+  dateColumns,
+  usesServicePage,
   requiresCourse,
   type Sheet,
   type RecordName,
@@ -139,12 +143,39 @@ export function validateRecord(q: RecordRequest) {
     requiresCourse(name) ? '缺少 courseId，请先用 courses 获取课程。' : '此查询不使用 courseId。',
   )
   checkInput(name !== '馆藏检索' || q.filter, '馆藏检索需要 filter，如“线性代数”。')
-  checkInput(!q.date || (name === '考试安排' && !q.semester), 'date 仅用于考试安排，与 semester 二选一。')
+  checkInput(
+    q.sync === undefined || Object.hasOwn(publicViews, name),
+    '只有提供公开与校内两种来源的项目可指定 sync。',
+  )
+  checkInput(!q.date || !q.semester, 'date 与 semester 二选一。')
+  checkInput(
+    !q.date || name === '考试安排' || Object.hasOwn(dateColumns, name),
+    '此查询不支持 date，请去掉日期或查 records 清单。',
+  )
   checkInput(!q.semester || name === '学期计划' || name === '考试安排', 'semester 仅用于学期计划和考试安排。')
   return name
 }
 export function pageSheet(sheet: Sheet, name: RecordName, page = 1, filter?: string): RecordPage {
   const words = filter?.normalize('NFKC').toLowerCase().split(/\s+/) ?? []
+  const periods = sheet.columns.indexOf('常规时段')
+  if (name === '餐饮服务' && periods >= 0) {
+    const times = words.filter((word) => /^\d+:\d+$/.test(word))
+    if (times.length) {
+      const at = times[0].padStart(5, '0')
+      checkInput(times.length === 1 && hm.safeParse(at).success, '餐饮服务请只传一个有效时间，例如 12:15。')
+      words.splice(words.indexOf(times[0]), 1)
+      sheet = {
+        ...sheet,
+        rows: sheet.rows.filter((row) =>
+          row[periods].split('、').some((period) => {
+            const [start, end] = period.split('–')
+            return start <= at && at < end
+          }),
+        ),
+        note: sheet.note + '按常规时段筛选 ' + at + '，不含结束时刻。',
+      }
+    }
+  }
   const groupRows = name === '方案课程' && filter ? sheet.rows.filter((row) => row[1] === filter) : []
   const rows = groupRows.length
     ? groupRows
@@ -169,10 +200,43 @@ export function pageSheet(sheet: Sheet, name: RecordName, page = 1, filter?: str
     next: start + size < rows.length ? page + 1 : undefined,
   }
 }
+function onDate(sheet: Sheet, name: RecordName, date?: string): Sheet {
+  if (!date || !usesServicePage(name) || !sheet.rows.length) return sheet
+  const fields = dateColumns[name] ?? []
+  const indices = fields.map((field) => sheet.columns.indexOf(field)).filter((i) => i >= 0)
+  let unknown = 0
+  const rows = sheet.rows.filter((row) => {
+    for (const index of indices) {
+      const value = row[index]?.normalize('NFKC') ?? ''
+      const matches = [...value.matchAll(/(?<!\d)(\d{4})[-./年](\d{1,2})[-./月](\d{1,2})(?!\d)日?/g)]
+      if (!matches.length) continue
+      const dates = new Set(
+        matches.map((m) => [m[1], m[2].padStart(2, '0'), m[3].padStart(2, '0')].join('-')),
+      )
+      if (dates.size !== 1 || !day.safeParse([...dates][0]).success) break
+      return dates.has(date)
+    }
+    unknown++
+    return false
+  })
+  if (unknown === sheet.rows.length)
+    throw new UnverifiedList(name + '未显示可核实的' + fields[0] + '，请去掉 date 核对原表。')
+  sheet.note += '仅在已读取的行中按 ' + date + ' 筛选。'
+  if (unknown) {
+    markIncomplete(sheet, name)
+    sheet.note += unknown + ' 条日期不明或跨日，已略过。'
+  }
+  return { ...sheet, rows }
+}
 export async function queryRecords(board: Board, q: RecordRequest, request: AbortSignal) {
   const name = validateRecord(q)
   const signal = board.sessionSignal(request)
   signal.throwIfAborted()
+  if (usesServicePage(name) && publicViews[name] && !q.sync) {
+    const sheet = await publicRecord(name, signal)
+    signal.throwIfAborted()
+    return pageSheet(onDate(sheet, name, q.date), name, q.page, q.filter)
+  }
   // withCourseRead already owns the portal. A second hold would block SSO recovery.
   const release = ['学期计划', '馆藏检索', '招聘信息'].includes(name)
     ? undefined
@@ -180,12 +244,21 @@ export async function queryRecords(board: Board, q: RecordRequest, request: Abor
   try {
     const sheet = await readSheet(board, name, q, signal)
     signal.throwIfAborted()
-    return pageSheet(sheet, name, q.page, name === '馆藏检索' || name === '作业详情' ? undefined : q.filter)
+    return pageSheet(
+      onDate(sheet, name, q.date),
+      name,
+      q.page,
+      name === '馆藏检索' || name === '作业详情' ? undefined : q.filter,
+    )
   } finally {
     release?.()
   }
 }
 export const recordIndex = {
   groups: recordGroups,
-  hint: '一次用一个名称作 keyword，filter 筛选，page 翻页。作业详情和课程讨论需 courseId。部分项目只能试读当前页，无法识别时不能推断无记录。',
+  hint:
+    'keyword 选一项，filter 筛选，page 翻页。作业详情/课程讨论需 courseId。' +
+    Object.keys(publicViews).join('、') +
+    '默认公开资料，sync=true 查校内列表。校内字段以当前页为限，未核实不等于无记录。',
+  date: ['考试安排', ...Object.keys(dateColumns)],
 }

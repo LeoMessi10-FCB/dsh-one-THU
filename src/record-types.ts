@@ -45,7 +45,7 @@ export const recordGroups = {
 } as const
 export const recordNames = Object.values(recordGroups).flat()
 export type RecordName = (typeof recordNames)[number]
-export const dedicatedReads = new Set<RecordName>([
+const specializedReaders = [
   '学分进度',
   '未完成课组',
   '方案课程',
@@ -66,7 +66,45 @@ export const dedicatedReads = new Set<RecordName>([
   '文素讲座',
   '门户待办',
   'SRT',
-])
+] as const
+export type ServiceName = Exclude<RecordName, (typeof specializedReaders)[number]>
+const specialized = new Set<RecordName>(specializedReaders)
+export const usesServicePage = (name: RecordName): name is ServiceName => !specialized.has(name)
+// These queries have a separate anonymous source. Never mix it with the user's signed-in records.
+export const publicViews: Partial<Record<ServiceName, string>> = {
+  餐饮服务: '食堂及楼层的常规营业时段，不含临时调整。可输入时间（如 12:15），也可加餐厅名。',
+  门诊排班: '校医院公开专家门诊时间及地点，不能据此确定实时号源。',
+  小班辅导: '学习发展中心公布的蹭课课表，含日期、科目和地点。参加前请核对旁听要求。',
+  工作坊: '学习发展中心公开主题目录，不代表还有预约名额。',
+  仪器共享服务平台: '仅筛选校方公开首页当前分类的仪器名称和地点，不含全校其他分类或可约机时。',
+}
+const slotDates = [
+  '预约日期',
+  '日期',
+  '开始时间',
+  '预约时间',
+  '时段',
+  '时间',
+  '预约时段',
+  '时间段',
+  '空闲时段',
+  '可约时间',
+]
+const visitDates = ['访问日期', '来访日期', '预约日期', '来访时间', '入校时间', '到访时间', '来校日期']
+// Ordered by meaning. In particular, a visit date is never its application date.
+export const dateColumns: Partial<Record<ServiceName, readonly string[]>> = {
+  教学楼研讨间预约: slotDates,
+  胜因院22号预约: slotDates,
+  会议室预定: slotDates,
+  小班辅导: ['开始', '辅导时间', ...slotDates],
+  咨询预约: ['咨询时间', ...slotDates],
+  阳光长跑: ['跑步日期', '跑步时间', '打卡时间', '日期', '时间'],
+  体质测试: ['测试日期', '测试时间', ...slotDates],
+  马杯体育竞赛系统: ['比赛日期', '比赛时间', '赛事时间', '竞赛时间'],
+  亲友来访人员报备: visitDates,
+  临时来访报备: visitDates,
+  网上报修: ['报修日期', '报修时间'],
+}
 export type Sheet = Coverage & {
   source: string
   columns: string[]
@@ -89,6 +127,7 @@ export type RecordRequest = {
   semester?: string
   courseId?: string
   date?: string
+  sync?: boolean
 }
 export const requiresCourse = (name: string) => name === '作业详情' || name === '课程讨论'
 export const recordAliases: Record<string, RecordName> = {

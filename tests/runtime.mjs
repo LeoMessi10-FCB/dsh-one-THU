@@ -23,6 +23,7 @@ await build({
       'records',
       'record-types',
       'record-pages',
+      'service-rules',
       'study-records',
       'curriculum',
       'catalog',

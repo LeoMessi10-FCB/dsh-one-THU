@@ -7,24 +7,28 @@ import type { Settings } from './input.ts'
 const origin = 'https://discover.lib.tsinghua.edu.cn'
 const recruitment = 'https://career.cic.tsinghua.edu.cn/xsglxt/f/jyxt/anony/xxfb'
 
-// The public page renders real list items, not the authenticated portal's navigation shell.
-export async function publicJobs(signal: AbortSignal): Promise<Sheet> {
-  const response = await fetch(recruitment, {
+// Only fixed public pages are passed here. Search terms never leave the process.
+export async function publicPage(url: string, signal: AbortSignal, source: string, encoding = 'utf-8') {
+  const response = await fetch(url, {
     credentials: 'omit',
     redirect: 'error',
     signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
   })
-  check(response.ok, '学生职业发展指导中心暂不可用，请稍后重查。')
+  check(response.ok, source + '暂不可用，请稍后重查。')
   const chunks: Buffer[] = []
   let size = 0
   for await (const bytes of response.body ?? []) {
     size += bytes.length
-    check(size <= 2 * 1024 * 1024, '公开招聘页面过大，请核对官网。')
+    check(size <= 2 * 1024 * 1024, source + '页面过大，请核对官网。')
     chunks.push(Buffer.from(bytes))
   }
   signal.throwIfAborted()
-  const $ = load(Buffer.concat(chunks).toString('utf8'))
-  $('script,style,form,[hidden],input,button').remove()
+  const $ = load(new TextDecoder(encoding, { fatal: true }).decode(Buffer.concat(chunks)))
+  $('script,style,form,[hidden],input,button,textarea,select,[aria-hidden=true]').remove()
+  return $
+}
+export async function publicJobs(signal: AbortSignal): Promise<Sheet> {
+  const $ = await publicPage(recruitment, signal, '学生职业发展指导中心')
   const items = $('#todayList > li')
   const rows: string[][] = []
   for (const li of items.toArray().slice(0, 60)) {

@@ -14,15 +14,18 @@ export const campusTool = campusQuery.extend({
     .max(80)
     .regex(/^[^\p{C}<>]+$/u)
     .optional()
-    .describe('records筛选词，馆藏检索必填'),
+    .describe('records筛选词，馆藏检索必填，餐饮服务可填12:15'),
   keyword: z.string().trim().min(1).max(64).optional(),
-  sync: z.boolean().optional().describe('services读本人门户目录，calendar补查学期'),
+  sync: z
+    .boolean()
+    .optional()
+    .describe('services读本人门户目录，calendar补查学期，records从公开查询切到校内列表'),
   page: campusQuery.shape.page.describe('news/services/records从1起'),
   libraries: z.array(libraryId).min(1).max(6).optional().describe('plan分馆，如["北馆","西馆"]'),
   sport: query.shape.keyword.describe('plan运动或场馆，如北体乒乓球'),
 })
 const recordInput = campusTool
-  .pick({ keyword: true, filter: true, page: true, semester: true, date: true, courseId: true })
+  .pick({ keyword: true, filter: true, page: true, semester: true, date: true, courseId: true, sync: true })
   .extend({ topic: z.literal('records') })
 const directoryInput = z.strictObject({
   topic: z.literal('services'),
