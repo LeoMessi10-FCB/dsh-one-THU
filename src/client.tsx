@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react'
 import css from './panel.css'
+import gate from './gate.svg'
 import { SportDirectory, CourtBoard, type CourtView } from './sport-panel.tsx'
 import { clearFilters, useFilter } from './panel-state.ts'
 import { Services } from './services.tsx'
@@ -29,7 +30,8 @@ import zh from '../locale/zh.json'
 import en from '../locale/en.json'
 
 const paths = {
-  campus: 'M2 9h20M4 6l8-4 8 4H4zm1 3v11m14-11v11M9 20v-5a3 3 0 0 1 6 0v5M2 21h20',
+  campus:
+    'M6 21V4h4V3h4v1h4v17M4.8 8h14.4M9 21v-7a3 3 0 0 1 6 0v7M6 10q0 4-5 4v7m17-11q0 4 5 4v7M1 18a2.5 2.5 0 0 1 5 0m12 0a2.5 2.5 0 0 1 5 0',
   course: 'M2 5q5-2 10 1 5-3 10-1v14q-5-2-10 1-5-3-10-1V5zm10 1v14',
   sport: 'M20 5a10 10 0 1 1-16 0 10 10 0 0 1 16 0zM5 5l14 14M5 19 19 5M2 11q11 0 11 11M11 2q0 11 11 11',
   space: 'M4 3h12v18H4zM2 21h20M16 7h4v14M12 12v1',
@@ -57,27 +59,6 @@ function Icon({ name = 'campus', size = 17 }: { name?: keyof typeof paths; size?
       strokeLinejoin="round"
     >
       <path d={paths[name]} />
-    </svg>
-  )
-}
-function Gate() {
-  return (
-    <svg
-      className="ot-gate"
-      aria-hidden="true"
-      viewBox="0 0 310 100"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.45"
-      strokeLinejoin="round"
-    >
-      <path
-        opacity=".4"
-        d="M4 92h302M16 85h278M44 85V61m-16 0c-2-8 3-14 8-18C43 23 58 39 56 48c16 6 7 30-12 26-8 1-16-3-16-13ZM263 85V49m-18 11c-3-14 2-15 8-21 5-20 22-13 23 6 15 15 2 26-13 25-8 0-17-1-18-10ZM44 65l-8-8m8 4 7-9m212 6 9-10m-9 14-9-11"
-      />
-      <path d="M75 85V43h160v42m-154 0V48h148v37M68 43h174l-5-6H73l-5 6zm14-6 16-9 17 9m80 0 17-9 16 9M90 85V66a9 9 0 0 1 18 0v19m94 0V66a9 9 0 0 1 18 0v19" />
-      <path fill="var(--paper)" d="M116 85V32h78v53h-13V66a26 26 0 0 0-52 0v19h-13z" />
-      <path d="M120 85V35h70v50m-66 0V65a31 31 0 0 1 62 0v20M111 32h88l-4-6h-80zm5-6V16h78v10m-84-10 45-13 45 13h-90zm17-4h56m-38 8h20m-36 0h6m40 0h6M70 85h63m44 0h63m-130-4h21m48 0h20M90 52h18m94 0h18" />
     </svg>
   )
 }
@@ -1238,7 +1219,7 @@ function Panel({ t }: { t: (key: string) => string }) {
               北京时间
             </span>
           </div>
-          <Gate />
+          <img className="ot-gate" src={gate} alt="" width={520} height={186} />
           <div className="ot-row ot-account">
             <button
               className="ot-text"

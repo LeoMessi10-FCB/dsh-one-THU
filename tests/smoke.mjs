@@ -117,6 +117,16 @@ try {
     if (chat) await chat.exercise(page)
     await button('清华校园').click()
     await page.locator('.ot-panel').waitFor()
+    const gate = page.locator('header img.ot-gate')
+    const gateCenter = () =>
+      gate.evaluate(async (image) => {
+        await image.decode()
+        const rect = image.getBoundingClientRect()
+        return rect.left + rect.width / 2
+      })
+    const initialCenter = await gateCenter()
+    const header = await page.locator('.ot-panel header').boundingBox()
+    assert.ok(Math.abs(initialCenter - header.x - header.width / 2) < 1, 'gate centered on desktop')
     console.log('Panel initial DOM nodes', await page.locator('.ot-panel *').count())
     if (chat && pingpong) {
       await button('体育场馆').click()
@@ -692,6 +702,7 @@ try {
       await page.getByText('程序设计 · 第四次作业').waitFor()
       await page.getByText('七天内待交或待核对 1 项').waitFor()
     }
+    assert.ok(Math.abs((await gateCenter()) - initialCenter) < 1, 'gate stays centered after login')
     await page.screenshot({ path: '.smoke/agenda.png' })
     // Supplemental dates should survive the round trip through the personal agenda.
     await button('周历校历').click()
@@ -766,6 +777,9 @@ try {
     await page.setViewportSize({ width: 390, height: 810 })
     await delay(500)
     await page.screenshot({ path: '.smoke/mobile.png' })
+    const mobileGate = await gate.boundingBox()
+    const account = await page.locator('header .ot-account').boundingBox()
+    assert.ok(mobileGate.width > 120 && mobileGate.y + mobileGate.height <= account.y)
     await page.locator('.ot-panel').waitFor()
     assert.ok(await page.locator('.ot-panel').evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
     await button('退出').click()

@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     viewBox="0 0 520 186" width="520" height="186" color="#794698"
+     fill="none" stroke="currentColor" stroke-width="2.15" stroke-linejoin="round" stroke-linecap="round">
+  <title>清华大学二校门</title>
+  <style>
+    .fine { stroke-width: 1.22 }
+    .stone { fill: currentColor; fill-opacity: .12 }
+    .ink { stroke: none; fill: currentColor }
+    @media (prefers-color-scheme: dark) { svg { color: #c8a4e4 } }
+    @media (max-width: 178px) {
+      svg { stroke-width: 3.35 }
+      .fine { display: none }
+      .grove { opacity: .64 }
+    }
+  </style>
+  <defs>
+    <!-- Paired stone columns in front of the recessed brickwork. -->
+    <g id="column">
+      <path fill="currentColor" fill-opacity=".04" d="M-6 55H6v3l-2 4 1 71 1 3H-6l1-3 1-71-2-4Z"/>
+      <path class="ink" opacity=".22" d="M1.5 63H4l1 70H3zM-5 58H5l-1 4h-8z"/>
+      <path d="M-5 62H5M-5 133H5" stroke-width="1.8"/>
+    </g>
+    <g id="wing">
+      <!-- Parapet, projecting cornice and cap. -->
+      <path d="M190 33q7-3 7-16h4m0 14V10h19v21"/>
+      <path class="stone" d="M201 17h7m5 0h7m-23 14v-4h23v4"/>
+      <path class="fine" d="M209 11v13m3-13v13"/>
+      <circle cx="210.5" cy="18" r="2.25" stroke-width="1.4"/>
+      <path class="stone" d="M182 36h8v-4h39l-4 10h-31l-1-2h-8z"/>
+      <path class="ink" opacity=".38" d="M185 38h7l1 2h33l-2 5h-30l-2-3h-4Z"/>
+      <path class="fine" d="M192 36h35m-3 6-2 3h-25l-2-3"/>
+      <!-- Low side gate with a volute, radiating joints and rusticated pier. -->
+      <path d="M149 101h43m-43 0h-3v5h46m-29-5V87c20 0 25-12 25-29h5"/>
+      <path d="M163 89h-6c-11 0-11 12-1 12 9 0 9-10 1-9-5 0-5 6 0 5l1-1" stroke-width="1.9"/>
+      <path class="fine" d="M178 84l14 14m-10-17 10 11m-29-4v12m-1 9h30"/>
+      <path class="stone" d="M149 106h13v50h-13zM145 168v-9l4-4h15l2 4v9z"/>
+      <path d="M147 117h17m-15 39h15m5 12v-38a9.5 9.5 0 0 1 19 0v38"/>
+      <path class="fine" d="M147 160h18m-16-12h13m-13-8h13m-13-8h13m-13-8h13m-10-14q3 7 7 0m2 20h7m-7 8h7m-7 8h7m-7 8h7m-7-38h3l7 8m3-15 2 11m7-11-2 11m5 4 6-7"/>
+      <path class="ink" opacity=".32" d="M148 106h45v4h-45zm14 11h-13v6h13zm-7 40h9l2 3v8h-9v-8zM186 126l4 3v37h-4z"/>
+      <!-- Main piers. The two shafts share a plinth but have distinct capitals. -->
+      <path class="ink" opacity=".33" d="M192 43h36v123h-6V57h-25v109h-5zm15 14h5v79h-5z"/>
+      <path d="M192 42v113l-2 5v8m38-126v112"/>
+      <path class="fine" d="M193 48h34m-34 23h5m-5 10h5m-5 10h5m-5 10h5m-5 10h5m-5 10h5m-5 10h5m23-60h7m-7 10h7m-7 10h7m-7 10h7m-7 10h7m-7 10h7m-7 10h7"/>
+      <path class="stone" d="M194 51h31v5h-31z"/>
+      <use xlink:href="#column" x="203"/>
+      <use xlink:href="#column" x="216"/>
+      <path class="stone" d="M194 168v-31h31v31m0-14h5l2 5v9"/>
+      <path d="M194 157h31m-31-15h31m-15-5v5" stroke-width="1.8"/>
+      <path class="fine" d="M199 153v-7h21v7"/>
+      <path class="ink" opacity=".19" d="M194 157h31v11h-31zm26-15h5v15h-5z"/>
+    </g>
+    <!-- The plaque reads right to left. The characters are drawn as strokes, independent of installed fonts. -->
+    <g id="name" stroke-width="1.55">
+      <path d="M235 49l.5 12.6M235 49l11.5-.8.8.7-.6 13-1.2-.8-9.8.4"/>
+      <path stroke-width="1.15" d="M238 51.2l5.4-.5m-3-1.1.2 3m-3.7.5 8.2-.6m-6.8 1.8 5.1-.3-.3 1.7-4.5.4-.3-1.8m2.6 2-3.8 3m3-2.6-.3 3.4 1.6-.8m0-2 3.7 2.4m-.4-3.6-1.6 1.2"/>
+      <path d="M254.5 50.6l11-1.1m-8.4-1.2.8 3.1m5.3-3.7-1.2 3.6M255 53.4l10-1.2M253.4 56.4l13.2-1.5M255 59.2l10.3-1.3m-8.3-4 .5 4.7m6-5.4-.5 4.8M260 53.3v9"/>
+      <path d="M273 49.5l1.5 1.4m-2.1 2.5 1.3.8m-.7 5 1 1.5 2.1-6m1.3-4.1 7.4-.9m-6.5 2.8 5.6-.6m-7.3 3 9.1-1.2m-5-5.8.3 6m-3.2 7.9.4-5.1 5.6-.7-.2 6-1.7-.8"/>
+      <path stroke-width="1" d="M278.5 58.6l4.6-.5m-4.6 2.2 4.6-.5"/>
+    </g>
+    <!-- Different silhouettes keep the trees framing the symmetrical facade. -->
+    <g id="cedar">
+      <path class="ink" opacity=".38" d="M2 0Q2 10 9 13L6 14l6 4-8-1q6 7 16 9l-4 1 8 3q-8 2-20-3l3 5 9 3 2 3 7 1-2 2 11 2q-7 3-13 1l1 2Q8 44 2 38l5 9 10 3 1 2 12 1 2 3 7 1-8 3 3 1Q14 62 3 53l4 7 10 4 9-1 4 4 11 1-4 2 8 2-14 3 1 2Q12 75 3 68l6 9 9 3 5-2 3 3 12-1-3 3 12 1q-3 4-14 5l2 2Q14 91 2 82l-2 27h-3l2-31q-9 8-21 8l2 2q-15 0-24-4l14-1-6-3 14-1-2-2 11-1 10-7 2-6q-7 7-18 7l2 2q-17 0-24-4l11-1-4-2 12-2-3-2 9-1 11-5 4-9q-10 10-17 10l1-2q-7 3-16 1l8-3-5-1 12-3-2-2 6-1 12-9 1-7q-6 8-14 9l1-2-12 2 8-5-4-1 11-3 9-6 2-6q-6 5-16 5l8-4-3-1 6-2Z"/>
+      <path class="ink" opacity=".87" d="M-3 110Q-2 69 1 17L1 110ZM0 76q-12 9-33 9 18 2 33-6 15 10 36 8-22-1-36-11ZM0 58Q-10 67-31 68q20 1 31-7 11 10 31 12Q16 70 0 58ZM0 42q-7 9-22 12 13-1 22-9 11 12 29 12Q12 54 0 42Z"/>
+      <path class="fine" opacity=".63" d="M-38 90q10 3 22 0m19-12 7 7m-29-3 6-7m21-8 6 7m6-2 6-3m-36-6-8 2M0 32q-8 9-17 10M0 30q8 11 21 12m-2 6 5 1m-9-16 5 1m-49 26 5-1m55 5 8-2"/>
+    </g>
+    <path id="poplar" d="M-1 110V87q-9-1-10-10l-2 2-1-9-2 1 1-12-2 2 3-15-2 2 5-12-2 2 4-12-2 1 6-14-1 1L1 0l5 18 1-3 1 14 2-3 1 12 2-2v11l2-3-1 12 3-1-2 12 2-2q-1 12-5 15v-3Q9 86 2 88v22Z"/>
+    <path id="shrub" d="M0 0c0-5 5-11 12-10q-2-7 7-8 1-5 7-4 1-8 8-6 4-8 12-4 5-5 9 3 9-3 11 5 8-2 10 5 6-4 9 3 11-1 12 8l5 8Z"/>
+  </defs>
+  <g class="grove">
+    <g class="ink" opacity=".105">
+      <use xlink:href="#poplar" transform="translate(115 39) scale(1.05 1.15)"/>
+      <use xlink:href="#poplar" transform="translate(133 75) scale(.64 .8)"/>
+      <use xlink:href="#poplar" transform="translate(44 88) scale(.8 .7)"/>
+      <use xlink:href="#poplar" transform="translate(396 65) scale(1.1 .93)"/>
+      <use xlink:href="#poplar" transform="translate(447 62) scale(.8 .94)"/>
+      <use xlink:href="#shrub" transform="translate(22 164) scale(1.2 1.45)"/>
+      <use xlink:href="#shrub" transform="translate(381 163) scale(1.15 1.15)"/>
+    </g>
+    <use xlink:href="#cedar" transform="translate(78 35) scale(1.07 1.18)" opacity=".87"/>
+    <use xlink:href="#cedar" transform="translate(464 81) scale(-.8 .77)" opacity=".66"/>
+    <use xlink:href="#cedar" transform="translate(401 92) scale(-.59 .65)" opacity=".55"/>
+    <use xlink:href="#poplar" class="ink" transform="translate(425 25) scale(1.05 1.27)" opacity=".25"/>
+    <path class="ink" opacity=".42" d="M423 165q0-64 3-102l.3 43q5-6 10-24-1 14-10 28v13q-8-4-13-23 8 16 13 19v46ZM113 157l3-77v52q5-6 9-18-3 16-9 22v21Z"/>
+    <path class="fine" opacity=".35" d="M418 68q3 16 7 21m-11 4 3 6m21 6q-3 15-12 24m4-66-4 13M108 98q2 14 7 18"/>
+    <g class="ink" opacity=".24">
+      <use xlink:href="#shrub" transform="translate(50 166) scale(.92 .6)"/>
+      <use xlink:href="#shrub" transform="translate(378 166) scale(.75 .78)"/>
+    </g>
+    <path class="fine" opacity=".56" d="M13 164h31m-21-6h9m1-3h16m74-1h21m233 4h14m72 0h33m-14 6h26M39 168h111m222 0h106"/>
+  </g>
+  <!-- Arch and stepped roof, with an open centre. -->
+  <path class="stone" d="M220 32V17h21v-4h11v-3h16v3h11v4h21v15h-9v3h-62v-3z"/>
+  <path d="M220 21h80m-71 14h62l3 9h-68z" />
+  <path class="ink" opacity=".28" d="M229 35h62l1 5h-64zm-1 7h64v4h-64z"/>
+  <path class="fine" d="M231 40h58M221 29h78M249 14h22"/>
+  <path d="M228 45h64v20h-64z"/>
+  <use xlink:href="#name"/>
+  <path class="fine" opacity=".5" d="M250 48v14m20-14v14M231 50v6m0 2v2m58-10v7"/>
+  <path class="stone" d="M228 101a32 32 0 0 1 27.7-31.7l1.3 5a27 27 0 0 0-24 26.7zM292 101a32 32 0 0 0-27.7-31.7l-1.3 5a27 27 0 0 1 24 26.7z"/>
+  <path d="M233 101v67M287 101v67M228 102h6v4h-6M292 102h-6v4h6"/>
+  <path class="fine" d="M231 81V69h13m32 0h13v12M230.5 99A30 30 0 0 1 256 71.5M289.5 99A30 30 0 0 0 264 71.5"/>
+  <path class="stone" d="M255 66h10l-2 9h-6z" stroke-width="1.7"/>
+  <path class="fine" d="M258 69q2 3 4 0"/>
+  <use xlink:href="#wing"/>
+  <use xlink:href="#wing" transform="translate(520) scale(-1 1)"/>
+  <!-- Narrow, broken strokes ground the gate without closing the doorways. -->
+  <path d="M139 168h32m15 0h49m50 0h49m15 0h32"/>
+  <path class="fine" opacity=".46" d="M73 174h72m8 0h58m7 0h27m-78 5h26m39-11h56m-82 11h39m11-5h64m7 0h71m8 0h34m-140 5h50"/>
+</svg>

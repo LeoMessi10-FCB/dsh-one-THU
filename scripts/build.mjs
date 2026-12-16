@@ -23,7 +23,7 @@ await build({
   ...options,
   format: 'cjs',
   external: ['react'],
-  loader: { '.css': 'text' },
+  loader: { '.css': 'text', '.svg': 'dataurl' },
   banner: {
     js:
       'window.__ModuleLoader__.load({id:' +
