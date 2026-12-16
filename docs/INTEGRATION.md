@@ -36,7 +36,7 @@ Host 注入 `connection`、`tools`、`approval`。客户端使用宿主的 React
 | `status` | 处理方式 |
 | --- | --- |
 | `ok` | 调用正常返回。是否登录看 `connected`，数据范围看来源、分页和提示 |
-| `partial` | 保留已取得的数据。查 `failures`、`incompleteSources`、`notes` 或操作回执，不能推断未读部分为空 |
+| `partial` | 保留已取得的数据。查 `failures`、`incompleteSources`、`notes`、`note`、`message` 或操作回执，不能推断未读部分为空 |
 | `verification`、`closed` | 本人仍需验证或业务未开放。成功打开窗口不代表通过验证 |
 | `denied`、`stopped`、`uncertain` | 本次未获批准、操作停止或结果未知。结果未知应查校方记录，禁止自动重试 |
 | `opened` | 只打开或定位校方页面，后续人工操作以官网记录为准 |
@@ -45,6 +45,8 @@ Host 注入 `connection`、`tools`、`approval`。客户端使用宿主的 React
 DSH 在工具异常文本前添加 `Error: `。读取时先检查宿主错误标志，再去掉开头的这个前缀并解析 JSON。宿主自身的中断或拒绝可能只有原始错误，须保留。插件的 `kind` 区分 `input` 参数错误、`unverified` 未识别列表、`portal` 门户登录、`verification` 业务验证、`closed` 业务未开放、`network`、`timeout`、`response` 和 `other`。错误不返回空列表。
 
 ### `one_thu_search`
+
+体育、研讨间、教评、学期计划和日程等读取不完整时，`incompleteSources` 列出未完整核实的来源。综合查询合并来源，并保留 `failures` 里的单项异常。同一场馆、模式、球台和起止时间出现互相冲突的可订状态时，排除该场次并标记部分结果。打开官网前也会检查同一场次的所有匹配记录。研讨间提交前须核对最新房间的业务类别、可执行操作和时段。
 
 必填 `area` 和 `action`。登录和状态为全局操作，约定使用 `area=course`。日期为北京时间 `YYYY-MM-DD`。
 

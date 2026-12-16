@@ -249,7 +249,9 @@ export function project(request: Query, data: any): Search {
     const parseTime = parseRepeated(time),
       parseLabel = parseRepeated(label),
       parseId = parseRepeated(safeId)
-    const seen = new Map<string, string | undefined>()
+    // A blocked slot stays blocked, independent of which page supplied the conflicting copy.
+    const seen = new Map<string, Option | null>()
+    let contradictory = false
     const identities = new Map<string, string>()
     // All rows refer to a single Beijing day. Comparing canonical HH:mm
     // also handles future and past dates without parsing each boundary.
@@ -285,13 +287,20 @@ export function project(request: Query, data: any): Search {
         if (!grid.periods.includes(period)) grid.periods.push(period)
         grids.set(group, grid)
       }
-      if (slot.blocked || start >= end || request.date + 'T' + end <= now) continue
+      if (start >= end || request.date + 'T' + end <= now) continue
+      // Anonymous capacity rows may describe different places in the same time window.
+      if (slot.blocked && !court && !target.siteId && !target.sessionId) continue
       const key = [id, mode, court, start, end].join('\0')
-      if (seen.has(key)) {
-        check(seen.get(key) === target.sessionId, '同一场地时段对应多条场次，请在校方页面核对。')
+      const previous = seen.get(key)
+      if (slot.blocked || previous === null) {
+        if (previous !== undefined && Boolean(slot.blocked) !== (previous === null)) contradictory = true
+        seen.set(key, null)
         continue
       }
-      seen.set(key, target.sessionId)
+      if (previous) {
+        check(previous.target?.sessionId === target.sessionId, '同一场地时段对应多条场次，请在校方页面核对。')
+        continue
+      }
       const started = request.date + 'T' + start <= now
       const info = [
         mode,
@@ -300,7 +309,7 @@ export function project(request: Query, data: any): Search {
       ]
         .filter(Boolean)
         .join(' · ')
-      options.push({
+      seen.set(key, {
         id,
         target,
         row: {
@@ -317,6 +326,7 @@ export function project(request: Query, data: any): Search {
         },
       })
     }
+    for (const option of seen.values()) if (option) options.push(option)
     // Rank each distinct court once for repeated periods. Equal labels keep their source order.
     const ranks = new Map<string, number>()
     if (identities.size && identities.size < options.length) {
@@ -357,11 +367,15 @@ export function project(request: Query, data: any): Search {
         .slice(0, 4)
       message =
         (missing.length ? missing.join('、') + ' 未能完整加载。' : '部分场馆查询失败。') + '结果可能不完整。'
-    } else if (!options.length && !data.partial)
+    } else if (!options.length && !data.partial && !contradictory)
       message =
         request.court || request.start
           ? '未查到匹配该场号和时间的可选场次，请检查筛选条件。'
           : '所查日期暂无可预约时段。'
+    if (contradictory) {
+      context.incompleteSources = [titles.sport]
+      message = (message ?? '') + '已排除校方可订状态冲突的场次，请到官网核对。'
+    }
     if (data.webOnly) message = (message ?? '') + '仅列校方页面的普通时段，抽签请查看「抽签记录」。'
   } else if (request.area === 'seat') {
     context.date = request.date
@@ -521,6 +535,8 @@ export class Reservations {
       const match = fresh.options?.find(
         (live) =>
           live.id === option.id &&
+          live.sysKind === option.sysKind &&
+          live.row.actions.includes('reserve') &&
           live.row.title === option.row.title &&
           live.row.detail === option.row.detail &&
           live.row.start! <= change.start! &&

@@ -213,6 +213,7 @@ test('web sports walks multiple venues and delayed days, switches between orders
     ['甲馆羽毛球', '乙馆羽毛球'],
   )
   assert.ok(first.rows.every((r) => r.detail.startsWith(date)))
+  assert.equal(first.incompleteSources, undefined, 'anonymous places can have different availability')
   const mine = await read({ area: 'sport', action: 'mine' })
   assert.deepEqual(mine.rows[0].actions, [])
   assert.match(mine.message, /仅显示一页/)
@@ -479,6 +480,24 @@ test('sports projection validates repeated fields and refuses ambiguous online s
   }
   const project = (...available) => lib.project(query, { available })
   assert.equal(project(slot, { ...slot }).options.length, 1)
+  const blocked = { ...slot, blocked: true }
+  for (const rows of [
+    [slot, blocked],
+    [blocked, slot],
+    [slot, blocked, slot],
+  ]) {
+    const conflict = project(...rows)
+    assert.equal(conflict.options.length, 0)
+    assert.deepEqual(conflict.incompleteSources, ['体育场馆'])
+    assert.match(conflict.message, /可订状态冲突/)
+    assert.doesNotMatch(conflict.message, /暂无可预约/)
+    const other = project(...rows, { ...slot, mode: '散客', sessionId: 'another' })
+    assert.deepEqual(
+      other.options.map((o) => o.row.mode),
+      ['散客'],
+    )
+  }
+  assert.equal(project(blocked, blocked).incompleteSources, undefined)
   assert.throws(() => project(slot, { ...slot, sessionId: 'b' }), /多条场次/)
   assert.throws(() => project(slot, { ...slot, siteId: 'table2' }), /同名场地/)
   for (const invalid of [

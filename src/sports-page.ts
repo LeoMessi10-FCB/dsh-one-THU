@@ -539,18 +539,22 @@ export async function openSport(
   const choices = await options(page, title, operationSignal)
   check(choices.includes(title), wrongScene)
   const latest = await slots(page, title, date, operationSignal, id)
+  const identified = expected?.court || expected?.siteId || expected?.sessionId
+  const matching = latest.items.filter(
+    (t) =>
+      (identified || !t.blocked) &&
+      t.beginTime?.slice(0, 5) === start &&
+      t.endTime?.slice(0, 5) === end &&
+      (!expected || (t.court?.trim() === expected.court && (!expected.mode || t.mode === expected.mode))),
+  )
   check(
     Date.parse(date + 'T' + end + ':00+08:00') > Date.now() &&
-      latest.items.some(
+      matching.length > 0 &&
+      matching.every(
         (t) =>
           !t.blocked &&
-          t.beginTime?.slice(0, 5) === start &&
-          t.endTime?.slice(0, 5) === end &&
-          (!expected ||
-            (t.court?.trim() === expected.court &&
-              (!expected.mode || t.mode === expected.mode) &&
-              (!expected.siteId || String(t.siteId) === expected.siteId) &&
-              (!expected.sessionId || String(t.sessionId) === expected.sessionId))),
+          (!expected?.siteId || String(t.siteId) === expected.siteId) &&
+          (!expected?.sessionId || String(t.sessionId) === expected.sessionId),
       ),
     '该场地或时段的余量已变化，请重新查询。',
   )

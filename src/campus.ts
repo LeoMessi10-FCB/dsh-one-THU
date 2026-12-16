@@ -176,8 +176,10 @@ export class Campus {
         }
         const notice = '未明确标记已交的作业会显示为待核对，请在课程页面确认。'
         if (source === 'rain') {
-          if (data.incompleteStatus || assignments.some((row) => row.status === '状态待核对'))
+          if (data.incompleteStatus || assignments.some((row) => row.status === '状态待核对')) {
+            markIncomplete(result, '雨课堂')
             notes.push('雨课堂部分提交状态无法核实，请在课程页面确认。')
+          }
         } else if (!notes.includes(notice)) notes.push(notice)
         return due(assignments, source === 'rain' ? '雨课堂' : 'OJ')
       }

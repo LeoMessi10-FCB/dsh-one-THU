@@ -67,6 +67,8 @@ async function readIndex(signal: AbortSignal) {
   }
   check(byName.size, '社区未返回评分索引。')
   signal.throwIfAborted()
+  // Trim the spare capacity of buckets grown by push before retaining them for 15 minutes.
+  for (const [name, rows] of byName) if (rows.length > 1) byName.set(name, rows.slice())
   saved = { until: Date.now() + 900000, byName }
   return byName
 }

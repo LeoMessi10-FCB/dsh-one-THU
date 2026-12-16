@@ -357,6 +357,15 @@ Portal.prototype.json=async function(site,path,signal,options={}){
         await reply.waitFor({ timeout: 60000 })
         assert.match(await reply.innerText(), /已核对/)
         const summaries = page.locator('.ot-tool-call > summary')
+        // The reply streams before DSH closes the turn and applies its disclosure policy.
+        const completed = page.locator('button[data-turn-process][aria-expanded]')
+        await completed.waitFor()
+        if ((await completed.getAttribute('aria-expanded')) === 'false') await completed.click()
+        // The host can also group multiple reads under a second disclosure.
+        const group = page.locator('button[data-process-activity]')
+        await group.or(summaries).filter({ visible: true }).first().waitFor()
+        for (const toggle of await group.all())
+          if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click()
         for (const label of ['one_thu_search space/search', 'one_thu_campus plan'])
           await summaries
             .filter({ hasText: '清华校园 · ' + label + ' · 已返回' })

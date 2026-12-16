@@ -192,6 +192,7 @@ test('Rain assignments use individual completion and grading evidence without ex
     [false, false, true, true, false, false, true, false],
   )
   assert.doesNotMatch(JSON.stringify(result), /private|my_score|0\.00|leaf_type_id|submit_time/)
+  assert.deepEqual(result.incompleteSources, ['雨课堂'])
 })
 test('Rain exams use the cover, preserve incomplete attempts and keep completed work outside agenda', async () => {
   const { campus, paths } = rainFixture(

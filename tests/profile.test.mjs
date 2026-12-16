@@ -317,7 +317,10 @@ async function externalFixture(t) {
       }
       if (url.hostname === 'zhjw.cic.tsinghua.edu.cn') {
         if (req.isNavigationRequest()) return html('教务')
-        return route.fulfill({ body: 'm([{"kcm":"calculus","nq":"20261215","kssj":"08:00"}])' })
+        const start = url.searchParams.get('p_start_date')
+        assert.match(start, /^\d{8}$/)
+        const rows = [{ kcm: 'calculus', nq: start, kssj: '08:00' }]
+        return route.fulfill({ body: 'm(' + JSON.stringify(rows) + ')' })
       }
       if (url.hostname === 'learn.tsinghua.edu.cn') {
         if (learnLogin)
@@ -490,6 +493,7 @@ test('background agenda surfaces Learn SSO, then retains the successful schedule
   assert.equal(r.status, 200)
   const result = await r.json()
   assert.equal(result.entries[0].title, 'calculus')
+  assert.equal(result.entries[0].time.slice(0, 10), lib.beijing())
   assert.match(result.notes.join(' '), /网络学堂需要确认身份/)
   assert.equal(new URL((await p.tabs.get('learn')).url()).hostname, 'id.tsinghua.edu.cn')
   assert.equal((await p.tabs.get('rain')).url(), lib.sites.rain)

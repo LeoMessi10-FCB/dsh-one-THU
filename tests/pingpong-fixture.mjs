@@ -92,6 +92,10 @@ export async function pingpong(ctx, day, demo = false, calendar = []) {
           ],
         }
       })
+      if (second && audit.conflict) {
+        const sessions = records.at(-1).sessionVo
+        sessions.push({ ...sessions.at(-1), reserveStatus: { reserveStatus: 'N' } })
+      }
       return route.fulfill({ json: { code: 0, data: { total: 16, records } } })
     }
     return route.abort()

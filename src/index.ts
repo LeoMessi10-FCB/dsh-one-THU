@@ -56,10 +56,8 @@ function readStatus(result: unknown) {
   if (!result || typeof result !== 'object') return 'ok'
   if ('serviceState' in result && result.serviceState === '待本人验证') return 'verification'
   if ('serviceState' in result && result.serviceState === '未开放') return 'closed'
-  if ('failures' in result && Array.isArray(result.failures) && result.failures.length) return 'partial'
-  return 'incompleteSources' in result &&
-    Array.isArray(result.incompleteSources) &&
-    result.incompleteSources.length
+  const { failures, incompleteSources } = result as { failures?: unknown; incompleteSources?: unknown }
+  return [failures, incompleteSources].some((items) => Array.isArray(items) && items.length)
     ? 'partial'
     : 'ok'
 }

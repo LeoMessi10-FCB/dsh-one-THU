@@ -35,6 +35,7 @@ test('availability subtracts adjacent or overlapping occupied slots, preserving 
 })
 test('library room rechecks availability and exact members before a single submission', async () => {
   const writes = []
+  let kindClass = 4
   const room = {
     devId: 42,
     devName: 'A',
@@ -46,7 +47,7 @@ test('library room rechecks availability and exact members before a single submi
   const board = boardFor({
     async json(site, path, s, options) {
       assert.equal(site, 'space')
-      if (path.endsWith('roomMenu')) return success([{ kindId: 1, kindName: '研讨间', kindClass: 4 }])
+      if (path.endsWith('roomMenu')) return success([{ kindId: 1, kindName: '研讨间', kindClass }])
       if (path.includes('/reserve?')) return success([room])
       if (path.includes('/auth/userInfo')) return success({ accNo: 12 })
       if (path.includes('/account/getMembers')) return success([{ studentId: '12345', accNo: 34 }])
@@ -63,6 +64,15 @@ test('library room rechecks availability and exact members before a single submi
   assert.equal((await confirm(board, p)).completed.length, 1)
   assert.deepEqual(writes[0].resvMember, ['12', '34'])
   assert.equal(writes[0].sysKind, 4)
+  const [sameLabel] = await read(board, 'space', 'search')
+  const approved = await plan(board, sameLabel.ref, 'reserve', change)
+  kindClass = 7
+  const changed = await confirm(board, approved)
+  assert.deepEqual(changed.completed, [])
+  assert.match(changed.lines.join(), /已变化/)
+  assert.equal(writes.length, 1)
+  await assert.rejects(confirm(board, approved), /已使用或过期/)
+  kindClass = 4
   const [next] = await read(board, 'space', 'search')
   const p2 = await plan(board, next.ref, 'reserve', change)
   room.resvInfo.push({ startTime: timestamp('09:30'), endTime: timestamp('10:00') })

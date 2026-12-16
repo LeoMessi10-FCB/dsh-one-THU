@@ -59,6 +59,19 @@ test('one_thu_search survives failed initial read and delayed hover, retains the
   audit.swapped = true
   assert.equal((await confirm(await prepare(selected.rows[0].ref))).completed.length, 0)
   audit.swapped = false
+  const preview = await prepare((await run()).rows.at(-1).ref)
+  audit.conflict = true
+  const stopped = await confirm(preview)
+  assert.equal(stopped.completed.length, 0)
+  assert.match(stopped.lines.join(), /已变化/)
+  const conflict = await run()
+  assert.equal(conflict.status, 'partial')
+  assert.deepEqual(
+    conflict.rows.map((r) => r.court),
+    ['乒2'],
+  )
+  assert.deepEqual(conflict.summary[0].times[0].courts, ['乒2'])
+  audit.conflict = false
   const all = await read()
   assert.equal(all.grids[0].courts.length, 16)
   const opened = await confirm(await prepare(all.rows.at(-1).ref))
