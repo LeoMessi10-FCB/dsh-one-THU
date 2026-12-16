@@ -5,32 +5,42 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { lib } from './runtime.mjs'
 const date = lib.beijing(1)
 const signal = new AbortController().signal
-const ms = (n) => Math.round(n * 100) / 100
-async function sample(name, task, rounds = 15) {
+const ms = (n) => Math.round(n * 10000) / 10000
+async function sample(name, task, rounds = 15, batch = 1) {
   for (let i = 0; i < 3; i++) await task()
   global.gc()
+  let peakHeap = 0,
+    peakRss = 0
   const times = [],
     cpu = process.cpuUsage()
   let result
   for (let i = 0; i < rounds; i++) {
     const before = performance.now()
-    result = await task()
-    times.push(performance.now() - before)
+    for (let call = 0; call < batch; call++) result = await task()
+    times.push((performance.now() - before) / batch)
+    const memory = process.memoryUsage()
+    peakHeap = Math.max(peakHeap, memory.heapUsed)
+    peakRss = Math.max(peakRss, memory.rss)
   }
   const { user, system } = process.cpuUsage(cpu)
+  global.gc()
   times.sort((a, b) => a - b)
   console.log(
     JSON.stringify({
       name,
       rounds,
+      batch,
+      peakHeap,
+      peakRss,
+      retainedHeap: process.memoryUsage().heapUsed,
       p50: ms(times[Math.floor(rounds / 2)]),
       p95: ms(times[Math.ceil(rounds * 0.95) - 1]),
-      cpuMs: ms((user + system) / 1000 / rounds),
+      cpuMs: ms((user + system) / 1000 / rounds / batch),
       ...result,
     }),
   )
 }
-function sports(venues, count, periods, withSchedule = false) {
+function sports(venues, count, periods, withSchedule = false, panel = false) {
   const available = Array.from({ length: venues * count * periods }, (_, i) => {
     const venue = Math.floor(i / (count * periods)),
       court = Math.floor(i / periods) % count
@@ -60,6 +70,26 @@ function sports(venues, count, periods, withSchedule = false) {
     name: '演示课' + i,
     spans: [{ day, begin: 480 + (i % 10) * 60, end: 530 + (i % 10) * 60 }],
   }))
+  if (panel) {
+    const portal = { status: async () => ({ connected: true }) }
+    const board = new lib.Board({ portal }, { query: async () => lib.project(q, { available }) })
+    board.schedules.set(agent, { semester: '2026-2027-1', courses: lessons, expires: Date.now() + 600000 })
+    return {
+      async read() {
+        const page = await board.read(agent, q, signal)
+        assert.equal(page.rows.length, available.length)
+        assert.ok(page.rows.every((row) => row.info.includes('演示课')))
+        assert.equal(board.refs.size, 5000)
+        return { slots: page.rows.length, refs: board.refs.size }
+      },
+      async status() {
+        const state = await board.read(agent, { area: 'course', action: 'status' }, signal)
+        assert.ok(state.connected)
+        return { refs: board.refs.size }
+      },
+      warm: () => board.read(agent, q, signal),
+    }
+  }
   return async () => {
     const board = new lib.Board({}, { query: async () => lib.project(q, { available }) })
     if (withSchedule)
@@ -102,6 +132,10 @@ console.log(JSON.stringify({ node: process.version, sizes }))
 await sample('small', sports(1, 16, 5))
 await sample('large', sports(4, 64, 10))
 await sample('summaryWithTimetable', sports(4, 64, 10, true), 25)
+const panel = sports(4, 64, 10, false, true)
+await panel.warm()
+await sample('panel', panel.read)
+await sample('status', panel.status, 25, 50)
 const courses = Array.from({ length: 12 }, (_, i) => ({ id: 'c' + i, name: '课程' + i }))
 await sample(
   'agenda',

@@ -13,6 +13,31 @@ const confirm = (board, p) => board.confirm(owner, p.ticket, signal)
 const read = async (board, area, action, opts = {}) =>
   (await board.read(owner, { area, action, date, ...opts }, signal)).rows
 const boardFor = (portal) => new Board({}, new Reservations(portal))
+test('venue occupancy uses Beijing time and rejects invalid dates in any machine timezone', () => {
+  const previous = process.env.TZ
+  try {
+    process.env.TZ = 'UTC'
+    const windows = [['08:00:00', '12:00']]
+    for (const start of [
+      date + ' 09:00:00',
+      date + 'T09:00+08:00',
+      date + 'T01:00:00Z',
+      timestamp('09:00') / 1000,
+    ]) {
+      assert.deepEqual(vacancy(date, windows, [{ start, end: timestamp('10:00') }]), [
+        ['08:00', '09:00'],
+        ['10:00', '12:00'],
+      ])
+    }
+    for (const start of ['2026-02-30 09:00', date + ' 24:30', null, [timestamp('09:00')]]) {
+      assert.throws(() => vacancy(date, windows, [{ start, end: timestamp('10:00') }]), /无法确认记录时间/)
+    }
+  } finally {
+    if (previous === undefined) delete process.env.TZ
+    else process.env.TZ = previous
+  }
+})
+
 test('availability subtracts adjacent or overlapping occupied slots, preserving separate windows', () => {
   const ranges = vacancy(
     date,

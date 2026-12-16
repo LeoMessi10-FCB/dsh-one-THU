@@ -1,13 +1,13 @@
 import { z } from 'zod'
 import { beijing, markIncomplete, type CampusEntry, type CampusResult } from './shared.ts'
-import { recordsSchema as list, check, day, semester, LoginRequired, message } from './input.ts'
+import { recordsSchema, check, day, semester, LoginRequired, message } from './input.ts'
 import {
   combineTerms,
   eventsBetween,
   milestoneDate,
   officialCalendar,
   schoolWeek,
-  shiftDate as shift,
+  shiftDate,
   termEvents,
   weekCount,
   type Term,
@@ -63,7 +63,7 @@ const text = (x: unknown) =>
         .trim()
     : ''
 const join = (...parts: unknown[]) => parts.map(text).filter(Boolean).join(' · ')
-const rows = (x: any) => list.parse(x.rows)
+const rows = (x: any) => recordsSchema.parse(x.rows)
 const minutes = (x: unknown) => text(x).replace('T', ' ').slice(0, 16)
 const due = (items: Record<string, any>[], source: string): CampusEntry[] =>
   items.map((r) => ({
@@ -96,7 +96,7 @@ function calendarResult(request: CampusQuery, extra?: Term[]): CampusResult {
     check(term, '没有该学期的校历，请核对学期，或同步网络学堂已公布的学期。')
     const week = request.week ?? 1
     check(week <= weekCount(term), '所选学期共 ' + weekCount(term) + ' 周，请核对周次。')
-    date = shift(term.first, 7 * (week - 1))
+    date = shiftDate(term.first, 7 * (week - 1))
   }
   const calendar = schoolWeek(date, terms)
   const { term, monday, sunday, breakName } = calendar
@@ -105,7 +105,7 @@ function calendarResult(request: CampusQuery, extra?: Term[]): CampusResult {
   const events = wholeTerm ? termEvents(term) : eventsBetween(monday, sunday)
   if (!wholeTerm && !request.week && (term?.source === '清华校历' || breakName))
     events.push(
-      ...eventsBetween(shift(to, 1), shift(to, 90))
+      ...eventsBetween(shiftDate(to, 1), shiftDate(to, 90))
         .filter((event) => event.start > to)
         .slice(0, 3),
     )
@@ -191,7 +191,7 @@ export class Campus {
         }
         case 'agenda': {
           const from = request.date ?? beijing(),
-            to = shift(from, 6)
+            to = shiftDate(from, 6)
           result.calendar = schoolWeek(from)
           for (const event of eventsBetween(from, to))
             notes.push('校历 · ' + milestoneDate(event) + ' · ' + event.title)
@@ -210,7 +210,7 @@ export class Campus {
           }
           await part('课程', async () => {
             // The calendar can include adjacent days. Unknown dates must not create a free-time guarantee.
-            const events = list.parse(await call('schedule', from, to)).filter((r) => {
+            const events = recordsSchema.parse(await call('schedule', from, to)).filter((r) => {
               if (day.safeParse(r.date).success) return r.date >= from && r.date <= to
               result.scheduleIncomplete = true
               return false
@@ -364,7 +364,7 @@ export class Campus {
           break
         }
         case 'news':
-          for (const article of list.parse(await call('news', request.page ?? 1)))
+          for (const article of recordsSchema.parse(await call('news', request.page ?? 1)))
             entries.push({
               kind: '新闻',
               title: text(article.name),
@@ -373,7 +373,7 @@ export class Campus {
             })
           break
         case 'buildings':
-          for (const building of list.parse(await call('buildings')))
+          for (const building of recordsSchema.parse(await call('buildings')))
             entries.push({
               kind: '教学楼',
               title: text(building.name),
@@ -387,7 +387,7 @@ export class Campus {
           check(request.building && request.week, '请先选择教学楼和教学周。')
           const timetable = await call('classrooms', request.building, request.week)
           check(+timetable.currentWeekNumber === request.week, '教学周不符，请刷新后确认。')
-          for (const room of list.parse(timetable.classroomStates)) {
+          for (const room of recordsSchema.parse(timetable.classroomStates)) {
             check(room.status?.length === 42, '无法识别教室占用状态。')
             for (let i = 0; i < 7; i++) {
               if (request.weekday && request.weekday !== i + 1) continue

@@ -1,6 +1,6 @@
 import { load } from 'cheerio/slim'
-import { check, recordsSchema, hm, day } from './input.ts'
-import { assignmentList, pageRows, schoolReader, toLocal } from './school.ts'
+import { check, recordsSchema, clockSchema, day } from './input.ts'
+import { assignmentList, pageRows, schoolReader, formatSchoolTime } from './school.ts'
 import { publishedTerms, schoolWeek, shiftDate } from './academic-calendar.ts'
 import { beijing } from './shared.ts'
 import type { Portal } from './portal.ts'
@@ -47,7 +47,7 @@ export async function exams(
       .trim()
       .replace(/^(\d):/, '0$1:')
       .replace(/^(\d{2})(\d{2})$/, '$1:$2')
-    return hm.safeParse(value).success ? value : ''
+    return clockSchema.safeParse(value).success ? value : ''
   }
   const rows = items
     .map((r) => [r.date, r.courseName, time(r.startTime), time(r.endTime), plain(r.location)])
@@ -71,7 +71,7 @@ export function countdown(response: unknown): Sheet {
     .map((item) => {
       const title = plain(item.djsbt ?? item.bt)
       check(title, '门户倒计时返回格式已变。')
-      return [title, toLocal(item.djskssj), toLocal(item.djsjzsj)]
+      return [title, formatSchoolTime(item.djskssj), formatSchoolTime(item.djsjzsj)]
     })
     .sort((a, b) => (a[2] || '~').localeCompare(b[2] || '~'))
   return {
@@ -94,10 +94,10 @@ export async function homework(
   const rows = matching.map(({ item, state }) => [
     plain(item.bt),
     state === 'Wj' ? '未交' : state === 'Ypg' ? '已批改' : '已交待批',
-    toLocal(item.jzsjStr || item.jzsj),
-    toLocal(item.scsjStr || item.scsj),
-    toLocal(item.pysjStr || item.pysj),
-    item.sfbj === '是' ? toLocal(item.bjjzsjStr || item.bjjzsj) || '允许补交' : '',
+    formatSchoolTime(item.jzsjStr || item.jzsj),
+    formatSchoolTime(item.scsjStr || item.scsj),
+    formatSchoolTime(item.pysjStr || item.pysj),
+    item.sfbj === '是' ? formatSchoolTime(item.bjjzsjStr || item.bjjzsj) || '允许补交' : '',
   ])
   const columns = ['作业', '状态', '截止', '提交时间', '批改时间', '补交截止']
   let note = '按网络学堂列表状态，未保证完整。用 filter 指定唯一标题可读说明。'
@@ -161,7 +161,7 @@ export async function discussions(portal: Portal, course: string, signal: AbortS
       rows.push([
         plain(board.bqmc ?? board.bqtitle ?? board.title ?? board.mc),
         title,
-        toLocal(topic.fbsj),
+        formatSchoolTime(topic.fbsj),
         plain(topic.hfcs ?? topic.hfcsnum ?? topic.hfcsl),
       ])
     }

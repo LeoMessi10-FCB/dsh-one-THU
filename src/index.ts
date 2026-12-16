@@ -7,7 +7,7 @@ import { Campus } from './campus.ts'
 import { campusTool, dayPlan, readLabel, readMessage, searchInput, studyInput } from './read-tools.ts'
 import { Courses } from './courses.ts'
 import { Reservations } from './reservations.ts'
-import { route, type ReadTiming } from './shared.ts'
+import { beijingIso, route, type ReadTiming } from './shared.ts'
 import {
   config,
   failureKind,
@@ -103,7 +103,7 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
         method,
         ms: Math.round(performance.now() - start),
         outcome,
-        time: new Date(Date.now() + 28800000).toISOString().slice(11, 19),
+        time: beijingIso().slice(11),
       })
       if (current.length > 24) current.pop()
     }

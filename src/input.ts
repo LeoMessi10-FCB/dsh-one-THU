@@ -49,7 +49,26 @@ const field = z
   .regex(/^(?!-)[^\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]+$/)
 export const recordsSchema = z.array(z.record(z.string(), z.any()))
 export const day = z.iso.date()
-export const hm = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/)
+export const clockSchema = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/)
+export const venueClockSchema = z
+  .string()
+  .transform((value) => (value.length === 8 && value.endsWith(':00') ? value.slice(0, 5) : value))
+  .pipe(clockSchema)
+
+// School timestamps without an offset refer to Beijing, even on a computer abroad.
+export function venueTimestamp(value: unknown): number | undefined {
+  if (typeof value !== 'string' && typeof value !== 'number') return
+  const raw = String(value).trim()
+  if (/^\d{10,13}$/.test(raw)) return Number(raw) * (raw.length === 10 ? 1000 : 1)
+  const match =
+    /^(\d{4}-\d\d-\d\d)[ T]((?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?)(Z|[+-]\d\d:?\d\d)?$/i.exec(
+      raw.replaceAll('/', '-'),
+    )
+  if (!match || !day.safeParse(match[1]).success) return
+  const timestamp = Date.parse(match[1] + 'T' + match[2] + (match[3] ?? '+08:00'))
+  if (Number.isFinite(timestamp)) return timestamp
+}
+
 const keys = <T extends object>(o: T) =>
   Object.keys(o) as [Extract<keyof T, string>, ...Extract<keyof T, string>[]]
 const area = z.enum(keys(titles))
@@ -109,8 +128,8 @@ export const query = z.strictObject({
   by: searchField.optional().describe('课名/教师/课号'),
   keyword: field.optional().describe('课程或运动必填，也可筛房间'),
   court: field.optional().describe('官网场号如乒16'),
-  start: hm.optional().describe('整场或研讨窗口起点HH:mm'),
-  end: hm.optional().describe('研讨窗口终点，配start'),
+  start: clockSchema.optional().describe('整场或研讨窗口起点HH:mm'),
+  end: clockSchema.optional().describe('研讨窗口终点，配start'),
   people: z.int().min(1).max(1000).optional().describe('研讨总人数含本人'),
   durationMinutes: z.int().min(1).max(1440).optional().describe('连续分钟'),
   limit: z.int().min(1).max(25).optional().describe('房间数上限'),
@@ -128,8 +147,8 @@ export const mutation = z.strictObject({
     .min(1)
     .max(12),
   waitlist: z.boolean().optional().describe('选课候补，默认否'),
-  start: hm.optional(),
-  end: hm.optional(),
+  start: clockSchema.optional(),
+  end: clockSchema.optional(),
   members: z
     .array(z.string().regex(/^\d{5,16}$/))
     .max(30)

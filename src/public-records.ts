@@ -1,5 +1,5 @@
 import { publicPage } from './catalog.ts'
-import { day, hm, UnverifiedList, message } from './input.ts'
+import { day, clockSchema, UnverifiedList, message } from './input.ts'
 import { publicViews, type ServiceName, type Sheet } from './record-types.ts'
 
 const clean = (value: string) => {
@@ -64,7 +64,7 @@ async function dining(signal: AbortSignal) {
         const match = /^(\d{1,2}:\d\d)\s*[—–~-]\s*(\d{1,2}:\d\d)$/.exec(line)
         if (!match) continue
         const [start, end] = match.slice(1).map((t) => t.padStart(5, '0'))
-        if (hm.safeParse(start).success && hm.safeParse(end).success && start < end)
+        if (clockSchema.safeParse(start).success && clockSchema.safeParse(end).success && start < end)
           times.push(start + '–' + end)
       }
       if (!names.length || !times.length || times.length !== lines.length) {
@@ -168,7 +168,9 @@ async function tutoring(signal: AbortSignal) {
         ) ||
         times.length !== 2 ||
         times[0] >= times[1] ||
-        times.some((t) => !day.safeParse(t.slice(0, 10)).success || !hm.safeParse(t.slice(11)).success)
+        times.some(
+          (t) => !day.safeParse(t.slice(0, 10)).success || !clockSchema.safeParse(t.slice(11)).success,
+        )
       ) {
         skipped++
         continue

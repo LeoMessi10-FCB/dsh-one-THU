@@ -1,7 +1,5 @@
-import { type Course, type Lesson, type Row } from './shared.ts'
+import { formatClock, type Course, type Lesson, type Row } from './shared.ts'
 
-const clock = (n: number) =>
-  String(Math.floor(n / 60)).padStart(2, '0') + ':' + String(n % 60).padStart(2, '0')
 const day = (n: number) => '周' + '一二三四五六日'[n - 1]
 export function week(rows: Row[]): Lesson[] {
   return rows
@@ -11,7 +9,7 @@ export function week(rows: Row[]): Lesson[] {
       return spans.map((span) => ({
         order: span.day * 1440 + span.begin,
         day: span.day === 8 ? '待定' : day(span.day),
-        hours: span.day === 8 ? '时间待核对' : clock(span.begin) + '–' + clock(span.end),
+        hours: span.day === 8 ? '时间待核对' : formatClock(span.begin) + '–' + formatClock(span.end),
         title: row.title,
         detail: row.detail,
       }))
@@ -26,7 +24,9 @@ export function clashes(schedule?: Schedule, date?: string, start?: string, end?
   const weekday = new Date(date).getUTCDay() || 7
   const names = schedule.courses
     .filter((course) =>
-      course.spans.some((span) => span.day === weekday && clock(span.begin) < end && start < clock(span.end)),
+      course.spans.some(
+        (span) => span.day === weekday && formatClock(span.begin) < end && start < formatClock(span.end),
+      ),
     )
     .map((course) => course.name)
   return names.length

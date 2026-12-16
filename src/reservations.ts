@@ -5,6 +5,8 @@ import { z } from 'zod'
 import type { CourtTarget } from './sports-page.ts'
 import {
   beijing,
+  beijingIso,
+  clockMinutes,
   compareCourt,
   titles,
   sportServices,
@@ -14,9 +16,17 @@ import {
   type Row,
   type Result,
 } from './shared.ts'
-import { recordsSchema as list, check, day, hm, type Query, type Change } from './input.ts'
+import {
+  recordsSchema,
+  check,
+  day,
+  clockSchema,
+  venueClockSchema,
+  venueTimestamp,
+  type Query,
+  type Change,
+} from './input.ts'
 
-const minutes = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3))
 function count(raw: unknown) {
   const value = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
@@ -32,10 +42,6 @@ const label = z
   .min(1)
   .max(160)
   .regex(/^(?!-)[^\u0000-\u001f\u202a-\u202e\u2066-\u2069]+$/)
-const time = z
-  .string()
-  .transform((v) => (v.length === 8 && v.endsWith(':00') ? v.slice(0, 5) : v))
-  .pipe(hm)
 // Read only the projected fields. Avoid cloning every untrusted field on each
 // court/time pair. Check plain records here and validate values before use.
 const slots = z.array(
@@ -56,12 +62,12 @@ function parseRepeated(schema: z.ZodType<string>) {
     return parsed
   }
 }
-const dateTime = (v: unknown) => {
-  if (!v) return ''
-  const date = new Date(/^\d{13}$/.test(String(v)) ? Number(v) : Date.parse(String(v)))
-  return isNaN(+date) ? '' : new Date(+date + 28800000).toISOString().slice(0, 16).replace('T', ' ')
+function formatWindow(start: unknown, end: unknown) {
+  const begin = venueTimestamp(start),
+    finish = venueTimestamp(end)
+  if (begin === undefined || finish === undefined || begin >= finish) return '预约时间待核对'
+  return [begin, finish].map((timestamp) => beijingIso(timestamp).slice(0, 16).replace('T', ' ')).join(' – ')
 }
-const windows = (start: unknown, end: unknown) => dateTime(start) + ' – ' + dateTime(end)
 // The sports service returns Beijing wall time, sometimes as a legacy label.
 // Never apply the machine's timezone to timestamps without an offset.
 function sportsOrderTime(value: unknown): string | undefined {
@@ -124,7 +130,7 @@ export function project(request: Query, data: any): Search {
     context.incompleteSources = [titles[request.area]]
   const grids = new Map<string, SportGrid>()
   if (request.area === 'sport' && (request.action === 'catalog' || Array.isArray(data.groups))) {
-    const catalog = list
+    const catalog = recordsSchema
       .parse(data.groups)
       .map((group) => ({ category: label.parse(group.category), venues: z.array(label).parse(group.venues) }))
     for (const service of Object.keys(sportServices) as SportService[]) {
@@ -151,7 +157,7 @@ export function project(request: Query, data: any): Search {
     }
   }
   if (request.action === 'lotteries') {
-    for (const draw of list.parse(data.mine)) {
+    for (const draw of recordsSchema.parse(data.mine)) {
       const info = draw.lotteryDraw
         ? draw.winLottery
           ? '已中签 · 缴费期限 ' + draw.paymentTime
@@ -169,7 +175,7 @@ export function project(request: Query, data: any): Search {
     }
   } else if (request.action === 'mine' || request.action === 'drafts') {
     if (request.area === 'sport') {
-      for (const order of list.parse(data.webOnly ? data.orders : data)) {
+      for (const order of recordsSchema.parse(data.webOnly ? data.orders : data)) {
         const detail = sportsOrderTime(order.resvTime)
         options.push(
           entry(
@@ -185,7 +191,7 @@ export function project(request: Query, data: any): Search {
       if (data.webOnly || data.some((item: any) => item.webOnly))
         message = '已读取学校页面的预约记录。取消操作请在该页面核对并完成。'
     } else if (request.area === 'space') {
-      for (const order of list.parse(data.orders)) {
+      for (const order of recordsSchema.parse(data.orders)) {
         const room = order.resvDevInfoList?.[0] ?? order
         const states = [
           '预约成功',
@@ -205,7 +211,7 @@ export function project(request: Query, data: any): Search {
           entry(
             order.uuid ?? order.resvId,
             room.devName || room.roomName || order.kindName || '研讨间',
-            windows(order.resvBeginTime, order.resvEndTime),
+            formatWindow(order.resvBeginTime, order.resvEndTime),
             [order.resvId, states.filter((_, i) => order.resvStatus & (1 << i)).join('、')]
               .filter(Boolean)
               .join(' · '),
@@ -216,7 +222,7 @@ export function project(request: Query, data: any): Search {
       if (data.total > options.length)
         message = '共 ' + data.total + ' 条，仅显示最近 ' + options.length + ' 条。'
     } else if (request.area === 'seat') {
-      for (const booking of list.parse(data.bookings))
+      for (const booking of recordsSchema.parse(data.bookings))
         options.push(
           entry(
             booking.id,
@@ -227,7 +233,7 @@ export function project(request: Query, data: any): Search {
           ),
         )
     } else {
-      for (const application of list.parse(data.items)) {
+      for (const application of recordsSchema.parse(data.items)) {
         const slot = application.records?.[0]
         const status = String(application.stage)
         const draft = request.action === 'drafts' && status === 'draft'
@@ -235,7 +241,7 @@ export function project(request: Query, data: any): Search {
           entry(
             application.id,
             application.subject || '活动室申请',
-            slot ? windows(slot.start, slot.end) : String(application.created),
+            slot ? formatWindow(slot.start, slot.end) : String(application.created),
             (draft ? '草稿' : status === 'pending' ? '申请中' : '已拒绝') + ' · ' + application.id,
             draft ? ['remove'] : status === 'pending' ? ['revoke'] : [],
           ),
@@ -246,7 +252,7 @@ export function project(request: Query, data: any): Search {
   } else if (request.area === 'sport') {
     context.date = request.date
     context.bookingRule = '列日期、馆、场号和整场起止，不拆订。运动计划另列，费用勿推算。'
-    const parseTime = parseRepeated(time),
+    const parseTime = parseRepeated(venueClockSchema),
       parseLabel = parseRepeated(label),
       parseId = parseRepeated(safeId)
     // A blocked slot stays blocked, independent of which page supplied the conflicting copy.
@@ -255,7 +261,7 @@ export function project(request: Query, data: any): Search {
     const identities = new Map<string, string>()
     // All rows refer to a single Beijing day. Comparing canonical HH:mm
     // also handles future and past dates without parsing each boundary.
-    const now = new Date(Date.now() + 28800000).toISOString().slice(0, 16)
+    const now = beijingIso().slice(0, 16)
     for (const slot of slots.parse(data.available)) {
       if (slot.date !== request.date) continue
       const start = parseTime(slot.beginTime),
@@ -346,9 +352,11 @@ export function project(request: Query, data: any): Search {
           ? ranks.get(a.row.court ?? '')! - ranks.get(b.row.court ?? '')!
           : compareCourt(a.row.court ?? '', b.row.court ?? '')),
     )
-    for (const lottery of request.court || request.start ? [] : list.parse(data.lottery ?? []))
-      for (const plan of list.parse(lottery.plans)) {
-        if (list.parse(plan.dates).some((d) => d.date === request.date && d.unAvailableStatus === 0)) {
+    for (const lottery of request.court || request.start ? [] : recordsSchema.parse(data.lottery ?? []))
+      for (const plan of recordsSchema.parse(lottery.plans)) {
+        if (
+          recordsSchema.parse(plan.dates).some((d) => d.date === request.date && d.unAvailableStatus === 0)
+        ) {
           options.push(
             entry(
               plan.lotteryUuid,
@@ -379,12 +387,12 @@ export function project(request: Query, data: any): Search {
     if (data.webOnly) message = (message ?? '') + '仅列校方页面的普通时段，抽签请查看「抽签记录」。'
   } else if (request.area === 'seat') {
     context.date = request.date
-    context.observedAt = new Date(Date.now() + 28800000).toISOString().slice(0, 19) + '+08:00'
+    context.observedAt = beijingIso() + '+08:00'
     message = '区域余量为查询时快照，目标时段实际余座待确认。正文和时间表均不得写成全天或到场保证。'
     if (data.missingFloors) message += '有' + data.missingFloors + '个楼层未核实。'
-    for (const lib of list.parse(data.libraries))
-      for (const floor of list.parse(lib.floors))
-        for (const seat of list.parse(floor.sections)) {
+    for (const lib of recordsSchema.parse(data.libraries))
+      for (const floor of recordsSchema.parse(lib.floors))
+        for (const seat of recordsSchema.parse(floor.sections)) {
           const available = count(seat.available),
             total = count(seat.total)
           const snapshot =
@@ -415,7 +423,7 @@ export function project(request: Query, data: any): Search {
     const space = request.area === 'space'
     const filtered = space && (request.people || request.start || request.durationMinutes || request.limit)
     let unknown = 0
-    for (const room of list.parse(data.rooms)) {
+    for (const room of recordsSchema.parse(data.rooms)) {
       const min = count(room.minUser),
         max = count(room.maxUser)
       const known = min !== undefined && min > 0 && max !== undefined && max >= min
@@ -434,15 +442,15 @@ export function project(request: Query, data: any): Search {
         ? roomType + ' · ' + (known ? min + '–' + max + ' 人' : '人数限制待核对')
         : (room.location || '') + ' · ' + room.capacity + ' 人'
       for (const pair of slots) {
-        let start = hm.parse(pair[0]),
-          end = pair[1] === '24:00' ? '23:59' : hm.parse(pair[1])
+        let start = clockSchema.parse(pair[0]),
+          end = pair[1] === '24:00' ? '23:59' : clockSchema.parse(pair[1])
         if (space && request.start && request.end) {
           if (start < request.start) start = request.start
           if (end > request.end) end = request.end
         }
         if (
           start >= end ||
-          (space && minutes(end) - minutes(start) < Math.max(30, request.durationMinutes ?? 30))
+          (space && clockMinutes(end) - clockMinutes(start) < Math.max(30, request.durationMinutes ?? 30))
         )
           continue
         const id = safeId.parse(space ? room.devId : room.id)

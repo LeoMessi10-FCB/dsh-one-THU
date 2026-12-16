@@ -1,6 +1,7 @@
+import { beijingIso } from './shared.ts'
 import { load } from 'cheerio/slim'
 import { z } from 'zod'
-import { recordsSchema as rows, check, Notice, day, semester } from './input.ts'
+import { recordsSchema, check, Notice, day, semester } from './input.ts'
 import { rainAssignments } from './rain.ts'
 import { mondayOf, shiftDate, type Term } from './academic-calendar.ts'
 import { encodeSchool } from './courses.ts'
@@ -14,19 +15,18 @@ const name = (x: unknown) =>
     .root()
     .text()
     .trim()
-export const toLocal = (source: unknown) => {
+export const formatSchoolTime = (source: unknown) => {
   const raw = String(source ?? '').trim()
   if (!raw) return ''
   if (/^\d{10}(\d{3})?$/.test(raw) || /(Z|[+-]\d\d:\d\d)$/.test(raw)) {
     const timestamp = /^\d+$/.test(raw) ? Number(raw) * (raw.length === 10 ? 1000 : 1) : Date.parse(raw)
-    if (Number.isFinite(timestamp))
-      return new Date(timestamp + 28800000).toISOString().slice(0, 16).replace('T', ' ')
+    if (Number.isFinite(timestamp)) return beijingIso(timestamp).slice(0, 16).replace('T', ' ')
   }
   return raw.replaceAll('/', '-').replace('T', ' ').slice(0, 16)
 }
 export const pageRows = (data: any) => {
   const list = Array.isArray(data) ? data : (data?.object ?? data?.resultList)
-  return rows.parse(list?.aaData ?? list?.resultsList ?? list)
+  return recordsSchema.parse(list?.aaData ?? list?.resultsList ?? list)
 }
 // Project only verified term boundaries. Never pass portal metadata into a calendar.
 export function learningTerms(response: any): Term[] {
@@ -42,7 +42,7 @@ export function learningTerms(response: any): Term[] {
       )
     )
       return
-    const date = day.safeParse(toLocal(value).slice(0, 10))
+    const date = day.safeParse(formatSchoolTime(value).slice(0, 10))
     if (date.success && date.data >= '1900-01-01' && date.data <= '2100-12-31') return date.data
   }
   for (const term of candidates.slice(0, 12)) {
@@ -97,7 +97,7 @@ async function learning(portal: Portal, operation: string, id: unknown, signal: 
       complete: items.length < 200,
       rows: items.map((f) => ({
         title: name(f.bt || f.kjbt),
-        uploadTime: toLocal(f.scsj || f.fxsj),
+        uploadTime: formatSchoolTime(f.scsj || f.fxsj),
         fileType: f.wjlx,
         size: f.fileSize,
       })),
@@ -119,7 +119,7 @@ async function learning(portal: Portal, operation: string, id: unknown, signal: 
           items.push({
             title: name(assignment.bt || assignment.ggbt),
             publisher: assignment.fbrxm,
-            publishTime: toLocal(assignment.fbsjStr || assignment.fbsj),
+            publishTime: formatSchoolTime(assignment.fbsjStr || assignment.fbsj),
             important: Number(assignment.sfqd) === 1,
           })
         if (group.length < 100) break
@@ -132,7 +132,7 @@ async function learning(portal: Portal, operation: string, id: unknown, signal: 
     complete: false,
     rows: (await assignmentList(portal, course, signal, operation === 'pending')).map(({ item, state }) => ({
       title: name(item.bt),
-      deadline: toLocal(item.jzsjStr || item.jzsj),
+      deadline: formatSchoolTime(item.jzsjStr || item.jzsj),
       submitted: state !== 'Wj',
       graded: state === 'Ypg',
     })),
@@ -162,10 +162,10 @@ async function ojAssignments(portal: Portal, signal: AbortSignal) {
   const items = []
   let partial = false
   const courses = await portal.json('oj', '/api/course/list', signal)
-  for (const course of rows.parse(courses.courses ?? courses.data?.courses)) {
+  for (const course of recordsSchema.parse(courses.courses ?? courses.data?.courses)) {
     const base = '/api/course/' + part(course._id)
     const ranked = await portal.json('oj', base + '/rank', signal)
-    const contests = rows.parse((ranked.courseRank ?? ranked.data?.courseRank)?.contests)
+    const contests = recordsSchema.parse((ranked.courseRank ?? ranked.data?.courseRank)?.contests)
     for (const contestEntry of contests) {
       if (items.length >= 40) {
         partial = true
@@ -177,7 +177,7 @@ async function ojAssignments(portal: Portal, signal: AbortSignal) {
       items.push({
         title: name(contestEntry.title || contest.metadata?.title),
         courseName: name(course.title),
-        deadline: toLocal(contest.schedule.effectiveEndAt ?? contest.schedule.endAt),
+        deadline: formatSchoolTime(contest.schedule.effectiveEndAt ?? contest.schedule.endAt),
         submitted: contest.status?.submitted === true,
       })
     }
@@ -188,7 +188,7 @@ async function ojAssignments(portal: Portal, signal: AbortSignal) {
 
 export function schoolSchedule(raw: string) {
   const json = raw.trim().replace(/^m\s*\(([\s\S]+)\)\s*;?$/, '$1')
-  return rows.parse(JSON.parse(json)).map((r) => {
+  return recordsSchema.parse(JSON.parse(json)).map((r) => {
     const category = String(r.fl || r.FL || '课程')
     return {
       category,
@@ -286,7 +286,7 @@ export function schoolReader(portal: Portal): Read {
       case 'pending':
         return learning(portal, topic, arg, signal)
       case 'rain':
-        return rainAssignments(portal, signal, args, name, toLocal)
+        return rainAssignments(portal, signal, args, name, formatSchoolTime)
       case 'oj':
         return ojAssignments(portal, signal)
       case 'schedule': {
@@ -354,7 +354,7 @@ export function schoolReader(portal: Portal): Read {
           signal,
           { csrf: true },
         )
-        return rows.parse(result.object?.dataList).map((r) => ({
+        return recordsSchema.parse(result.object?.dataList).map((r) => ({
           name: name(r.bt),
           source: r.dwmc_show,
           date: r.time,

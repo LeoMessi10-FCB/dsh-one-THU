@@ -1,4 +1,4 @@
-import { checkInput, day, hm, message, UnverifiedList } from './input.ts'
+import { checkInput, day, clockSchema, message, UnverifiedList } from './input.ts'
 import { progress, termPlan, personalProgram, transcript, checkProgramAccess } from './curriculum.ts'
 import { countdown, discussions, dormSpace, exams, fitness, homework } from './study-records.ts'
 import { catalog, publicJobs } from './catalog.ts'
@@ -162,7 +162,10 @@ export function pageSheet(sheet: Sheet, name: RecordName, page = 1, filter?: str
     const times = words.filter((word) => /^\d+:\d+$/.test(word))
     if (times.length) {
       const at = times[0].padStart(5, '0')
-      checkInput(times.length === 1 && hm.safeParse(at).success, '餐饮服务请只传一个有效时间，例如 12:15。')
+      checkInput(
+        times.length === 1 && clockSchema.safeParse(at).success,
+        '餐饮服务请只传一个有效时间，例如 12:15。',
+      )
       words.splice(words.indexOf(times[0]), 1)
       sheet = {
         ...sheet,

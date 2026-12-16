@@ -155,8 +155,21 @@ export type Result = Coverage & {
   completed?: string[]
   uncertain?: boolean
 }
+export function beijingIso(timestamp = Date.now()) {
+  return new Date(timestamp + 8 * 3600000).toISOString().slice(0, 19)
+}
+
+export function formatClock(minutes: number) {
+  return String(Math.floor(minutes / 60)).padStart(2, '0') + ':' + String(minutes % 60).padStart(2, '0')
+}
+
+// Accept only clocks already checked at the input boundary.
+export function clockMinutes(clock: string) {
+  return Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3))
+}
+
 export function beijing(offset = 0) {
-  return new Date(Date.now() + 8 * 3600000 + offset * 86400000).toISOString().slice(0, 10)
+  return beijingIso(Date.now() + offset * 86400000).slice(0, 10)
 }
 export function semester(date = beijing()) {
   const calendarYear = Number(date.slice(0, 4)),

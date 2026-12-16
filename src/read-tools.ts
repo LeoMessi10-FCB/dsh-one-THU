@@ -2,7 +2,16 @@ import { z } from 'zod'
 import type { Board } from './board.ts'
 import { campusQuery } from './campus.ts'
 import { beijing, libraries, semester, type CampusResult } from './shared.ts'
-import { checkInput, day, hm, libraryId, message, InputError, query, LoginRequired } from './input.ts'
+import {
+  checkInput,
+  day,
+  clockSchema,
+  libraryId,
+  message,
+  InputError,
+  query,
+  LoginRequired,
+} from './input.ts'
 
 // Keep the public tools small. The combined request is read-only and never issues refs.
 export const campusTool = campusQuery.extend({
@@ -176,7 +185,10 @@ export async function dayPlan(
   const verified =
     !!data &&
     !data.scheduleIncomplete &&
-    blocks.every((b) => hm.safeParse(b.start).success && hm.safeParse(b.end).success && b.start < b.end!)
+    blocks.every(
+      (b) =>
+        clockSchema.safeParse(b.start).success && clockSchema.safeParse(b.end).success && b.start < b.end!,
+    )
   // Floors share a page and may renew a single session. Never race two branches or a window switch.
   const seats = []
   for (const library of new Set(q.libraries)) {

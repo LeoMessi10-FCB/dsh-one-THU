@@ -1,9 +1,10 @@
 import { load } from 'cheerio/slim'
 import { z } from 'zod'
 import {
-  recordsSchema as many,
+  recordsSchema,
   check,
-  hm,
+  venueClockSchema,
+  venueTimestamp,
   Notice,
   ServiceVerification,
   LoginRequired,
@@ -11,28 +12,21 @@ import {
   type Query,
 } from './input.ts'
 import { groupSessions, courtSessions, normalizeSport } from './sports-page.ts'
-import { beijing, libraries, sportServices } from './shared.ts'
+import { beijing, clockMinutes, formatClock, libraries, sportServices } from './shared.ts'
 import type { Portal } from './portal.ts'
 import type { Option } from './reservations.ts'
 
 type Data = Record<string, any>
 const records = (r: any) =>
-  many.parse(Array.isArray(r) ? r : (r?.records ?? r?.value ?? r?.list ?? r?.dataList ?? r?.rows))
+  recordsSchema.parse(Array.isArray(r) ? r : (r?.records ?? r?.value ?? r?.list ?? r?.dataList ?? r?.rows))
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,96}$/)
 const key = (value: unknown) => identifier.parse(String(value ?? ''))
-const pad = (x: number) => String(x).padStart(2, '0')
-const at = (minutes: number) => pad(Math.floor(minutes / 60)) + ':' + pad(minutes % 60)
-const minute = (clock: string) => {
-  const t = hm.parse(clock?.replace(/^(\d\d:\d\d):00$/, '$1'))
-  return Number(t.slice(0, 2)) * 60 + Number(t.slice(-2))
-}
+const venueMinutes = (clock: string) => clockMinutes(venueClockSchema.parse(clock))
 const midnight = (date: string) => Date.parse(date + 'T00:00:00+08:00')
-const instant = (d: unknown) => {
-  const n = /^\d{10,13}$/.test(String(d))
-    ? Number(d) * (String(d).length === 10 ? 1000 : 1)
-    : Date.parse(String(d))
-  check(Number.isFinite(n), '无法确认记录时间，已停止。')
-  return n
+function requireTimestamp(value: unknown) {
+  const timestamp = venueTimestamp(value)
+  check(timestamp !== undefined, '无法确认记录时间，已停止。')
+  return timestamp
 }
 
 // Sweep the ordered booking boundaries independently for each opening window.
@@ -40,22 +34,23 @@ export function vacancy(date: string, windows: string[][], busy: Data[], advance
   const base = midnight(date)
   const blocked = busy
     .map((b) => {
-      const a = instant(b.startTime ?? b.start),
-        z = instant(b.endTime ?? b.end)
-      check(a < z, '占用记录时间错误。')
-      return [Math.floor((a - base) / 60000), Math.ceil((z - base) / 60000)]
+      const start = requireTimestamp(b.startTime ?? b.start),
+        end = requireTimestamp(b.endTime ?? b.end)
+      check(start < end, '占用记录时间错误。')
+      return [Math.floor((start - base) / 60000), Math.ceil((end - base) / 60000)]
     })
     .sort(([a], [b]) => a - b)
   const slots: string[][] = []
+  const earliest = Math.ceil((Date.now() - base) / 60000) + advance
   for (const [left, right] of windows) {
-    let start = Math.max(minute(left), Math.ceil((Date.now() - base) / 60000) + advance)
-    const end = right === '24:00' ? 1439 : minute(right)
+    let start = Math.max(venueMinutes(left), earliest)
+    const end = right === '24:00' ? 1439 : venueMinutes(right)
     for (const [a, b] of blocked) {
       if (a >= end) break
-      if (a - start >= 30) slots.push([at(start), at(a)])
+      if (a - start >= 30) slots.push([formatClock(start), formatClock(a)])
       start = Math.max(start, b)
     }
-    if (end - start >= 30) slots.push([at(start), at(end)])
+    if (end - start >= 30) slots.push([formatClock(start), formatClock(end)])
   }
   return slots
 }
@@ -193,7 +188,7 @@ export class VenueAccess {
             ? room.openTimes.map((s: Data) => [s.openStartTime, s.openEndTime])
             : [[room.openStart, room.openEnd]]
         if (!hours[0][0] || !hours[0][1]) continue
-        const free = vacancy(request.date!, hours, many.parse(room.resvInfo ?? []))
+        const free = vacancy(request.date!, hours, recordsSchema.parse(room.resvInfo ?? []))
         rooms.push({
           devId: room.devId,
           devName: room.devName,
@@ -216,7 +211,7 @@ export class VenueAccess {
       const result = await this.portal.json('seat', '/api.php/v3areas/' + path, signal)
       if (!refreshed && result?.status === 0 && /登录.*(超时|过期|失效)/.test(result.msg)) return undefined
       check(result?.status === 1, '无法加载图书馆楼层。')
-      return many.parse(result.data?.list?.childArea)
+      return recordsSchema.parse(result.data?.list?.childArea)
     }
     // Every floor shares the same page. Drain outstanding reads before a CAS
     // navigation or failure, then replay only explicitly expired GETs once.
@@ -293,7 +288,7 @@ export class VenueAccess {
   }
   private async draw(plan: string, date: string, signal: AbortSignal) {
     const data = await this.sport('lottery/plan/detail?lotteryUuid=' + key(plan), signal)
-    const choice = many
+    const choice = recordsSchema
       .parse(data.instanceDetailVos)
       .find((x) => x.lotteryDevDate === date && x.unAvailableStatus === 0)
     return { title: data.lotteryTitle, venue: data.reserveSiteName, choice }
@@ -351,7 +346,7 @@ export class VenueAccess {
             reserveEndDate: request.date,
           })
           available.push(
-            ...groupSessions(many.parse(cross.groupReserveVos), request.date!, sceneUuid, sceneName),
+            ...groupSessions(recordsSchema.parse(cross.groupReserveVos), request.date!, sceneUuid, sceneName),
           )
         } else {
           // Independent read-only metadata for one scene. Drain all requests before
@@ -578,12 +573,12 @@ export class VenueAccess {
         change.start < change.end,
       '请选择空闲区间内的起止时间。',
     )
-    check(midnight(date) + minute(change.start) * 60000 > Date.now(), '所选时段已过。')
+    check(midnight(date) + venueMinutes(change.start) * 60000 > Date.now(), '所选时段已过。')
     if (request.area === 'space') {
       const members = change.members ?? []
       check(new Set(members).size === members.length, '成员不能重复。')
       check(
-        minute(change.end) - minute(change.start) >= Math.max(30, request.durationMinutes ?? 30),
+        venueMinutes(change.end) - venueMinutes(change.start) >= Math.max(30, request.durationMinutes ?? 30),
         '预约须满足所查连续时长，且至少 30 分钟。',
       )
       check(
@@ -631,7 +626,7 @@ export class VenueAccess {
       '请填全活动室申请信息。',
     )
     check(!option.max || change.participants <= option.max, '超过活动室容量。')
-    check(minute(change.end) - minute(change.start) <= 120, '活动室单次使用不超过两小时。')
+    check(venueMinutes(change.end) - venueMinutes(change.start) <= 120, '活动室单次使用不超过两小时。')
     const periods = records(await this.room('account/semesters', signal))
     const term = periods.find((r) => r.start?.slice(0, 10) <= date && r.end?.slice(0, 10) >= date)
     check(term?.id, '无法核对活动学期。')
@@ -639,7 +634,9 @@ export class VenueAccess {
     const base = midnight(date)
     check(
       !pending.some((t) =>
-        t.records?.some((r: Data) => instant(r.start) >= base && instant(r.start) < base + 86400000),
+        t.records?.some(
+          (r: Data) => requireTimestamp(r.start) >= base && requireTimestamp(r.start) < base + 86400000,
+        ),
       ),
       '当日已有待审申请。',
     )
@@ -657,8 +654,8 @@ export class VenueAccess {
       roomId: key(id),
       semesterId: term.id,
       type: 0,
-      start: base + minute(change.start) * 60000,
-      end: base + minute(change.end) * 60000,
+      start: base + venueMinutes(change.start) * 60000,
+      end: base + venueMinutes(change.end) * 60000,
     }
     const ticket = await this.room('activity/room-tickets', signal, {
       organizer: change.organizer,
