@@ -1,5 +1,5 @@
 import { load } from 'cheerio/slim'
-import { check } from './input.ts'
+import { check, LoginRequired, ServiceClosed, ServiceVerification, message } from './input.ts'
 import type { Portal } from './portal.ts'
 import type { Sheet } from './record-types.ts'
 
@@ -131,7 +131,8 @@ export function progress(html: string, view: '学分进度' | '未完成课组' 
       '总学分按校方原值，课组可能重叠，缺口不可相加。空白表示未知。在修不计作已通过，未修选项不一定必修，不判定毕业资格。',
   }
 }
-export function programCatalog(html: string): string[][] {
+function programRows(html: string) {
+  let skipped = 0
   const rows: string[][] = []
   let group = '',
     type = ''
@@ -146,11 +147,29 @@ export function programCatalog(html: string): string[][] {
       type = cells.shift() || type
     } else check(cells.length >= 3 && codePattern.test(cells[0]), noRows)
     const [code, name, credits] = cells
-    check(group && type && codePattern.test(code) && name, noRows)
+    check(group && type && codePattern.test(code), noRows)
+    // The official list can contain a course code with neither title nor credits.
+    if (!name && !credits) {
+      skipped++
+      continue
+    }
+    check(name, noRows)
     rows.push([type, group, code, name, number(credits) === undefined ? '' : credits])
   }
   check(rows.length, noRows)
-  return rows
+  return { rows, skipped }
+}
+export function programCatalog(html: string): string[][] {
+  return programRows(html).rows
+}
+export function checkProgramAccess(error: unknown, signal: AbortSignal) {
+  signal.throwIfAborted()
+  if (
+    error instanceof LoginRequired ||
+    error instanceof ServiceVerification ||
+    error instanceof ServiceClosed
+  )
+    throw error
 }
 export async function personalProgram(portal: Portal, signal: AbortSignal): Promise<Sheet> {
   const list = await portal.text(
@@ -160,31 +179,55 @@ export async function personalProgram(portal: Portal, signal: AbortSignal): Prom
     signal,
     { gbk: true },
   )
-  const ids = new Set(
-    Array.from(
-      list.replaceAll('&amp;', '&').matchAll(/[?&]m=pyfakzFrame&fajhh=(\d{1,24})(?=[&'"\s#]|$)/g),
-      (m) => m[1],
-    ),
-  )
+  const ids = new Set<string>()
+  // The school may reorder or insert parameters. Never navigate to the returned link.
+  for (const [, query] of list.replaceAll('&amp;', '&').matchAll(/\?([^?'"<>\s#]{1,2048})/g)) {
+    const params = new URLSearchParams(query)
+    const id = params.get('fajhh')
+    if (
+      params.get('m') === 'pyfakzFrame' &&
+      params.getAll('m').length === 1 &&
+      params.getAll('fajhh').length === 1 &&
+      id &&
+      /^\d{1,24}$/.test(id)
+    )
+      ids.add(id)
+  }
   check(ids.size && ids.size <= 6, '未能确认个人培养方案列表，请核对教务页面。')
   const rows: string[][] = []
+  const missing: string[] = []
+  let skipped = 0
+  let firstFailure: unknown
   let index = 0
   for (const id of ids) {
     signal.throwIfAborted()
-    const data = await portal.text(
-      'academic',
-      '/jhBks.vjhBksPyfakcbBs.do?m=index2&theModule=pyfa&p_fajhh=' + id,
-      signal,
-      { gbk: true },
-    )
     index++
-    for (const row of programCatalog(data)) rows.push([String(index), ...row])
+    try {
+      const data = await portal.text(
+        'academic',
+        '/jhBks.vjhBksPyfakcbBs.do?m=index2&theModule=pyfa&p_fajhh=' + id,
+        signal,
+        { gbk: true },
+      )
+      const plan = programRows(data)
+      skipped += plan.skipped
+      for (const row of plan.rows) rows.push([String(index), ...row])
+    } catch (error) {
+      checkProgramAccess(error, signal)
+      firstFailure ??= error
+      missing.push('方案' + index)
+    }
   }
+  if (!rows.length) throw firstFailure
   return {
     source: '教务 · 个人培养方案',
+    incompleteSources: skipped ? [...missing, '个人培养方案'] : missing.length ? missing : undefined,
     columns: ['方案序号', ...courseColumns],
     rows,
-    note: '按本人方案列表顺序分列，不合并不同版本。查已认定学分请用学分进度。',
+    note:
+      (missing.length ? missing.join('、') + '未读取。' + message(firstFailure) : '') +
+      (skipped ? skipped + ' 行仅有课号，缺少课程名称及学分，已略过。' : '') +
+      '按本人方案列表顺序分列，不合并不同版本。查已认定学分请用学分进度。',
   }
 }
 export function termPlan(html: string, term: string): Sheet {

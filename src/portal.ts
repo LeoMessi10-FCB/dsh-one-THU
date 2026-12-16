@@ -654,7 +654,23 @@ export class Portal {
     signal.throwIfAborted()
     if (!matches('network', new URL(page.url()))) return this.verify(page, 'network', signal)
     const grid = page.locator('#w3-container table').first()
-    if (!(await grid.count())) return this.verify(page, 'network', signal)
+    const account = grid.locator('td[data-col-seq]').first()
+    const prompt = page.locator('input[type=password]:visible').first()
+    await account
+      .or(prompt)
+      .first()
+      .waitFor({ timeout: 4000, signal })
+      .catch((e) => {
+        if (e.name !== 'TimeoutError') throw e
+      })
+    signal.throwIfAborted()
+    if (
+      !matches('network', new URL(page.url())) ||
+      (await prompt.isVisible()) ||
+      new URL(page.url()).pathname === '/login'
+    )
+      return this.verify(page, 'network', signal)
+    check(await account.isVisible(), '校园网自助服务未显示账户概览，请稍后重查。')
     // Only return the account summary, never the table of connected devices.
     return grid.evaluate((el) => '<div id="w3-container">' + el.outerHTML + '</div>')
   }
@@ -683,7 +699,7 @@ export class Portal {
       const request = () =>
         page.evaluate(
           async ({ path, origin, opts, timeout, manualRedirect }) => {
-            if (location.origin !== origin) throw Error()
+            if (location.origin !== origin) throw Error('origin changed')
             const target = new URL(path, origin)
             const headers: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest' }
             if (
@@ -751,13 +767,62 @@ export class Portal {
             if (resp.status === 204)
               return { code: 204, text: method === 'POST' && opts.body ? '{"empty":true}' : '' }
             const contentType = resp.headers.get('content-type') || ''
-            const data = await resp.arrayBuffer()
-            if (data.byteLength > 8 * 1024 * 1024) throw Error()
+            const program =
+              method === 'GET' &&
+              /^https?:\/\/zhjw\.cic\.tsinghua\.edu\.cn$/.test(origin) &&
+              /^\/jhBks\.vjhBksPyfakcbBs\.do\?m=index2&theModule=pyfa&p_fajhh=\d{1,24}$/.test(path)
+            // Detailed plans contain megabytes of unrelated markup. Keep the ordinary 8 MiB cap
+            // and reduce only this fixed, read-only response inside an inert template.
+            const limit = (program ? 16 : 8) * 1024 * 1024
+            if (Number(resp.headers.get('content-length')) > limit) return { code: 413, text: '' }
             const encoding =
               /gbk|gb2312|gb18030/i.test(contentType) || (opts.gbk && !/utf-?8/i.test(contentType))
                 ? 'gb18030'
                 : 'utf-8'
-            return { code: resp.status, text: new TextDecoder(encoding).decode(data) }
+            const decoder = new TextDecoder(encoding)
+            const reader = resp.body?.getReader()
+            let text = ''
+            let bytes = 0
+            while (reader) {
+              const part = await reader.read()
+              if (part.done) break
+              bytes += part.value.byteLength
+              if (bytes > limit) {
+                await reader.cancel()
+                return { code: 413, text: '' }
+              }
+              text += decoder.decode(part.value, { stream: true })
+            }
+            text += decoder.decode()
+            if (!program) return { code: resp.status, text }
+            if (!resp.ok) return { code: resp.status, text: '' }
+            if (
+              /电子身份服务系统|id\.tsinghua\.edu\.cn\/f\/login|type\s*=\s*["']password["']/i.test(
+                text.slice(0, 12000),
+              )
+            )
+              return { code: 401, text: '' }
+            const template = document.createElement('template')
+            template.innerHTML = text
+            const table = document.createElement('table')
+            const rows = template.content.querySelectorAll<HTMLTableRowElement>('#content_1 table tr.trr2')
+            if (rows.length > 10000) return { code: 413, text: '' }
+            for (const row of rows) {
+              const clean = table.insertRow()
+              clean.className = 'trr2'
+              const cells = Array.from(row.cells)
+              // Only course group, type, code, title and credit columns are needed.
+              const first = cells.length === 5 || cells.length >= 9
+              for (const cell of cells.slice(0, first ? 5 : 3)) {
+                cell
+                  .querySelectorAll('script,style,input,button,select,textarea')
+                  .forEach((el) => el.remove())
+                const value = cell.textContent?.trim() ?? ''
+                if (value.length > 512) return { code: 413, text: '' }
+                clean.insertCell().textContent = value
+              }
+            }
+            return { code: resp.status, text: '<div id="content_1">' + table.outerHTML + '</div>' }
           },
           {
             origin,
@@ -775,10 +840,14 @@ export class Portal {
           },
         )
       const first = await request().catch(async (error) => {
-        // A signed-in Rain landing page redirects while the first GET is in flight.
-        // Only replay a read interrupted by navigation, on this exact page and origin.
+        // The library CAS landing page, like Rain, can navigate after DOMContentLoaded.
+        // Replay a single interrupted GET only after the same service has settled.
+        const readOnly =
+          site === 'rain' ||
+          (site === 'seat' && path.startsWith('/api.php/v3areas/')) ||
+          (site === 'academic' && /^\/jhBks\.vjhBksPyfa(?:b|kcb)Bs\.do\?m=(?:grPyfabks|index2)&/.test(path))
         if (
-          site !== 'rain' ||
+          !readOnly ||
           opts.body ||
           opts.form ||
           !(error instanceof Error) ||
@@ -800,7 +869,12 @@ export class Portal {
             })
         await page.waitForLoadState('domcontentloaded', { timeout: 5000, signal })
         signal.throwIfAborted()
-        if (page.isClosed() || page.context() !== this.context || !matches(site, new URL(page.url())))
+        if (
+          page.isClosed() ||
+          page.context() !== this.context ||
+          new URL(page.url()).origin !== origin ||
+          !matches(site, new URL(page.url()))
+        )
           throw error
         return request()
       })
@@ -815,6 +889,8 @@ export class Portal {
           return needsSignIn
         }
         if (site === 'room' && !opts.body && [400, 404].includes(result.code)) return requireUser(page, site)
+        if (result.code === 413 && !opts.body && !opts.form)
+          throw new Notice('校方返回的内容过大（413），无法安全读取整页。')
         check(
           result.code >= 200 && result.code < 300,
           '学校未确认请求（HTTP ' + result.code + '），请检查服务权限和开放时间。',

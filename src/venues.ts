@@ -208,7 +208,7 @@ export class VenueAccess {
     check(!failed || successful, '没有房间类型返回可核对的时段，请检查学校服务和授权。')
     return { rooms, failed, needsEmail: await this.portal.spaceNeedsEmail?.() }
   }
-  private async seats(request: Query, signal: AbortSignal) {
+  private async seats(request: Query, signal: AbortSignal, snapshot: boolean) {
     const selected = request.library ?? '35'
     let refreshed = false
     const get = async (path: string) => {
@@ -220,7 +220,8 @@ export class VenueAccess {
     }
     // Every floor shares the same page. Drain outstanding reads before a CAS
     // navigation or failure, then replay only explicitly expired GETs once.
-    const areas = async (paths: string[]) => {
+    let missingFloors = 0
+    const areas = async (paths: string[], allowPartial = false) => {
       const values: Data[][] = []
       let pending = paths.map((_, index) => index)
       while (pending.length) {
@@ -228,7 +229,17 @@ export class VenueAccess {
         signal.throwIfAborted()
         const expired: number[] = []
         for (const [index, result] of results.entries()) {
-          if (result.status === 'rejected') throw result.reason
+          if (result.status === 'rejected') {
+            // A plan is read-only. A standalone query can issue booking references and must remain strict.
+            if (
+              !allowPartial ||
+              result.reason instanceof ServiceVerification ||
+              result.reason instanceof LoginRequired
+            )
+              throw result.reason
+            missingFloors++
+            continue
+          }
           if (result.value === undefined) expired.push(pending[index])
           else values[pending[index]] = result.value
         }
@@ -246,8 +257,12 @@ export class VenueAccess {
     const batchSize = 3
     for (let offset = 0; offset < enabled.length; offset += batchSize) {
       const batch = enabled.slice(offset, offset + batchSize)
-      const listings = await areas(batch.map((floor) => key(floor.id) + '/date/' + request.date))
+      const listings = await areas(
+        batch.map((floor) => key(floor.id) + '/date/' + request.date),
+        snapshot,
+      )
       for (const [index, floor] of batch.entries()) {
+        if (!listings[index]) continue
         const sections = []
         for (const seat of listings[index]) {
           if (seat.type !== 1) continue
@@ -269,7 +284,12 @@ export class VenueAccess {
         floors.push({ name: floor.name, sections })
       }
     }
-    return { libraries: [{ name: libraries[Number(selected) as keyof typeof libraries], floors }] }
+    check(!missingFloors || floors.length, '该馆所有楼层均未返回可核对的余量，请稍后重新查询。')
+    return {
+      partial: missingFloors > 0,
+      missingFloors,
+      libraries: [{ name: libraries[Number(selected) as keyof typeof libraries], floors }],
+    }
   }
   private async draw(plan: string, date: string, signal: AbortSignal) {
     const data = await this.sport('lottery/plan/detail?lotteryUuid=' + key(plan), signal)
@@ -419,7 +439,8 @@ export class VenueAccess {
     )
     return { available, lottery, errors, partial: scenes.length > 10 }
   }
-  async read(request: Query, signal: AbortSignal) {
+  async read(request: Query, signal: AbortSignal, snapshot = false) {
+    if (request.area === 'seat' && request.action === 'search') return this.seats(request, signal, snapshot)
     // Once this tab requires the official UI, avoid repeatedly issuing a
     // rejected direct read. The next tab/session negotiates independently.
     if (request.action === 'catalog') return this.portal.readSports(request, signal, false)
@@ -472,7 +493,8 @@ export class VenueAccess {
     }
     if (request.area === 'room') return this.activityRooms(request, signal)
     if (request.area === 'sport') return this.sports(request, signal)
-    return request.area === 'space' ? this.spaces(request, signal) : this.seats(request, signal)
+    check(request.area === 'space', '请选择场馆。')
+    return this.spaces(request, signal)
   }
   async change(request: Query, option: Option, change: Change, commit: boolean, signal: AbortSignal) {
     const { id, row } = option,

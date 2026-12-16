@@ -194,7 +194,13 @@ export async function dayPlan(
         name: r.title,
         ...r.snapshot,
       })),
-      note: !rows.length ? '未查到可核对的统计。' : rows.length > 5 ? '仅列余量最高的五个区域。' : undefined,
+      note:
+        [
+          snapshot.incompleteSources?.length ? snapshot.message : '',
+          !rows.length ? '未查到可核对的统计。' : rows.length > 5 ? '仅列已核实余量最高的五个区域。' : '',
+        ]
+          .filter(Boolean)
+          .join('') || undefined,
     })
   }
   const sport = await part('sport/search', () =>

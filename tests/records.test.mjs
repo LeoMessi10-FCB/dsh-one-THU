@@ -106,6 +106,71 @@ test('distinct personal programs use only the IDs returned by the school', async
     /未能确认/,
   )
 })
+test('programs keep verified rows and original version numbers, fall back only to in-plan courses', async () => {
+  const requests = []
+  const portal = {
+    hold: () => () => {},
+    async text(_site, path) {
+      requests.push(path)
+      if (path.includes('grPyfabks'))
+        return '?fajhh=0012&amp;other=x&amp;m=pyfakzFrame "?m=pyfakzFrame&fajhh=13"'
+      if (path.endsWith('=0012')) throw new Error('sensitive')
+      return (
+        '<div id="content_1">' +
+        table([
+          ['专业', '必修', '00000001', '示例', '1'],
+          ['00000002', '', ''],
+        ]) +
+        '</div>'
+      )
+    },
+  }
+  const read = () =>
+    lib.queryRecords(
+      { courses: { portal }, sessionSignal: (s) => s },
+      { topic: 'records', keyword: '个人培养方案' },
+      signal(),
+    )
+  const result = await read()
+  assert.deepEqual(result.rows, [['2', '必修', '专业', '00000001', '示例', '1']])
+  assert.deepEqual(result.incompleteSources, ['方案1', '个人培养方案'])
+  assert.doesNotMatch(JSON.stringify(result), /sensitive|0012/)
+  assert.equal(requests.length, 3)
+  portal.text = async (_s, path) => (path.includes('grPyfabks') ? 'no recognized link' : sample)
+  const partial = await read()
+  assert.match(partial.source, /完成情况/)
+  assert.ok(partial.rows.length && partial.rows.every((r) => !r[0] && r[1] !== '方案外' && r.length === 6))
+  assert.doesNotMatch(JSON.stringify(partial), /3\.71|A-|课外选修/)
+  let denied = 0
+  portal.text = async () => {
+    denied++
+    throw new lib.ServiceVerification('请验证')
+  }
+  await assert.rejects(read(), lib.ServiceVerification)
+  assert.equal(denied, 1)
+})
+test('public jobs read only the fixed list and do not require the campus browser', async (t) => {
+  let body =
+    '<ul id="todayList"><li><span>2026-12-16</span><a href="/private">校园招聘</a></li><li><span>2026-02-31</span><a>bad</a></li></ul>'
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(new URL(url).hostname, 'career.cic.tsinghua.edu.cn')
+    assert.equal(init.credentials, 'omit')
+    assert.equal(init.redirect, 'error')
+    assert.doesNotMatch(url, /校园招聘/)
+    return new Response(body)
+  })
+  const read = () =>
+    lib.queryRecords(
+      { courses: {}, sessionSignal: (s) => s },
+      { topic: 'records', keyword: '招聘信息', filter: '校园招聘' },
+      signal(),
+    )
+  const jobs = await read()
+  assert.deepEqual(jobs.rows, [['2026-12-16', '校园招聘']])
+  assert.deepEqual(jobs.incompleteSources, ['招聘信息'])
+  body = '<a href="/login">用户登录</a>'
+  await assert.rejects(read(), lib.UnverifiedList)
+})
 test('term plan joins selected sections by code, surviving failure of the second read', async () => {
   const calls = []
   const portal = {

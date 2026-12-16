@@ -381,6 +381,7 @@ export function project(request: Query, data: any): Search {
     context.date = request.date
     context.observedAt = new Date(Date.now() + 28800000).toISOString().slice(0, 19) + '+08:00'
     message = '区域余量为查询时快照，目标时段实际余座待确认。正文和时间表均不得写成全天或到场保证。'
+    if (data.missingFloors) message += '有' + data.missingFloors + '个楼层未核实。'
     for (const lib of list.parse(data.libraries))
       for (const floor of list.parse(lib.floors))
         for (const seat of list.parse(floor.sections)) {
@@ -514,14 +515,14 @@ export class Reservations {
   constructor(portal: Portal) {
     this.access = new VenueAccess(portal)
   }
-  async query(request: Query, signal: AbortSignal): Promise<Search> {
+  async query(request: Query, signal: AbortSignal, snapshot = false): Promise<Search> {
     check(request.area !== 'course', '请选择场馆。')
     if (request.action === 'search') {
       const date = day.parse(request.date)
       check(date >= beijing(), '不能查询过去的日期。')
       if (request.area === 'seat') check(date <= beijing(1), '自习座位仅支持今天和明天。')
     }
-    return project(request, await this.access.read(request, signal))
+    return project(request, await this.access.read(request, signal, snapshot))
   }
   async change(
     request: Query,

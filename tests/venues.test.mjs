@@ -205,6 +205,45 @@ test('a failed floor drains its batch before returning without renewing, issuing
   assert.deepEqual(reads, [1, 2, 3])
   assert.equal(board.refs.size, 0)
 })
+test('seat snapshot keeps good floors without references while verification still stops the read', async () => {
+  let problem = new Error('private')
+  const ok = (childArea) => ({ status: 1, data: { list: { childArea } } })
+  const board = boardFor({
+    async json(_site, path) {
+      if (path.endsWith('/35'))
+        return ok([1, 2, 3, 4].map((id) => ({ id, name: '楼层' + id, type: 0, isValid: 1 })))
+      const id = Number(path.split('/')[3])
+      if (id === 2) throw problem
+      return ok([
+        {
+          id,
+          type: 1,
+          isValid: 1,
+          name: '区域' + id,
+          TotalCount: 20,
+          UnavailableSpace: 2,
+          area_times: { data: { list: [{ id: 5 }] } },
+        },
+      ])
+    },
+  })
+  const query = () =>
+    board.read(
+      {},
+      { area: 'seat', action: 'search', date: lib.beijing(), library: '35' },
+      AbortSignal.timeout(4000),
+      'snapshot',
+    )
+  const data = await query()
+  assert.equal(data.rows.length, 3)
+  assert.ok(data.rows.every((r) => !r.ref && !r.actions.length && r.snapshot.available === 18))
+  assert.equal(board.refs.size, 0)
+  assert.ok(data.incompleteSources.length)
+  assert.match(data.message, /1个楼层/)
+  assert.doesNotMatch(JSON.stringify(data), /private/)
+  problem = new lib.ServiceVerification('请验证')
+  await assert.rejects(query(), lib.ServiceVerification)
+})
 test('an ambiguous revoke response stops before removing a draft', async () => {
   const writes = []
   const b = boardFor({

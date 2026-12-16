@@ -1,4 +1,4 @@
-import type { Page } from 'playwright'
+import type { Frame, Page } from 'playwright'
 import { applicationMenu, dashboard, follow } from './application-menu.ts'
 import { serviceList } from './directory.ts'
 import { check, UnverifiedList, ServiceVerification } from './input.ts'
@@ -82,7 +82,7 @@ export const entryNames: Partial<Record<RecordName, string>> = {
   工作坊: '学习发展中心工作坊预约',
   咨询预约: '学习发展中心咨询预约与反馈',
   阳光长跑: '阳光长跑成绩查询',
-  学费发票: '学费、住宿费电子发票下载',
+  学费发票: '电子发票(票据)下载',
   调宿申请: '国内学生住宿申请及调整',
   门诊排班: '网上挂号',
   毕业及学位申请: '毕业及学位申请（主修专业）',
@@ -117,9 +117,61 @@ const sections: Partial<Record<RecordName, string[]>> = {
   调宿申请: ['我的申请', '申请记录'],
   教学楼研讨间预约: ['场地列表', '空闲查询'],
   会议室预定: ['会议室列表'],
-  招聘信息: ['招聘会信息', '宣讲会列表'],
 }
 async function selectList(page: Page, name: RecordName, signal: AbortSignal) {
+  const library = name === '当前借阅' || name === '预约到书'
+  if (library && new URL(page.url()).origin === 'https://discover.lib.tsinghua.edu.cn') {
+    const sso = page.locator('.login_btn.unify button:visible').filter({ hasText: /^\s*统一认证\s*$/ })
+    const active = page.locator('.my-lib-tab-item.on:visible')
+    await sso
+      .or(active)
+      .or(page.locator('[role=tab]:visible'))
+      .first()
+      .waitFor({ timeout: 3500, signal })
+      .catch((e) => {
+        if (e.name !== 'TimeoutError') throw e
+      })
+    const current = new URL(page.url())
+    if (
+      current.origin === 'https://discover.lib.tsinghua.edu.cn' &&
+      current.pathname === '/login' &&
+      (await sso.count()) === 1 &&
+      (await sso.evaluate((e) => !e.closest('form,a')))
+    ) {
+      await sso.click({ timeout: 3500, signal })
+      await active
+        .first()
+        .waitFor({ timeout: 6500, signal })
+        .catch((e) => {
+          if (e.name !== 'TimeoutError') throw e
+        })
+    }
+    if (name === '当前借阅' && (await active.filter({ hasText: /当前借阅/ }).count()) === 1) return
+  }
+  if (
+    name === 'SRT' &&
+    new URL(page.url()).hostname === 'zhjw.cic.tsinghua.edu.cn' &&
+    allowed(new URL(page.url()))
+  ) {
+    const link = page.locator('.menu > a:visible').filter({ hasText: /^\s*当前项目\s*$/ })
+    if (
+      (await link.count()) === 1 &&
+      (await link.evaluate((el) => {
+        const href = new URL((el as HTMLAnchorElement).href, location.href)
+        return (
+          !el.closest('form') &&
+          !el.classList.contains('focused') &&
+          !href.username &&
+          !href.password &&
+          href.origin === location.origin &&
+          href.pathname === '/s_srt.v_srt_xslx_dqxx.do'
+        )
+      }))
+    ) {
+      await link.click({ timeout: 3500, signal })
+    }
+    return
+  }
   const labels = sections[name]
   if (!labels) return
   const url = new URL(page.url())
@@ -151,45 +203,181 @@ async function selectList(page: Page, name: RecordName, signal: AbortSignal) {
     await target.click({ timeout: 2500, signal })
   }
 }
+async function visibleFrame(frame: Frame, page: Page, origin: string) {
+  for (let current: Frame | null = frame; current; current = current.parentFrame()) {
+    if (new URL(current.url(), page.url()).origin !== origin) return false
+    if (current === page.mainFrame()) return true
+    const element = await current.frameElement()
+    try {
+      if (!(await element.isVisible())) return false
+    } finally {
+      await element.dispose()
+    }
+  }
+  return false
+}
+const invoiceColumns = ['开票日期', '项目', '类型', '金额']
 async function invoiceList(page: Page, signal: AbortSignal): Promise<Sheet> {
-  const rows = await page.evaluate(async () => {
+  const result = await page.evaluate(async () => {
     if (location.origin !== 'https://dzpj.tsinghua.edu.cn') return
     const response = await fetch('/invoiceSys/getList.do', {
       method: 'POST',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        Accept: 'application/json, text/javascript, */*; q=0.01',
+      },
+      mode: 'same-origin',
       redirect: 'error',
       signal: AbortSignal.timeout(8000),
       body: new URLSearchParams({ page: '1', limit: '20', columnName: 'inv_date', sort: 'desc' }),
     })
-    if (!response.ok) return
-    const data = await response.json()
+    if ([401, 403].includes(response.status)) return 'verification'
+    if (!response.ok) return 'unavailable'
+    const text = await response.text()
+    if (/^\s*</.test(text) && /电子身份服务|type=["']password["']|登\s*录/.test(text.slice(0, 12000)))
+      return 'verification'
+    let data
+    try {
+      data = JSON.parse(text.trim())
+      if (typeof data === 'string' && data.trim().startsWith('{')) data = JSON.parse(data)
+    } catch {
+      return 'format'
+    }
+    if (!data || typeof data !== 'object') return 'invalid'
     if (
-      !Array.isArray(data?.data) ||
-      (data.code != null && Number(data.code) !== 0) ||
-      (data.data.length === 0 && Number(data.count) !== 0)
+      ['401', '403'].includes(String(data.code)) ||
+      /未登录|请.*登录|登录.*(?:超时|失效|过期)|没有权限|未授权/.test(String(data.msg ?? data.message ?? ''))
     )
-      return
-    return data.data.slice(0, 20).map((row: Record<string, unknown>) => {
-      const date = String(row.inv_date ?? ''),
-        amount = String(row.inv_amount ?? ''),
-        kind = String(row.inv_typeStr ?? ''),
-        item = String(row.financial_item_name ?? row.payment_item_type_name ?? '')
-      if (!/^\d{4}[-/]?\d\d[-/]?\d\d/.test(date) || !/^[-+]?\d+(?:\.\d+)?$/.test(amount)) return []
-      return [
-        date.slice(0, 10),
-        ...[item, kind].map((v) =>
-          /^[\u4e00-\u9fa5\w（）()、. /-]{1,50}$/.test(v) && !/\d{8}/.test(v) ? v : '',
-        ),
-        amount,
-      ]
-    }) as string[][]
+      return 'verification'
+    if (data.success === false || (data.code != null && !/^(?:0+|200)$/.test(String(data.code))))
+      return 'rejected'
+    const list = Array.isArray(data.data) ? data.data : (data.rows ?? data.data?.rows ?? data.data?.records)
+    const count = data.count ?? data.total ?? data.data?.total
+    const zero = count === 0 || count === '0'
+    if (!Array.isArray(list)) {
+      if (
+        zero &&
+        data.data === null &&
+        (data.success === true || data.code === 0 || data.code === '0') &&
+        !data.error
+      )
+        return { rows: [], skipped: 0 }
+      return 'invalid'
+    }
+    if ((!list.length && !zero) || (list.length && zero)) return 'unknown'
+    const rows: string[][] = []
+    let skipped = 0
+    const safe = (s: unknown) =>
+      typeof s === 'string' && /^[\u4e00-\u9fa5\w（）()、. /-]{1,50}$/.test(s) && !/\d{8}/.test(s)
+        ? s.trim()
+        : ''
+    for (const row of list.slice(0, 20)) {
+      const items = [row?.financial_item_name, row?.payment_item_type_name].map(safe).filter(Boolean)
+      const item = items.find((v) => /学费|住宿费/.test(v))
+      if (!item) {
+        if (!items.length) skipped++
+        continue
+      }
+      const match = /^(\d{4})[-/]?(\d\d)[-/]?(\d\d)(?:$|[ T])/.exec(String(row.inv_date ?? '').trim())
+      const date = match?.slice(1).join('-')
+      const amount = String(row.inv_amount ?? '').trim()
+      if (
+        !date ||
+        !Number.isFinite(Date.parse(date)) ||
+        new Date(date).toISOString().slice(0, 10) !== date ||
+        !/^[-+]?\d+(?:\.\d+)?$/.test(amount)
+      ) {
+        skipped++
+        continue
+      }
+      rows.push([date, item, safe(row.inv_typeStr), amount])
+    }
+    return { rows, skipped }
   })
   signal.throwIfAborted()
-  check(rows && rows.every((row) => row.length === 4), '未能核对电子票据清单，请检查该系统的授权。')
+  if (result === 'verification')
+    throw new ServiceVerification('电子票据系统需要单独验证，请在「电子发票(票据)下载」入口核对授权。')
+  if (result === 'unavailable') throw new UnverifiedList('电子票据列表暂不可用，请稍后重查。')
+  if (result === 'format') throw new UnverifiedList('电子票据系统返回了非列表页面，未能核对票据。')
+  if (result === 'rejected') throw new UnverifiedList('电子票据系统未确认查询成功，请在校方票据页核对。')
+  if (result === 'unknown')
+    throw new UnverifiedList('未能核实电子票据总数与列表是否一致，不能确认是否有票据。')
+  if (!result || result === 'invalid')
+    throw new UnverifiedList('电子票据系统未返回有效清单，请核对登录和查询范围。')
+  if (result.skipped && !result.rows.length)
+    throw new UnverifiedList('部分票据未标明收费项目、日期或金额，无法确认是否含学费或住宿费。')
   return {
     source: '校方电子票据 · 近期记录',
-    columns: ['开票日期', '项目', '类型', '金额'],
-    rows: rows.filter((row) => /学费|住宿费/.test(row[1])),
-    note: '仅查最新 20 项电子票据中明确标注学费或住宿费的项目。未下载票据，未列出不表示欠费。',
+    columns: invoiceColumns,
+    rows: result.rows,
+    incompleteSources: result.skipped ? ['学费发票'] : undefined,
+    note:
+      (result.skipped ? '部分票据字段不全，已略过。' : '') +
+      '仅查最新 20 项电子票据中明确标注学费或住宿费的项目。未下载票据，未列出不表示欠费。',
+  }
+}
+// Some versions only hydrate the table inside the official invoice frame. Never read
+// customer columns, attributes containing document IDs, or activate download controls.
+async function invoicePage(page: Page, signal: AbortSignal, timeout: number): Promise<Sheet> {
+  const origin = 'https://dzpj.tsinghua.edu.cn'
+  try {
+    return await invoiceList(page, signal)
+  } catch (error) {
+    if (!(error instanceof UnverifiedList)) throw error
+    const end = Date.now() + Math.min(timeout, 3200)
+    while (Date.now() < end && new URL(page.url()).origin === origin) {
+      signal.throwIfAborted()
+      for (const frame of page.frames().slice(0, 8)) {
+        if (!(await visibleFrame(frame, page, origin))) continue
+        const rows = await frame
+          .evaluate((expected) => {
+            if (location.origin !== expected || document.querySelector('input[type=password]')) return []
+            const visible = (el: Element) =>
+              el.getClientRects().length && getComputedStyle(el).visibility === 'visible'
+            const rows: string[][] = []
+            for (const row of Array.from(document.querySelectorAll('tbody tr')).slice(0, 80)) {
+              if (!visible(row)) continue
+              const field = (key: string) => {
+                const cell = row.querySelector<HTMLElement>(
+                  'td[data-field="' + key + '"],td[field="' + key + '"]',
+                )
+                return cell && visible(cell) && !cell.querySelector('input,button,form,select,textarea')
+                  ? cell.innerText.trim()
+                  : ''
+              }
+              const item = [field('financial_item_name'), field('payment_item_type_name')].find((v) =>
+                /学费|住宿费/.test(v),
+              )
+              const date = field('inv_date').slice(0, 10)
+              const amount = field('inv_amount')
+              if (
+                !item ||
+                !/^[\u4e00-\u9fa5（）()、. /-]{1,50}$/.test(item) ||
+                !/^\d{4}-\d\d-\d\d$/.test(date) ||
+                !Number.isFinite(Date.parse(date)) ||
+                new Date(date).toISOString().slice(0, 10) !== date ||
+                !/^[-+]?\d+(?:\.\d+)?$/.test(amount)
+              )
+                continue
+              rows.push([date, item, '', amount])
+            }
+            return rows
+          }, origin)
+          .catch((e) => {
+            if (!/context was destroyed|detached/i.test(String(e))) throw e
+          })
+        if (rows?.length && new URL(page.url()).origin === origin)
+          return {
+            source: '校方电子票据 · 可见清单',
+            columns: invoiceColumns,
+            rows,
+            incompleteSources: ['学费发票'],
+            note: error.message + '仅列页面上能核实的学费与住宿费记录，未下载票据。',
+          }
+      }
+      await page.waitForTimeout(300)
+    }
+    throw error
   }
 }
 // This function executes inside the destination. Never transport a raw page, a form,
@@ -198,20 +386,39 @@ function extract({
   origin,
   fields,
   required,
-  todo,
+  name,
 }: {
   origin: string
   fields: string[]
   required: string[]
-  todo: boolean
+  name: RecordName
 }) {
   if (location.origin !== origin || document.querySelector('input[type=password]')) return
   const visible = (el: Element) =>
     el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible'
   const text = (el: Element) => (visible(el) ? (el as HTMLElement).innerText.trim().replace(/\s+/g, ' ') : '')
+  const loanTabs =
+    name === '当前借阅' ? Array.from(document.querySelectorAll('.my-lib-tab-item.on')).filter(visible) : []
+  if (loanTabs.length && !loanTabs.some((el) => text(el).startsWith('当前借阅'))) return
   const safe = (s: string) =>
     s.length <= 128 &&
     !/(https?:|@|\d{9}|证件|身份证|银行卡|密码|病历|诊断|处方|验证码|[\u202a-\u202e])/i.test(s)
+  if (name === '门户待办' && location.origin === 'https://info.tsinghua.edu.cn') {
+    const panel = Array.from(document.querySelectorAll('.dbsx:not(.news)')).find(
+      (el) => visible(el) && Array.from(el.querySelectorAll('.hdrc')).some((h) => text(h) === '待办事项'),
+    )
+    if (panel) {
+      const items = Array.from(panel.querySelectorAll('ul.todolist > a')).filter(visible)
+      const rows = items.flatMap((item) => {
+        const [label, count] = Array.from(item.querySelectorAll(':scope > span')).map(text)
+        return label && safe(label) && !/^(null|undefined)$/i.test(label) && /^\d{1,5}\+?$/.test(count ?? '')
+          ? [[label, count]]
+          : []
+      })
+      if (rows.length)
+        return { columns: ['待办来源', '页面数量'], rows, incomplete: rows.length !== items.length }
+    }
+  }
   const tables = document.querySelectorAll('.el-table,.ant-table,table,[role=grid],[role=table]')
   for (const table of Array.from(tables).slice(0, 60)) {
     if (!visible(table)) continue
@@ -226,11 +433,15 @@ function extract({
           line.querySelectorAll(
             ':scope > th,:scope > td,:scope > [role=cell],:scope > [role=columnheader],:scope > [role=gridcell]',
           ),
-        )
+        ).filter(visible)
       const header = cells(lines[i]).map((cell) => text(cell).replace(/\s/g, ''))
       const indices = header.flatMap((label, n) => (fields.includes(label) ? [n] : []))
       const columns = indices.map((n) => header[n])
       if (new Set(columns).size < 2 || !columns.some((c) => required.includes(c))) continue
+      if (name === 'SRT' && !columns.includes('项目名称') && !columns.includes('课题名称')) continue
+      if (name === '当前借阅' && !columns.some((c) => ['书名', '题名', '书刊名', '题名与责任者'].includes(c)))
+        continue
+      if (name === '文素讲座' && !columns.some((c) => /^讲座(题目|名称|主题)$/.test(c))) continue
       const rows: string[][] = []
       let incomplete = false
       for (const line of lines.slice(i + 1, i + 501)) {
@@ -259,9 +470,26 @@ function extract({
           rows.push(row)
       }
       if (rows.length) return { columns, rows, incomplete }
+      if (table.querySelector('[aria-busy=true],.el-loading-mask:not([style*="display: none"])')) continue
+      const emptyLoans =
+        name === '当前借阅' &&
+        location.origin === 'https://discover.lib.tsinghua.edu.cn' &&
+        loanTabs.length === 1 &&
+        columns.includes('借阅日期') &&
+        columns.includes('到期日期') &&
+        lines.length === 1 &&
+        Array.from(table.querySelectorAll('.el-table__empty-text')).some((el) => text(el) === '暂无数据')
+      const emptyLectures =
+        name === '文素讲座' &&
+        location.hostname === 'zhjw.cic.tsinghua.edu.cn' &&
+        columns.includes('讲座日期') &&
+        table.querySelector('tbody.yui-dt-data') &&
+        !table.querySelector('tbody.yui-dt-data tr') &&
+        Array.from(table.querySelectorAll('tbody.yui-dt-message td.yui-dt-empty')).some(visible)
+      if (emptyLoans || emptyLectures) return { columns, rows: [], incomplete: false }
     }
   }
-  if (todo) {
+  if (name === '门户待办') {
     for (const label of Array.from(document.querySelectorAll('h2,h3,h4,.panel-title,.title,.tab-title'))) {
       if (!/^(我的)?待办(事项|任务)?$/.test(text(label))) continue
       const rows = Array.from(label.closest('section,.panel,.card,.box')?.querySelectorAll('li a') ?? [])
@@ -295,6 +523,11 @@ export async function visibleSheet(
   const required = (specific[kind] ?? profiles[kind]).split(' ')
   const fields = [
     ...profiles[kind].split(' '),
+    ...(name === '文素讲座' ? ['讲座日期'] : []),
+    ...(name === '当前借阅' ? ['馆藏位置'] : []),
+    ...(name === 'SRT'
+      ? ['学年学期', '批次', '项目状态', '是否确认', '导师审核情况', '院系审核情况', '教务处审核情况']
+      : []),
     ...(['clinic', 'loans', 'requests'].includes(kind)
       ? []
       : [
@@ -312,54 +545,77 @@ export async function visibleSheet(
           '审核状态',
         ]),
   ]
-  const end = Date.now() + Math.min(7500, timeout)
   await page.waitForLoadState('domcontentloaded', { timeout, signal })
   await selectList(page, name, signal)
+  const end = Date.now() + Math.min(7500, timeout)
+  let emptyFrame: string | undefined
   do {
     signal.throwIfAborted()
+    let currentEmpty: string | undefined
     const url = new URL(page.url())
     if (
       name === '学费发票' &&
       url.origin === 'https://dzpj.tsinghua.edu.cn' &&
       !(await page.locator('input[type=password]').count())
-    )
-      return invoiceList(page, signal)
+    ) {
+      await page.waitForLoadState('load', { timeout: Math.min(timeout, 4500), signal }).catch((e) => {
+        if (e.name !== 'TimeoutError') throw e
+      })
+      signal.throwIfAborted()
+      if (new URL(page.url()).origin === url.origin) return invoicePage(page, signal, timeout)
+    }
     if (
       allowed(url) &&
+      name !== '学费发票' &&
       (!['loans', 'requests'].includes(kind) || url.hostname === 'discover.lib.tsinghua.edu.cn')
     ) {
       for (const frame of page.frames().slice(0, 10)) {
         const frameURL = new URL(frame.url(), url)
-        if (!allowed(frameURL) || frameURL.origin !== url.origin) continue
+        if (!allowed(frameURL) || !(await visibleFrame(frame, page, url.origin))) continue
         const data = await frame
-          .evaluate(extract, { origin: url.origin, fields, required, todo: kind === 'todo' })
+          .evaluate(extract, { origin: url.origin, fields, required, name })
           .catch((e) => {
             if (!/context was destroyed|detached/i.test(String(e))) throw e
           })
         if (data && new URL(page.url()).origin === url.origin) {
+          if (!data.rows.length) {
+            currentEmpty = frame.url()
+            if (emptyFrame !== currentEmpty) continue
+          }
           return {
             source: name + ' · ' + url.hostname,
             incompleteSources: data.incomplete ? [name] : undefined,
             columns: data.columns,
             rows: data.rows,
             note:
-              '仅当前可见列表，可能有分页。' +
-              (data.incomplete ? '部分行或字段未展示。' : '') +
-              (kind === 'loans'
-                ? '续借资格仅以明确标记为准。'
-                : kind === 'space'
-                  ? '空闲与本人资格须分别核对。'
-                  : kind === 'money'
-                    ? '未列出不代表欠缴或未到账。'
-                    : '未提交或变更业务。'),
+              name === 'SRT'
+                ? '仅列当前可见项目表，不含其他标签页、结题项目或报名资格。'
+                : data.columns[0] === '待办来源'
+                  ? '门户按系统显示待办数量，不包含每项详情。'
+                  : !data.rows.length
+                    ? '校方当前列表明确显示为空，仅限本页范围。'
+                    : '仅当前可见列表，可能有分页。' +
+                      (data.incomplete ? '部分行或字段未展示。' : '') +
+                      (kind === 'loans'
+                        ? '续借资格仅以明确标记为准。'
+                        : kind === 'space'
+                          ? '空闲与本人资格须分别核对。'
+                          : kind === 'money'
+                            ? '未列出不代表欠缴或未到账。'
+                            : '未提交或变更业务。'),
           }
         }
       }
     }
+    emptyFrame = currentEmpty
     await page.waitForTimeout(300)
   } while (Date.now() < end)
   const url = new URL(page.url())
-  if (url.hostname === 'id.tsinghua.edu.cn' || (await page.locator('input[type=password]:visible').count()))
+  if (
+    url.hostname === 'id.tsinghua.edu.cn' ||
+    (url.origin === 'https://discover.lib.tsinghua.edu.cn' && url.pathname === '/login') ||
+    (await page.locator('input[type=password]:visible').count())
+  )
     throw new ServiceVerification(name + '需要单独验证，请在办事导航打开对应校方入口。')
   throw new UnverifiedList(name + '未显示可核对的列表，可能需要选择条件或另行授权。不能据此判断没有记录。')
 }

@@ -268,12 +268,23 @@ Portal.prototype.json=async function(site,path,signal,options={}){
     baseURL: 'http://127.0.0.1:' + server.address().port,
     async exercise(page) {
       const input = page.locator('[contenteditable="true"]:visible, textarea:visible').first()
+      const summaries = page.locator('.ot-tool-call > summary')
+      const showCompletedCalls = async () => {
+        // The reply streams before DSH closes the turn and applies its disclosure policy.
+        const completed = page.locator('button[data-turn-process][aria-expanded]')
+        await completed.waitFor()
+        if ((await completed.getAttribute('aria-expanded')) === 'false') await completed.click()
+        // The host can also group multiple reads under a second disclosure.
+        const group = page.locator('button[data-process-activity]')
+        await group.or(summaries).filter({ visible: true }).first().waitFor()
+        for (const toggle of await group.all())
+          if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click()
+      }
       if (directory) {
         await input.fill('查 2027 年 1 月 9 日的考试和我的未完成课组，再从办事导航里找到考场查询，帮我打开。')
         await input.press('Enter')
         const deny = page.getByRole('button', { name: /拒绝/ }).first()
         await deny.waitFor({ timeout: 60000 })
-        const summaries = page.locator('.ot-tool-call > summary')
         await summaries.filter({ hasText: '教务日历 · 2027-01-09' }).first().waitFor()
         await page.getByRole('alert').filter({ hasText: '二选一' }).first().waitFor()
         const services = summaries.filter({ hasText: 'one_thu_campus services · 已返回' }).first()
@@ -305,6 +316,7 @@ Portal.prototype.json=async function(site,path,signal,options={}){
           .waitFor()
         await deny.click()
         await page.getByText('已保留在当前对话，未打开校方网页').first().waitFor({ timeout: 30000 })
+        await showCompletedCalls()
         await summaries
           .filter({ hasText: /one_thu_action guide.*未批准，未执行/ })
           .first()
@@ -356,16 +368,7 @@ Portal.prototype.json=async function(site,path,signal,options={}){
         const reply = page.getByText(/录屏场景工具结果已核对|录屏场景测试失败/).first()
         await reply.waitFor({ timeout: 60000 })
         assert.match(await reply.innerText(), /已核对/)
-        const summaries = page.locator('.ot-tool-call > summary')
-        // The reply streams before DSH closes the turn and applies its disclosure policy.
-        const completed = page.locator('button[data-turn-process][aria-expanded]')
-        await completed.waitFor()
-        if ((await completed.getAttribute('aria-expanded')) === 'false') await completed.click()
-        // The host can also group multiple reads under a second disclosure.
-        const group = page.locator('button[data-process-activity]')
-        await group.or(summaries).filter({ visible: true }).first().waitFor()
-        for (const toggle of await group.all())
-          if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click()
+        await showCompletedCalls()
         for (const label of ['one_thu_search space/search', 'one_thu_campus plan'])
           await summaries
             .filter({ hasText: '清华校园 · ' + label + ' · 已返回' })

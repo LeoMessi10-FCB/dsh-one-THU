@@ -61,6 +61,11 @@ export const dedicatedReads = new Set<RecordName>([
   '我的空间预约',
   '馆藏检索',
   '学费发票',
+  '招聘信息',
+  '当前借阅',
+  '文素讲座',
+  '门户待办',
+  'SRT',
 ])
 export type Sheet = Coverage & {
   source: string

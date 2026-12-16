@@ -665,6 +665,21 @@ try {
     await page.setViewportSize({ width: 1376, height: 840 })
     await button('办事导航').click()
     await button('直接查询').click()
+    for (const [category, item, hint] of [
+      ['学习与待办', '门户待办', '按来源汇总的待办数量'],
+      ['学习与待办', '文素讲座', '已听讲座列表'],
+      ['图书与空间', '当前借阅', '不会替你续借'],
+      ['科研与交流', 'SRT', '当前项目页'],
+      ['财务与资助', '学费发票', '不下载票据'],
+      ['就业与离校', '招聘信息', '公开招聘首页'],
+    ]) {
+      await page.getByLabel('查询类别', { exact: true }).selectOption({ label: category })
+      await page.getByLabel('查询事项', { exact: true }).selectOption({ label: item })
+      await page.locator('.ot-records').getByText(hint, { exact: false }).waitFor()
+    }
+    await page
+      .locator('.ot-records')
+      .screenshot({ path: '.smoke/records-public.png', animations: 'disabled' })
     await page.getByLabel('查询类别', { exact: true }).selectOption({ label: '图书与空间' })
     assert.ok(await button('检索馆藏').isDisabled())
     await page.getByLabel('查询筛选词').fill('线性代数')

@@ -247,7 +247,11 @@ export class Board {
         options = rows?.map((row) => ({ row, id: row.course!.code + '-' + row.course!.seq }))
         rest = result
       } else {
-        const { options: found, ...result } = await this.venues.query(request, operationSignal)
+        const { options: found, ...result } = await this.venues.query(
+          request,
+          operationSignal,
+          view === 'snapshot',
+        )
         options = found
         rest = result
       }

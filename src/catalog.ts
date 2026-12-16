@@ -1,9 +1,52 @@
 import { chromium } from 'playwright'
-import { check } from './input.ts'
+import { load } from 'cheerio/slim'
+import { check, day, UnverifiedList } from './input.ts'
 import type { Sheet } from './record-types.ts'
 import type { Settings } from './input.ts'
 
 const origin = 'https://discover.lib.tsinghua.edu.cn'
+const recruitment = 'https://career.cic.tsinghua.edu.cn/xsglxt/f/jyxt/anony/xxfb'
+
+// The public page renders real list items, not the authenticated portal's navigation shell.
+export async function publicJobs(signal: AbortSignal): Promise<Sheet> {
+  const response = await fetch(recruitment, {
+    credentials: 'omit',
+    redirect: 'error',
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+  })
+  check(response.ok, '学生职业发展指导中心暂不可用，请稍后重查。')
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const bytes of response.body ?? []) {
+    size += bytes.length
+    check(size <= 2 * 1024 * 1024, '公开招聘页面过大，请核对官网。')
+    chunks.push(Buffer.from(bytes))
+  }
+  signal.throwIfAborted()
+  const $ = load(Buffer.concat(chunks).toString('utf8'))
+  $('script,style,form,[hidden],input,button').remove()
+  const items = $('#todayList > li')
+  const rows: string[][] = []
+  for (const li of items.toArray().slice(0, 60)) {
+    const date = $(li).children('span').first().text().trim()
+    const title = $(li).find('a').first().text().replace(/\s+/g, ' ').trim()
+    if (
+      day.safeParse(date).success &&
+      title &&
+      title.length <= 220 &&
+      !/https?:|@|\d{9}|[\u202a-\u202e]/i.test(title)
+    )
+      rows.push([date, title])
+  }
+  if (!rows.length) throw new UnverifiedList('未识别职业发展指导中心的招聘清单，不能据此判断没有招聘信息。')
+  return {
+    source: '学生职业发展指导中心 · 公开招聘信息',
+    columns: ['页面日期', '招聘标题与发布单位'],
+    rows,
+    incompleteSources: rows.length < items.length ? ['招聘信息'] : undefined,
+    note: '仅列官网公开首页，日期按页面原文。筛选限本页，不代表个人申请进度或岗位仍开放。',
+  }
+}
 // This public search deliberately does not load the student's profile.
 export async function catalog(
   browser: Settings['browser'],

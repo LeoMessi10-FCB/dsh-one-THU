@@ -1,7 +1,7 @@
-import { checkInput, message } from './input.ts'
-import { progress, termPlan, personalProgram, transcript } from './curriculum.ts'
+import { checkInput, message, UnverifiedList } from './input.ts'
+import { progress, termPlan, personalProgram, transcript, checkProgramAccess } from './curriculum.ts'
 import { countdown, discussions, dormSpace, exams, fitness, homework } from './study-records.ts'
-import { catalog } from './catalog.ts'
+import { catalog, publicJobs } from './catalog.ts'
 import { readService } from './record-pages.ts'
 import { markIncomplete, semester } from './shared.ts'
 import {
@@ -24,19 +24,46 @@ async function readSheet(
 ): Promise<Sheet> {
   const portal = board.courses.portal
   const academic = (path: string) => portal.text('academic', path, signal, { gbk: true })
+  const progressPage = () =>
+    academic(
+      '/jhBks.by_fascjgmxb_gr.do?m=queryFaScjgmx_gr&xsViewFlag=pyfa&pathContent=' +
+        encodeURIComponent('培养方案完成情况'),
+    )
   switch (name) {
     case '学分进度':
     case '未完成课组':
     case '方案课程':
-      return progress(
-        await academic(
-          '/jhBks.by_fascjgmxb_gr.do?m=queryFaScjgmx_gr&xsViewFlag=pyfa&pathContent=' +
-            encodeURIComponent('培养方案完成情况'),
-        ),
-        name,
-      )
+      return progress(await progressPage(), name)
     case '个人培养方案':
-      return personalProgram(portal, signal)
+      try {
+        return await personalProgram(portal, signal)
+      } catch (error) {
+        checkProgramAccess(error, signal)
+        // The completion report lists in-plan courses but cannot identify each program version.
+        try {
+          const alternate = progress(await progressPage(), '方案课程')
+          const rows = alternate.rows
+            .filter(([type]) => type !== '方案外')
+            .map((row) => ['', ...row.slice(0, 5)])
+          if (rows.length)
+            return {
+              source: alternate.source + ' · 方案内课程',
+              columns: ['方案序号', ...alternate.columns.slice(0, 5)],
+              rows,
+              incompleteSources: ['个人培养方案', ...(alternate.incompleteSources ?? [])],
+              note:
+                '个人方案详情未能读取。' +
+                message(error) +
+                '仅列完成情况页可核对的方案内课程，序号留空。无法确认完整清单、分版本要求或毕业资格。',
+            }
+        } catch (other) {
+          checkProgramAccess(other, signal)
+          throw new UnverifiedList(
+            '个人培养方案读取失败。' + message(error) + '完成情况页也未读到。' + message(other),
+          )
+        }
+        throw new UnverifiedList('个人培养方案与完成情况页均未能核实方案内课程。' + message(error))
+      }
     case '学期计划':
       return board.withCourseRead(signal, async (current) => {
         const term = q.semester ?? semester()
@@ -92,6 +119,8 @@ async function readSheet(
     }
     case '馆藏检索':
       return catalog(portal.publicBrowser, q.filter!, signal)
+    case '招聘信息':
+      return publicJobs(signal)
     default:
       return readService(portal, name, signal)
   }
@@ -145,7 +174,9 @@ export async function queryRecords(board: Board, q: RecordRequest, request: Abor
   const signal = board.sessionSignal(request)
   signal.throwIfAborted()
   // withCourseRead already owns the portal. A second hold would block SSO recovery.
-  const release = name === '学期计划' || name === '馆藏检索' ? undefined : board.courses.portal.hold()
+  const release = ['学期计划', '馆藏检索', '招聘信息'].includes(name)
+    ? undefined
+    : board.courses.portal.hold()
   try {
     const sheet = await readSheet(board, name, q, signal)
     signal.throwIfAborted()
