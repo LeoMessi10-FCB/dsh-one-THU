@@ -71,6 +71,21 @@ test('warning reuse is limited to one date and schedule and respects adjacent le
   assert.equal(lib.scheduleWarnings({ ...schedule, expires: 0 }, '2026-12-14')('09:34', '10:00'), '')
 })
 
+test('late course searches cannot repopulate the next session or a closed board', async () => {
+  for (const stop of ['invalidate', 'close']) {
+    const owner = {}
+    const pending = Promise.withResolvers()
+    const board = new Board({ query: () => pending.promise, close: async () => {} }, {})
+    const reading = board.read(owner, q, signal)
+    await board[stop]()
+    pending.resolve({ rows: [row('1001')] })
+    await assert.rejects(reading, { name: 'AbortError' })
+    assert.equal(board.ratings.last.has(owner), false)
+    assert.equal(board.refs.size, 0)
+    assert.equal(board.schedules.has(owner), false)
+  }
+})
+
 test('batch previews clashes, stops on unknown, rejects replay and stale rows', async () => {
   const { board, owner, change, written } = await fixture()
   const p = await board.prepare(owner, change, signal)

@@ -132,9 +132,7 @@ export class Board {
   }
   async close() {
     this.abort.abort()
-    this.refs.clear()
-    this.nextRefExpiry = Infinity
-    this.waiting.clear()
+    this.invalidate()
     await this.courses.close()
   }
   private purge(area?: Area) {
@@ -243,8 +241,8 @@ export class Board {
           request.action === 'timetable' ? { ...request, action: 'mine' } : request,
           operationSignal,
         )
+        operationSignal.throwIfAborted()
         if (rows && (request.action === 'timetable' || request.action === 'mine')) {
-          operationSignal.throwIfAborted()
           this.schedules.set(owner, {
             semester: request.semester!,
             courses: rows.map((row) => row.course!),
@@ -271,10 +269,10 @@ export class Board {
           operationSignal,
           view === 'snapshot',
         )
+        operationSignal.throwIfAborted()
         options = found
         rest = result
       }
-      operationSignal.throwIfAborted()
       if (!options) return rest
       if ((request.area === 'course' || request.area === 'space') && !rest.serviceState)
         rest.serviceState = '查询已授权'

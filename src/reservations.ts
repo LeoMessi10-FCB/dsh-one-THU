@@ -62,11 +62,15 @@ function parseRepeated(schema: z.ZodType<string>) {
     return parsed
   }
 }
-function formatWindow(start: unknown, end: unknown) {
+function formatWindow(start: unknown, end: unknown, compact = false) {
   const begin = venueTimestamp(start),
     finish = venueTimestamp(end)
-  if (begin === undefined || finish === undefined || begin >= finish) return '预约时间待核对'
-  return [begin, finish].map((timestamp) => beijingIso(timestamp).slice(0, 16).replace('T', ' ')).join(' – ')
+  if (begin === undefined || finish === undefined || begin >= finish) return
+  const stamp = (timestamp: number) => beijingIso(timestamp).replace('T', ' ').replace(/:00$/, '')
+  const from = stamp(begin),
+    to = stamp(finish)
+  if (from === to) return
+  return from + ' – ' + (compact && from.slice(0, 10) === to.slice(0, 10) ? to.slice(11) : to)
 }
 // The sports service returns Beijing wall time, sometimes as a legacy label.
 // Never apply the machine's timezone to timestamps without an offset.
@@ -77,16 +81,7 @@ function sportsOrderTime(value: unknown): string | undefined {
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const { startTime, endTime } = value as Record<string, unknown>
-  const stamp = (raw: unknown) => {
-    if (typeof raw !== 'string') return
-    const match = /^(\d{4}-\d{2}-\d{2})[ T]([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/.exec(raw)
-    if (!match || !day.safeParse(match[1]).success) return
-    return match[1] + ' ' + match[2] + ':' + match[3] + (match[4] && match[4] !== '00' ? ':' + match[4] : '')
-  }
-  const start = stamp(startTime),
-    end = stamp(endTime)
-  if (!start || !end || start >= end) return undefined
-  return start + ' – ' + (start.slice(0, 10) === end.slice(0, 10) ? end.slice(11) : end)
+  return formatWindow(startTime, endTime, true)
 }
 export type Option = {
   row: Row
@@ -192,6 +187,7 @@ export function project(request: Query, data: any): Search {
         message = '已读取学校页面的预约记录。取消操作请在该页面核对并完成。'
     } else if (request.area === 'space') {
       for (const order of recordsSchema.parse(data.orders)) {
+        const detail = formatWindow(order.resvBeginTime, order.resvEndTime)
         const room = order.resvDevInfoList?.[0] ?? order
         const states = [
           '预约成功',
@@ -211,11 +207,11 @@ export function project(request: Query, data: any): Search {
           entry(
             order.uuid ?? order.resvId,
             room.devName || room.roomName || order.kindName || '研讨间',
-            formatWindow(order.resvBeginTime, order.resvEndTime),
+            detail ?? '预约时间待核对',
             [order.resvId, states.filter((_, i) => order.resvStatus & (1 << i)).join('、')]
               .filter(Boolean)
               .join(' · '),
-            ['cancel'],
+            detail ? ['cancel'] : [],
           ),
         )
       }
@@ -235,15 +231,16 @@ export function project(request: Query, data: any): Search {
     } else {
       for (const application of recordsSchema.parse(data.items)) {
         const slot = application.records?.[0]
+        const detail = slot ? formatWindow(slot.start, slot.end) : String(application.created ?? '')
         const status = String(application.stage)
         const draft = request.action === 'drafts' && status === 'draft'
         options.push(
           entry(
             application.id,
             application.subject || '活动室申请',
-            slot ? formatWindow(slot.start, slot.end) : String(application.created),
+            detail || '预约时间待核对',
             (draft ? '草稿' : status === 'pending' ? '申请中' : '已拒绝') + ' · ' + application.id,
-            draft ? ['remove'] : status === 'pending' ? ['revoke'] : [],
+            !detail ? [] : draft ? ['remove'] : status === 'pending' ? ['revoke'] : [],
           ),
         )
       }

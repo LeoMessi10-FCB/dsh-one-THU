@@ -133,6 +133,33 @@ test('activity application does not remove a draft if the second step was not co
   assert.match(result.lines[0], /a1.*未确认/)
   assert.doesNotMatch(JSON.stringify(result), /private/)
 })
+test('unverified room times stay visible without issuing cancellation or removal actions', () => {
+  const order = {
+    resvId: 'abc',
+    kindName: '讨论',
+    resvBeginTime: date + ' 09:00:01',
+    resvEndTime: date + ' 10:00:00',
+  }
+  const space = (end) =>
+    lib.project({ area: 'space', action: 'mine' }, { orders: [{ ...order, resvEndTime: end }] }).options[0]
+      .row
+  assert.equal(space(order.resvEndTime).detail, date + ' 09:00:01 – ' + date + ' 10:00')
+  assert.deepEqual(space(order.resvEndTime).actions, ['cancel'])
+  for (const end of [undefined, '2026-02-30 10:00', date + ' 08:00', date + ' 09:00:01']) {
+    assert.deepEqual(space(end).actions, [])
+    assert.match(space(end).detail, /待核对/)
+  }
+  for (const stage of ['draft', 'pending']) {
+    const item = { id: 'abc', stage, records: [{ start: timestamp('09:00'), end: 'unknown' }] }
+    const { row } = lib.project(
+      { area: 'room', action: stage === 'draft' ? 'drafts' : 'mine' },
+      { items: [item] },
+    ).options[0]
+    assert.deepEqual(row.actions, [])
+    assert.match(row.detail, /待核对/)
+  }
+})
+
 test('draft deletion and revoke bind the verified ID and reject concurrent replay', async () => {
   for (const op of ['remove', 'revoke']) {
     const actions = []

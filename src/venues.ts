@@ -634,9 +634,10 @@ export class VenueAccess {
     const base = midnight(date)
     check(
       !pending.some((t) =>
-        t.records?.some(
-          (r: Data) => requireTimestamp(r.start) >= base && requireTimestamp(r.start) < base + 86400000,
-        ),
+        t.records?.some((record: Data) => {
+          const start = requireTimestamp(record.start)
+          return start >= base && start < base + 86400000
+        }),
       ),
       '当日已有待审申请。',
     )
