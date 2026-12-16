@@ -4,6 +4,10 @@
 
 ## 最近一次验收
 
+清华校园 `0.5.0` 的 Windows 验收环境使用 Node.js 26.13.1。复测时用同一安装包，分别设置 `DSH_BIN` 指向下方三版宿主，使用系统 Chrome 和隔离的 Web Profile 执行[本地复现](#本地复现)中的六项打包测试。对话使用本地模拟模型与合成数据，不连接真实校园账户。
+
+## 历史源码验收
+
 `6479bda` 在 Windows、Node.js 26.13.1 和 DSH 0.2.2-rc.5 下完成类型检查和 131 项离线回归，0 失败、0 跳过。另以打包副本和 Chrome 验证面板及 `--chat --directory` 对话。账号联调只读，不含下单、申请、付款或取消。测试数量随代码变化，复测时记录当次提交和实际输出。
 
 ## 直接查询回归
@@ -72,7 +76,7 @@ node --test --test-concurrency=1 tests/records.test.mjs tests/recovery.test.mjs 
 
 ## 本地复现
 
-项目面向 Windows 和 macOS、Node.js `>=22.19.0`、DSH `0.2.2-rc.5` 或 `0.3.0-rc.2`。离线浏览器测试使用本机 Chrome。运行测试前需安装开发依赖，并让当前 Node 能找到 DSH。在项目根目录依次执行下列命令（Windows 使用 PowerShell，macOS 使用 zsh 或 bash，命令相同）。
+在 Windows 或 macOS 上按[安装说明](../README.md#从源码安装)准备对应的 Node.js，分别使用 DSH `0.2.2-rc.5`、`0.3.0-rc.2` 和 `0.3.0-rc.3` 验证同一个安装包。离线浏览器测试使用本机 Chrome。运行测试前需安装开发依赖，并让当前 Node 能找到 DSH。在项目根目录依次执行下列命令（Windows 使用 PowerShell，macOS 使用 zsh 或 bash，命令相同）。
 
 ```sh
 npm ci
@@ -87,7 +91,7 @@ node tests/smoke.mjs --chat --directory
 node tests/smoke.mjs --chat --recording
 ```
 
-`npm test` 先构建，再串行运行 `tests/*.test.mjs`。`npm pack` 会重新构建并生成 `dsh-one-thu-0.4.0.tgz`。打包后的六项读取当前版本的压缩包，改源码后要重新打包。若 DSH 位于其他路径，可将 `DSH_BIN` 设为当前 DSH 的 `lib/bin.js` 绝对路径。测试读取宿主版本并核对 `engines.dsh`。
+`npm test` 先构建，再串行运行 `tests/*.test.mjs`。`npm pack` 会重新构建并生成 `dsh-one-thu-0.5.0.tgz`。打包后的六项读取当前版本的压缩包，改源码后要重新打包。若 DSH 位于其他路径，可将 `DSH_BIN` 设为当前 DSH 的 `lib/bin.js` 绝对路径。测试读取宿主版本并核对 `engines.dsh`。
 
 macOS 上全局安装的 DSH 常位于 `~/.npm-global` 或 Homebrew 目录，而 `tests/smoke.mjs` 的默认候选只查找 Node 同级的 `node_modules`。项目会在默认候选不存在时从 PATH 定位 `dsh` 并解析到真实的 `lib/bin.js`；也可以显式指定：
 
@@ -123,6 +127,8 @@ DSH_BIN="$(realpath "$(command -v dsh)")" npm run smoke
 本版在 Windows、Node 26.13.1 和上述 DSH 版本验证。安装包的 Web 和对话测试使用隔离环境，不依赖真实校园账户。
 
 ### macOS 验证记录
+
+以下为 [PR #2](https://github.com/wangyuanchuan2022/dsh-one-THU/pull/2) 提交者的环境记录。该机 Node.js 版本低于新版宿主声明的最低要求，新安装请按[宿主要求](../README.md#从源码安装)选择版本。
 
 2026-12-16 · macOS 27.2.1 (arm64) · Node.js 24.22.1 · Google Chrome 158.0.8127.108 · DSH 0.2.2-rc.5 与 0.3.0-rc.2（均临时目录独立安装，未改项目依赖）。
 
@@ -203,5 +209,6 @@ DSH_BIN="$(realpath "$(command -v dsh)")" npm run smoke
 - 改学校页面解析时，先用合成的正常、过期和缺字段样本覆盖变化。核对 `src/portal.ts` 的站点白名单、`src/handoff.ts` 的认证入口和 `src/sports-page.ts` 的体育页面选择器。严禁将原始错误页、会话内容或任意地址传到对话工具。
 - 改操作时同步维护 `shared.ts`、`input.ts`、`board.ts`、服务实现、面板、工具描述、负向测试和接口说明。新增写入须覆盖拒绝、状态变化、失效及重复确认的情况。
 - 升级 DSH 时核对本机 Host 和 UI 契约、审批返回值、精确路由权限及客户端加载行为，再更新 `engines.dsh` 并复测真实 Web 和对话。
-- 发布前同步包版本、锁文件、说明、变更记录和截图。运行 `npm pack --dry-run` 核对清单，再用 `tar -tzf .\dsh-one-thu-0.4.0.tgz` 确认只有两份构建入口、清单、图标、语言资源和公开文档。
+- 每个版本在[兼容表](../README.md#dsh-版本兼容表)、变更记录和 GitHub Release 中都要列出 `engines.dsh` 支持的完整宿主版本。`tests/release.test.mjs` 核对清单、锁文件和文档。
+- 发布前同步包版本、锁文件、说明、变更记录和截图。运行 `npm pack --dry-run` 核对清单，再用 `tar -tzf .\dsh-one-thu-0.5.0.tgz` 确认只有两份构建入口、清单、图标、语言资源和公开文档。
 - 使用新进程加载目标 Web Profile 验证。不要将完整的宿主配置或含隐私信息的诊断内容贴进提交。保留上一可用版本便于恢复，回退包版本不会撤销学校记录。

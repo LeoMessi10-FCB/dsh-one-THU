@@ -4,21 +4,21 @@
 
 ## 安装包与升级
 
-在带图形会话的 Windows 或 macOS 账户中运行 DSH，准备 Node.js 22.19 或更高版本、pnpm、系统 Chrome（Windows 也可用 Edge）。用 `dsh --version` 核对兼容版本 `0.2.2-rc.5` 或 `0.3.0-rc.2`。请使用自己的本机 Web Profile。校园窗口会在运行 DSH 宿主的电脑上打开。
+清华校园 `0.5.0` 支持 DSH `0.2.2-rc.5`、`0.3.0-rc.2` 和 `0.3.0-rc.3`。在有图形桌面的 Windows 或 macOS 上，用 `dsh --version` 和 `node --version` 对照[运行环境](../README.md#从源码安装)，准备 pnpm 和系统 Chrome（Windows 也可用 Edge）。请使用自己的本机 Web Profile。校园窗口会在运行 DSH 宿主的电脑上打开。
 
 从源码安装见[首页](../README.md#从源码安装)。使用压缩包时，在压缩包所在目录运行本系统对应的命令。DSH 会处理安装依赖，首次安装可能需要连接包仓库。
 
 macOS（zsh 或 bash）：
 
 ```sh
-dsh plugin --profile web add "$PWD/dsh-one-thu-0.4.0.tgz" --ignore-scripts
+dsh plugin --profile web add "$PWD/dsh-one-thu-0.5.0.tgz" --ignore-scripts
 dsh web
 ```
 
 Windows（PowerShell）：
 
 ```powershell
-$archive = (Resolve-Path .\dsh-one-thu-0.4.0.tgz).Path
+$archive = (Resolve-Path .\dsh-one-thu-0.5.0.tgz).Path
 dsh plugin --profile web add "$archive" --ignore-scripts
 dsh web
 ```
@@ -29,7 +29,7 @@ dsh web
 
 先试「办事导航 → 直接查询 → 生活服务 → 餐饮服务」。保留「公开信息」，填 `12:15`，点「查询餐饮服务」。列表里的时间是学校公布的常规时段，临时停供要看现场通知。
 
-想看个人记录时，再按下节完成校园登录。初次安装后如果只能找到办事链接，先确认已进入「直接查询」。若仍看不到「查询来源」，请选餐饮服务等有双来源的事项，并确认当前安装包包含[未发布变更](CHANGELOG.md#未发布)。
+想看个人记录时，再按下节完成校园登录。初次安装后如果只能找到办事链接，先确认已进入「直接查询」。若仍看不到「查询来源」，请选餐饮服务等有双来源的事项，并确认已安装[清华校园 0.5.0](CHANGELOG.md#050--2026-12-16)。
 
 ## 统一登录与退出
 

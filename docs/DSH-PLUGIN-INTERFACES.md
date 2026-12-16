@@ -2,7 +2,7 @@
 
 [首页](../README.md) · [工具参数与示例](INTEGRATION.md) · [查询范围](CAMPUS-COVERAGE.md) · [维护与回归](MAINTENANCE.md)
 
-适用于本仓库 `6479bda` 的实现。目标宿主为 DSH `0.2.2-rc.5`，使用 Node.js `>=22.19.0` 和 Web Profile。本页便于从用户操作定位源码。输入、输出及错误处理的完整说明见[集成文档](INTEGRATION.md)。
+适用于清华校园 `0.5.0` 和 DSH `0.2.2-rc.5`、`0.3.0-rc.2`、`0.3.0-rc.3` 的 Web Profile。Node.js 要求见[安装说明](../README.md#从源码安装)。本页便于从用户操作定位源码。输入、输出及错误处理的完整说明见[集成文档](INTEGRATION.md)。
 
 ## 从一次操作定位代码
 
