@@ -43,7 +43,18 @@
 
 ## 从源码安装
 
-面向 Windows、DSH `0.2.2-rc.5` 和 Node.js `>=22.19.0`。准备系统 Chrome 或 Edge 以及 DSH 使用的 pnpm，在项目根目录打开 PowerShell。
+面向 Windows 和 macOS、DSH `0.2.2-rc.5` 和 Node.js `>=22.19.0`。准备系统 Chrome（Windows 也可用 Edge）以及 DSH 使用的 pnpm，在项目根目录打开终端。
+
+macOS（zsh 或 bash）：
+
+```sh
+npm ci
+npm run build
+dsh plugin --profile web add "link:$PWD" --ignore-scripts
+dsh web
+```
+
+Windows（PowerShell）：
 
 ```powershell
 npm ci

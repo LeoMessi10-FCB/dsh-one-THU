@@ -1,6 +1,7 @@
 import { spawn, execFileSync } from 'node:child_process'
+import { existsSync, realpathSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
-import { join, dirname, resolve } from 'node:path'
+import { basename, join, dirname, resolve } from 'node:path'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import { once } from 'node:events'
@@ -8,7 +9,24 @@ import { chatFixture } from './chat.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const pkg = JSON.parse(await readFile('package.json', 'utf8'))
-const cli = process.env.DSH_BIN || join(dirname(process.execPath), 'node_modules/@deepseek-ai/dsh/lib/bin.js')
+// Prefer an explicit DSH_BIN, then the Node-adjacent install, then the global
+// `dsh` command on PATH (macOS/Linux installs usually live outside Node's tree).
+function dshCli() {
+  if (process.env.DSH_BIN) return process.env.DSH_BIN
+  const adjacent = join(dirname(process.execPath), 'node_modules/@deepseek-ai/dsh/lib/bin.js')
+  if (existsSync(adjacent)) return adjacent
+  try {
+    const found = execFileSync(process.platform === 'win32' ? 'where' : 'which', ['dsh'], { encoding: 'utf8' })
+      .split(/\r?\n/)
+      .find(Boolean)
+    if (found) {
+      const real = realpathSync(found.trim())
+      if (basename(real) === 'bin.js') return real
+    }
+  } catch {}
+  return adjacent
+}
+const cli = dshCli()
 const version = JSON.parse(await readFile(join(dirname(cli), '../package.json'), 'utf8')).version
 assert.equal(version, pkg.engines.dsh)
 await mkdir('.smoke', { recursive: true })
