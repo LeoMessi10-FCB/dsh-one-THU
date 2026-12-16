@@ -5,3 +5,4 @@ dist/
 .smoke/
 .local/
 *.tsbuildinfo
+references/
