@@ -19,7 +19,7 @@ function onPortal(page: Page) {
 
 // A separate tab keeps the managed home page and unfinished forms intact.
 // Read visible names only, never javascript: targets, per-user IDs or favorite controls.
-async function applicationMenu(page: Page, signal: AbortSignal, timeout: number) {
+export async function applicationMenu(page: Page, signal: AbortSignal, timeout: number) {
   if (!onPortal(page)) throw new LoginRequired('请在校园窗口完成 INFO 门户认证后重试。')
   const menu = page.locator('.nav-tabs li > a:visible').filter({ hasText: /^\s*应用导航\s*$/ })
   const groups = page.locator('li.alllist:visible')
@@ -55,7 +55,7 @@ async function applicationMenu(page: Page, signal: AbortSignal, timeout: number)
 const exact = (text: string) =>
   new RegExp('^\\s*' + text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+') + '\\s*$')
 
-async function follow(page: Page, target: Service, signal: AbortSignal, timeout: number) {
+export async function follow(page: Page, target: Service, signal: AbortSignal, timeout: number) {
   // Require one exact group/label on the live portal. The adjacent button changes favorites.
   const group = page.locator('li.alllist:visible').filter({
     has: page.locator('dt.title', { hasText: exact(target.category) }),

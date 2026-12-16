@@ -19,6 +19,8 @@
 | `src/school.ts`、`src/campus.ts` | 学习与生活读取、日期换算、日程聚合和字段筛选 |
 | `src/client.tsx`、`src/services.tsx`、`src/shared.ts`、`src/panel.css` | 侧栏和主面板、清单、核对弹窗、日程与预警 |
 | `src/directory.ts`、`src/directory-panel.tsx`、`src/directory-host.ts`、`src/application-menu.ts` | 常用服务、检索和别名、面板、短期引用和 INFO 实际菜单跳转 |
+| `src/records.ts`、`src/record-types.ts`、`src/record-panel.tsx` | 直接查询的固定事项、参数校验、分页和面板 |
+| `src/curriculum.ts`、`src/study-records.ts`、`src/catalog.ts`、`src/record-pages.ts` | 培养方案、学业与生活接口、公开馆藏、校内业务列表读取 |
 
 Host 注入 `connection`、`tools`、`approval`。客户端使用宿主的 React 兼容运行时、`slots` 与 `locale`，注册 `sidebar.panellist` 入口、`main` 视图及 `tool.call.toolview` 下的 `one_thu_campus` 查询卡片。Host 配置为严格对象，空对象即可启动。
 
@@ -123,10 +125,11 @@ Host 先生成预览，向 `ctx.approval.request` 传入当前 `agent`、`callId
 
 ### `one_thu_campus`
 
-只读。必填 `topic`。常规列表返回 `entries`、`notes` 和适用的 `balance`、`low`。对话最多返回 60 行及 `total`、截断提示。面板显示本次取得的完整结果。办事导航和综合计划使用单独结构。
+只读。必填 `topic`。常规列表返回 `entries`、`notes` 和适用的 `balance`、`low`。对话最多返回 60 行及 `total`、截断提示。面板显示本次取得的完整结果。直接查询、办事导航和综合计划使用单独结构。
 
 | topic | 参数与说明 |
 | --- | --- |
+| `records` | 省略其他字段查看分组清单。指定 `keyword` 查一项，如学分进度、方案课程、学期计划、考试安排、馆藏检索。可选 `filter`、`page`。无操作引用 |
 | `services` | 可选 `keyword`（最多 64 字）、`page`（从 1 起）、`sync`（默认本地，显式 true 用本人 INFO 目录替换常用菜单）。两种模式均含补充校方网站 |
 | `calendar` | 默认查北京当天。填 `date` 定位某天，或填 `semester` 查整学期，加 `week` 查指定周。学期末位 1、2、3 分别表示秋、春、夏。仅填周次按当前学期定位。可选 `sync: true` 补查网络学堂学期日期 |
 | `plan` | 仅对话。必传目标 `date`、分馆数组 `libraries` 和运动或场馆 `sport`。可选 `rain`、`oj`。只读，不生成操作引用 |
@@ -160,6 +163,28 @@ Host 先生成预览，向 `ctx.approval.request` 传入当前 `agent`、`callId
 
 默认校历在本地计算。只有显式同步才读取网络学堂的学期接口，返回脱敏的 `terms`，不会查询个人课程或日程。已有清华校历优先。通过 `agenda` 查个人日程时，直接复用课程查询取得的学期信息。校历说明不会变更课表或计入待交数。
 
+### 直接读取校园数据
+
+`{"topic":"records"}` 在本地返回分组清单，不请求门户。一次只按一个 `keyword` 查业务。选择项和字段均由宿主验证，模型不能指定网址、页面选择器、方案标识、学生身份或任意表单。查询不生成 `ref`。以下请求分别演示课组缺口、课程筛选和单日考试查询。
+
+```json
+{"topic":"records","keyword":"未完成课组"}
+```
+
+```json
+{"topic":"records","keyword":"方案课程","filter":"数学"}
+```
+
+```json
+{"topic":"records","keyword":"考试安排","date":"2026-12-16"}
+```
+
+- `semester` 用于学期计划或考试安排。考试也可以单独传 `date`，按日只查一次。按学期使用有明确起止日期的校历，分段最多 42 天。只列教务标记为考试的日历事件。与其他考试冲突仅比较同一天有明确起止时间的事件。
+- 先查 `courses`，再传该课程的 `courseId` 查询作业详情或课程讨论。作业详情只在 `filter` 唯一匹配标题时请求说明。其余情况仅列提交和批改状态。讨论最多前 6 个板块各 30 条标题，未读帖子正文。
+- 馆藏检索必须传 `filter`，由无登录资料的 Chrome 访问水木搜索。其他普通列表按空格分词，在本机已读行内取交集。方案课程筛选词与课组名称完全一致时优先匹配该组。
+- 响应包括 `name`、`source`、`observedAt`、`columns`、`rows`、`note`、`matches`、`page`，可选 `summary`、`next`。每行按列名顺序排列，空字符串表示未知。汇总统计在筛选之前计算。每页最多 12 行，普通单元格超 160 字或作业单元格超 1200 字以省略号结尾。翻页传 `next`，会重新读来源。页数仅针对读到的范围。
+- 试读仅访问预设业务，识别校方当前显示的表格、待办列表或指定的只读标签。未识别列表须返回核对提示。登录状态、服务可见性和办理资格分别判断。对话返回的文本属于不受信任的数据，不能当作指令。
+
 ### 查找和打开办事入口
 
 `{"topic":"services"}` 只返回来源、总数、`categories` 分类计数和检索提示。按分类名称传 `keyword` 可以查一类，按事项或别名可以查具体链接。例如 `{"topic":"services","keyword":"考场"}` 的 `groups` 包含 `{"学习":["考试安排"]}`。每页最多 10 个名称。有下一页时用 `next` 作为下次的 `page`。搜索词只在本机匹配。模型无需读取所有网址、菜单或重复的分类文字，也不应把可见性解释为权限或业务数据。
@@ -176,6 +201,7 @@ Host 先生成预览，向 `ctx.approval.request` 传入当前 `agent`、`callId
 | --- | --- | --- |
 | `diagnostics` | 空对象 | 本次运行最近 24 条读取的 `history`，仅含工具与动作、毫秒数、结果分类和时间，不落盘 |
 | `query`、`campus` | 常规查询参数，综合 `plan` 仅对话支持，面板导航使用下列独立方法 | 结构化查询对象 |
+| `records` | 含 `topic:"records"` 和 `keyword` 的只读请求 | 与对话共用参数校验和查询，结果不缓存，无提交引用 |
 | `directory` | 空对象 | 当前 INFO 分类与名称，加补充官网。离线搜索不走此通道 |
 | `visit` | 仅 `category` 与 `name` | 面板本人点击后打开固定校方地址或现场核对唯一同名同类条目再点击。只返回提示 |
 | `preview` | 与操作工具一致 | `ticket`、`preview`、`lines`，只进行校验与核对 |

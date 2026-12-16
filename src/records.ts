@@ -1,0 +1,159 @@
+import { check, message } from './input.ts'
+import { progress, termPlan, personalProgram, transcript } from './curriculum.ts'
+import { countdown, discussions, dormSpace, exams, fitness, homework } from './study-records.ts'
+import { catalog } from './catalog.ts'
+import { readService } from './record-pages.ts'
+import { semester } from './shared.ts'
+import {
+  recordGroups,
+  recordNames,
+  recordAliases,
+  requiresCourse,
+  type Sheet,
+  type RecordName,
+  type RecordRequest,
+  type RecordPage,
+} from './record-types.ts'
+import type { Board } from './board.ts'
+
+async function readSheet(
+  board: Board,
+  name: RecordName,
+  q: RecordRequest,
+  signal: AbortSignal,
+): Promise<Sheet> {
+  const portal = board.courses.portal
+  const academic = (path: string) => portal.text('academic', path, signal, { gbk: true })
+  switch (name) {
+    case '学分进度':
+    case '未完成课组':
+    case '方案课程':
+      return progress(
+        await academic(
+          '/jhBks.by_fascjgmxb_gr.do?m=queryFaScjgmx_gr&xsViewFlag=pyfa&pathContent=' +
+            encodeURIComponent('培养方案完成情况'),
+        ),
+        name,
+      )
+    case '个人培养方案':
+      return personalProgram(portal, signal)
+    case '学期计划':
+      return board.withCourseRead(signal, async (current) => {
+        const term = q.semester ?? semester()
+        const sheet = termPlan(
+          await portal.text(
+            'course',
+            '/jhBks.vjhBksPyfakcbBs.do?m=showBksZxZdxjxjhXmxqkclist&p_xnxq=' + term,
+            current,
+            { gbk: true },
+          ),
+          term,
+        )
+        try {
+          const selected = await board.courses.query(
+            { area: 'course', action: 'mine', semester: term },
+            current,
+          )
+          const sections = new Map<string, string[]>()
+          for (const { course } of selected.rows ?? []) {
+            if (course) sections.set(course.code, [...(sections.get(course.code) ?? []), course.seq])
+          }
+          sheet.columns.push('本学期已选课序号')
+          for (const row of sheet.rows) row.push(sections.get(row[3])?.join('、') || '未匹配')
+          sheet.note += ' 只按同课号对照，未匹配不等于未修。'
+        } catch (e) {
+          current.throwIfAborted()
+          sheet.note += ' 已选课未能对照。' + message(e)
+        }
+        return sheet
+      })
+    case '全部成绩':
+      return transcript(await academic('/cj.cjCjbAll.do?m=bks_cjdcx&cjdlx=zw&flag=di1'))
+    case '考试安排':
+      return exams(portal, signal, q.date, q.semester)
+    case '倒计时':
+      return countdown(
+        await portal.json('home', '/b/info/gxfw_fg/common/deadline/list', signal, { csrf: true }),
+      )
+    case '体测成绩':
+      return fitness(await academic('/tyjx.tyjx_tc_xscjb.do?m=jsonCj'))
+    case '作业详情':
+      return homework(portal, q.courseId!, signal, q.filter)
+    case '课程讨论':
+      return discussions(portal, q.courseId!, signal)
+    case '宿舍公共空间':
+    case '我的空间预约': {
+      const mine = name === '我的空间预约'
+      return dormSpace(
+        await portal.text('dorm', mine ? '/kongjian/kj_yuyue_my.aspx' : '/kongjian/kj_yuyue.aspx', signal),
+        mine,
+      )
+    }
+    case '馆藏检索':
+      return catalog(portal.publicBrowser, q.filter!, signal)
+    default:
+      return readService(portal, name, signal)
+  }
+}
+export function resolveRecord(keyword: string): RecordName {
+  const name = Object.hasOwn(recordAliases, keyword)
+    ? recordAliases[keyword]
+    : recordNames.find((n) => n === keyword)
+  check(name, '未识别查询项目，请用 records 省略 keyword 查看可用项目。')
+  return name
+}
+export function validateRecord(q: RecordRequest) {
+  const name = resolveRecord(q.keyword)
+  check(
+    requiresCourse(name) ? !!q.courseId : !q.courseId,
+    requiresCourse(name) ? '缺少 courseId，请先用 courses 获取课程。' : '此查询不使用 courseId。',
+  )
+  check(name !== '馆藏检索' || q.filter, '馆藏检索需要 filter，如“线性代数”。')
+  check(!q.date || (name === '考试安排' && !q.semester), 'date 仅用于考试安排，与 semester 二选一。')
+  check(!q.semester || name === '学期计划' || name === '考试安排', 'semester 仅用于学期计划和考试安排。')
+  return name
+}
+export function pageSheet(sheet: Sheet, name: RecordName, page = 1, filter?: string): RecordPage {
+  const words = filter?.normalize('NFKC').toLowerCase().split(/\s+/) ?? []
+  const groupRows = name === '方案课程' && filter ? sheet.rows.filter((row) => row[1] === filter) : []
+  const rows = groupRows.length
+    ? groupRows
+    : words.length
+      ? sheet.rows.filter((row) => {
+          const line = row.join(' ').normalize('NFKC').toLowerCase()
+          return words.every((w) => line.includes(w))
+        })
+      : sheet.rows
+  const size = 12,
+    start = (page - 1) * size
+  check(page === 1 || start < rows.length, '该页超出已读取的结果，请从第 1 页查询。')
+  const limit = name === '作业详情' ? 1200 : 160
+  const cut = (value: string) => (value.length > limit ? value.slice(0, limit) + '…' : value)
+  return {
+    ...sheet,
+    name,
+    observedAt: new Date().toISOString(),
+    matches: rows.length,
+    page,
+    rows: rows.slice(start, start + size).map((row) => row.map(cut)),
+    next: start + size < rows.length ? page + 1 : undefined,
+  }
+}
+export async function queryRecords(board: Board, q: RecordRequest, request: AbortSignal) {
+  const name = validateRecord(q)
+  const signal = board.sessionSignal(request)
+  signal.throwIfAborted()
+  // withCourseRead already owns the portal. A second hold would block SSO recovery.
+  const release = name === '学期计划' || name === '馆藏检索' ? undefined : board.courses.portal.hold()
+  try {
+    const sheet = await readSheet(board, name, q, signal)
+    signal.throwIfAborted()
+    return pageSheet(sheet, name, q.page, name === '馆藏检索' || name === '作业详情' ? undefined : q.filter)
+  } finally {
+    release?.()
+  }
+}
+export const recordIndex = {
+  groups: recordGroups,
+  hint: '一次用一个名称作 keyword，filter 筛选，page 翻页。作业详情和课程讨论需 courseId。部分项目只能试读当前页，无法识别时不能推断无记录。',
+}

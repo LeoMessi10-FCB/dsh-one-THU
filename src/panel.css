@@ -866,6 +866,133 @@
   flex: 1 1 190px;
   color: var(--ink);
 }
+.ot-desk {
+  width: fit-content;
+  margin: 24px 0 18px;
+}
+.ot-records .ot-search {
+  margin: 14px 0;
+}
+.ot-records select {
+  max-width: 100%;
+}
+.ot-records p {
+  font-size: 13px;
+  color: var(--sub);
+}
+.ot-records p.ot-error {
+  color: var(--error);
+}
+.ot-records .ot-text[aria-pressed='true'] {
+  font-weight: 600;
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 5px;
+}
+.ot-metrics {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(108px, 1fr));
+  margin-block: 14px;
+}
+.ot-metrics > div {
+  background: var(--tint);
+  border-radius: 10px;
+  padding: 12px;
+}
+.ot-metrics b {
+  display: block;
+  font-size: 17px;
+}
+.ot-sheet {
+  overflow: auto;
+  max-height: 58vh;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.ot-sheet table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.ot-sheet :is(td, th) {
+  width: auto;
+  padding: 10px 12px;
+  text-align: left;
+  white-space: normal;
+  min-width: min(98px, 28vw);
+  max-width: 32em;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+.ot-sheet th {
+  background: var(--paper);
+  position: sticky;
+  top: 0;
+  white-space: nowrap;
+  z-index: 1;
+  color: var(--sub);
+}
+.ot-sheet tr:last-child td {
+  border: 0;
+}
+.ot-sheet tr:hover {
+  background: var(--tint);
+}
+.ot-sheet .ot-text {
+  height: auto;
+  white-space: normal;
+  text-align: left;
+}
+.ot-sheet td:has(button) {
+  min-width: 120px;
+}
+@container campus (max-width: 620px) {
+  .ot-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ot-sheet {
+    max-height: none;
+    border: 0;
+  }
+  .ot-sheet :is(table, tbody, tr) {
+    display: block;
+  }
+  .ot-sheet thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .ot-sheet tr {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    margin-bottom: 10px;
+    padding: 8px 12px;
+  }
+  .ot-sheet td {
+    display: grid;
+    grid-template-columns: minmax(5em, 32%) minmax(0, 1fr);
+    padding: 5px 0;
+    border: 0;
+    max-width: none;
+    gap: 0 8px;
+    align-items: baseline;
+  }
+  .ot-sheet td::before {
+    content: attr(data-field);
+    color: var(--sub);
+  }
+  .ot-sheet td .ot-text {
+    grid-column: 2;
+    justify-self: start;
+    padding: 0;
+  }
+}
+.ot-records .ot-count {
+  margin-top: 16px;
+}
 @container campus (max-width: 580px) {
   .ot-panel .ot-room-filter {
     display: grid;

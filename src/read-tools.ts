@@ -6,13 +6,24 @@ import { check, day, hm, libraryId, message, Notice, query, LoginRequired } from
 
 // Keep the public tools small. The combined request is read-only and never issues refs.
 export const campusTool = campusQuery.extend({
-  topic: z.enum([...campusQuery.shape.topic.options, 'plan', 'services']),
+  topic: z.enum([...campusQuery.shape.topic.options, 'plan', 'services', 'records']),
+  filter: z
+    .string()
+    .trim()
+    .min(1)
+    .max(80)
+    .regex(/^[^\p{C}<>]+$/u)
+    .optional()
+    .describe('records筛选词，馆藏检索必填'),
   keyword: z.string().trim().min(1).max(64).optional(),
   sync: z.boolean().optional().describe('services读本人门户目录，calendar补查学期'),
-  page: campusQuery.shape.page.describe('news/services从1起'),
+  page: campusQuery.shape.page.describe('news/services/records从1起'),
   libraries: z.array(libraryId).min(1).max(6).optional().describe('plan分馆，如["北馆","西馆"]'),
   sport: query.shape.keyword.describe('plan运动或场馆，如北体乒乓球'),
 })
+const recordInput = campusTool
+  .pick({ keyword: true, filter: true, page: true, semester: true, date: true, courseId: true })
+  .extend({ topic: z.literal('records') })
 const directoryInput = z.strictObject({
   topic: z.literal('services'),
   keyword: campusTool.shape.keyword,
@@ -105,6 +116,11 @@ export function searchInput(input: unknown) {
 export function studyInput(input: unknown) {
   const topic = (input as { topic?: unknown } | null)?.topic
   if (topic === 'plan') return parse(planInput, input, planExample())
+  if (topic === 'records') {
+    const data = parse(recordInput, input, '{"topic":"records","keyword":"未完成课组"}')
+    check(data.keyword || Object.keys(data).length === 1, '请用 keyword 选择一项查询，如学分进度。')
+    return data
+  }
   if (topic === 'services') return parse(directoryInput, input, '{"topic":"services","keyword":"考试安排"}')
   const detail = topic === 'homework' || topic === 'notices' || topic === 'files'
   const example = detail

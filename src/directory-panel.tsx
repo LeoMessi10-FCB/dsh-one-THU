@@ -263,6 +263,7 @@ export function CampusCall({ phase, block, inspect, load, visit }: ViewProps & P
   const done = phase === 'result'
   const stopped = block.error?.code === 'interrupted' || block.meta?.stopped
   const data = done && !stopped && !block.isError && topic === 'services' ? parsed(result) : undefined
+  const record = done && !stopped && !block.isError && topic === 'records' ? parsed(result) : undefined
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [failed, setFailed] = useState('')
@@ -308,6 +309,36 @@ export function CampusCall({ phase, block, inspect, load, visit }: ViewProps & P
         <div role="alert" style={{ color: 'var(--dsw-alias-state-error-primary)' }}>
           {result || '查询失败，请展开查看。'}
         </div>
+      )}
+      {typeof record?.source === 'string' && Array.isArray(record.columns) && Array.isArray(record.rows) && (
+        <details>
+          <summary style={{ cursor: 'pointer' }}>
+            {record.source} · 本页 {record.rows.length} 条
+          </summary>
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ whiteSpace: 'nowrap', borderSpacing: '12px 4px', textAlign: 'left' }}>
+              <thead>
+                <tr>
+                  {record.columns.map((col: unknown, i: number) => (
+                    <th key={i}>{String(col)}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {record.rows.filter(Array.isArray).map((row: unknown[], i: number) => (
+                  <tr key={i}>
+                    {row.map((cell, j) => (
+                      <td key={j} style={{ whiteSpace: 'normal', minWidth: '5em' }}>
+                        {String(cell || '—')}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <small>{String(record.note ?? '')}</small>
+        </details>
       )}
       {data && (
         <div>

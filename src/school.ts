@@ -14,7 +14,7 @@ const name = (x: unknown) =>
     .root()
     .text()
     .trim()
-const toLocal = (source: unknown) => {
+export const toLocal = (source: unknown) => {
   const raw = String(source ?? '').trim()
   if (!raw) return ''
   if (/^\d{10}(\d{3})?$/.test(raw) || /(Z|[+-]\d\d:\d\d)$/.test(raw)) {
@@ -24,7 +24,7 @@ const toLocal = (source: unknown) => {
   }
   return raw.replaceAll('/', '-').replace('T', ' ').slice(0, 16)
 }
-const pageRows = (data: any) => {
+export const pageRows = (data: any) => {
   const list = Array.isArray(data) ? data : (data?.object ?? data?.resultList)
   return rows.parse(list?.aaData ?? list?.resultsList ?? list)
 }
@@ -128,22 +128,34 @@ async function learning(portal: Portal, operation: string, id: unknown, signal: 
     }
     return { rows: items }
   }
+  return {
+    complete: false,
+    rows: (await assignmentList(portal, course, signal, operation === 'pending')).map(({ item, state }) => ({
+      title: name(item.bt),
+      deadline: toLocal(item.jzsjStr || item.jzsj),
+      submitted: state !== 'Wj',
+      graded: state === 'Ypg',
+    })),
+  }
+}
+export async function assignmentList(portal: Portal, course: string, signal: AbortSignal, pending = false) {
   const ids = new Set<string>()
-  for (const state of operation === 'pending' ? ['Wj'] : ['Ypg', 'Yjwg', 'Wj']) {
-    const group = await request('wlxt/kczy/zy/student/zyList' + state)
+  const items = []
+  for (const state of pending ? ['Wj'] : ['Ypg', 'Yjwg', 'Wj']) {
+    const group = pageRows(
+      await portal.json('learn', '/b/wlxt/kczy/zy/student/zyList' + state, signal, {
+        csrf: true,
+        form: { aoData: JSON.stringify([{ name: 'wlkcid', value: course }]) },
+      }),
+    )
     for (const assignment of group) {
       const id = String(assignment.xszyid || assignment.zyid || '')
       if (id && ids.has(id)) continue
       ids.add(id)
-      items.push({
-        title: name(assignment.bt),
-        deadline: toLocal(assignment.jzsjStr || assignment.jzsj),
-        submitted: state !== 'Wj',
-        graded: state === 'Ypg',
-      })
+      items.push({ item: assignment, state })
     }
   }
-  return { complete: false, rows: items }
+  return items
 }
 
 async function ojAssignments(portal: Portal, signal: AbortSignal) {

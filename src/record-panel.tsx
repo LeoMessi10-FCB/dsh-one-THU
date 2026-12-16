@@ -1,0 +1,331 @@
+import React, { useState } from 'react'
+import { semester, type CampusResult } from './shared.ts'
+import {
+  recordGroups,
+  dedicatedReads,
+  requiresCourse,
+  type RecordName,
+  type RecordRequest,
+  type RecordPage,
+} from './record-types.ts'
+import { useFilter } from './panel-state.ts'
+
+type Props = {
+  read: (params: RecordRequest) => Promise<RecordPage>
+  courses: () => Promise<CampusResult>
+  term?: string
+  terms: string[]
+  find?: (code: string) => void
+  drafts?: string[]
+}
+type Group = keyof typeof recordGroups
+const instructions: Partial<Record<RecordName, string>> = {
+  学分进度: '查看教务认定的学分和门数。点击课组名称查看课程。',
+  未完成课组: '仅列校方未完成或待核对的课组。不同课组的学分可能重叠。',
+  方案课程: '按课组、课号或课程名筛选，查看修读状态。',
+  个人培养方案: '按教务系统中的方案顺序查看课程要求。',
+  学期计划: '按课号与当前学期的已选课程对照。选中和修完是两种状态。',
+  考试安排: '按学期或单日查询教务日历中明确标注的考试。',
+  全部成绩: '只在本次查询中读取本人成绩和绩点，不计算排名。',
+  作业详情: '选择课程，填入能唯一定位作业的标题可查看说明和附件名。',
+  馆藏检索: '直接检索水木搜索的书名、作者、馆藏地点与索书号，无需登录。',
+  当前借阅: '查看当前可见的借阅和应还日期。不会替你续借。',
+}
+export function RecordPanel({ read, courses, term, terms, find, drafts }: Props) {
+  const scope = find ? 'course' : 'directory'
+  const [group, setGroup] = useFilter<Group>(scope + '.recordGroup', '培养方案')
+  const [name, setName] = useFilter<RecordName>(scope + '.recordName', '学分进度')
+  const [activeTerm, setActiveTerm] = useState(semester())
+  const [date, setDate] = useState('')
+  const [filter, setFilter] = useState('')
+  const [choices, setChoices] = useState<CampusResult['entries']>()
+  const [courseId, setCourseId] = useState('')
+  const [result, setResult] = useState<RecordPage>()
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  const course = requiresCourse(name)
+  const exam = name === '考试安排'
+  const byTerm = name === '学期计划' || exam
+  const groups = (Object.keys(recordGroups) as Group[]).filter(
+    (g) => !find || g === '培养方案' || g === '考试与成绩',
+  )
+  function reset() {
+    setError('')
+    setResult(undefined)
+  }
+  function choose(item: RecordName, value = '') {
+    reset()
+    setName(item)
+    setFilter(value)
+    setDate('')
+  }
+  async function run(work: () => Promise<void>) {
+    if (pending) return
+    reset()
+    setPending(true)
+    try {
+      await work()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setPending(false)
+    }
+  }
+  function search(page = 1, item = name, word = filter) {
+    void run(async () => {
+      setResult(
+        await read({
+          topic: 'records',
+          keyword: item,
+          ...(page > 1 ? { page } : {}),
+          ...(word.trim() ? { filter: word.trim() } : {}),
+          ...(requiresCourse(item) ? { courseId } : {}),
+          ...(exam && date ? { date } : byTerm ? { semester: term ?? activeTerm } : {}),
+        }),
+      )
+    })
+  }
+  const codeIndex = result?.columns.indexOf('课号') ?? -1
+  const drill = name === '学分进度' || name === '未完成课组'
+  const blocked = (course && !courseId) || (name === '馆藏检索' && !filter.trim())
+  return (
+    <div className="ot-records">
+      <fieldset disabled={pending}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (!blocked) search()
+          }}
+        >
+          <div className="ot-row ot-flex">
+            <select
+              aria-label="查询类别"
+              value={group}
+              onChange={(e) => {
+                const g = e.target.value as Group
+                setGroup(g)
+                choose(recordGroups[g][0])
+              }}
+            >
+              {groups.map((g) => (
+                <option key={g}>{g}</option>
+              ))}
+            </select>
+            <select aria-label="查询事项" value={name} onChange={(e) => choose(e.target.value as RecordName)}>
+              {recordGroups[group].map((item) => (
+                <option value={item} key={item}>
+                  {item}
+                  {dedicatedReads.has(item) ? '' : ' · 试读'}
+                </option>
+              ))}
+            </select>
+            {byTerm && !term && (
+              <select
+                disabled={!!date}
+                aria-label="查询学期"
+                value={activeTerm}
+                onChange={(e) => {
+                  reset()
+                  setActiveTerm(e.target.value)
+                }}
+              >
+                {terms.map((t) => (
+                  <option value={t} key={t}>
+                    {t.slice(0, 9)} {['', '秋', '春', '夏'][Number(t.at(-1))]}
+                  </option>
+                ))}
+              </select>
+            )}
+            {exam && (
+              <label>
+                仅查当天{' '}
+                <input
+                  type="date"
+                  aria-label="考试日期"
+                  value={date}
+                  onChange={(e) => {
+                    reset()
+                    setDate(e.target.value)
+                  }}
+                />
+              </label>
+            )}
+            {course &&
+              (choices?.length ? (
+                <select
+                  aria-label="网络学堂课程"
+                  value={courseId}
+                  onChange={(e) => {
+                    reset()
+                    setCourseId(e.target.value)
+                  }}
+                >
+                  <option value="">请选择课程</option>
+                  {choices.map((r) => (
+                    <option value={r.courseId} key={r.courseId}>
+                      {r.title} · {r.detail}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void run(async () => {
+                      const items = (await courses()).entries.filter((c) => c.courseId)
+                      if (!items.length) throw Error('当前学期未找到可核对的网络学堂课程。')
+                      setChoices(items)
+                    })
+                  }
+                >
+                  读取我的课程
+                </button>
+              ))}
+          </div>
+          <div className="ot-row ot-search">
+            <input
+              type="search"
+              maxLength={80}
+              aria-label="查询筛选词"
+              placeholder={
+                name === '馆藏检索'
+                  ? '输入书名、作者或关键词'
+                  : name === '作业详情'
+                    ? '作业标题（可选）'
+                    : '筛选关键词（可选）'
+              }
+              value={filter}
+              onChange={(e) => {
+                reset()
+                setFilter(e.target.value)
+              }}
+            />
+            <button className="ot-primary" disabled={blocked}>
+              {name === '馆藏检索' ? '检索馆藏' : '查询' + name}
+            </button>
+          </div>
+        </form>
+        {group === '培养方案' && (
+          <div className="ot-row ot-flex">
+            {recordGroups.培养方案.slice(0, 5).map((item) => (
+              <button
+                className="ot-text"
+                aria-pressed={item === name}
+                key={item}
+                onClick={() => choose(item)}
+              >
+                {item}
+              </button>
+            ))}
+          </div>
+        )}
+        {error && (
+          <p role="alert" className="ot-error">
+            {error}
+          </p>
+        )}
+        {pending ? (
+          <p role="status">正在读取校方数据…</p>
+        ) : (
+          !result &&
+          !error && (
+            <p className="ot-note">
+              {instructions[name] ??
+                (dedicatedReads.has(name)
+                  ? '点击查询后读取所选项目。'
+                  : '试读学校当前页面中可核对的列表。部分系统需要另行选择条件或验证，尚未逐一实号确认。')}
+            </p>
+          )
+        )}
+        {result && (
+          <>
+            <div className="ot-row ot-count ot-flex">
+              <b>{result.source}</b>
+              <small>
+                匹配 {result.matches} 条 ·{' '}
+                {new Date(result.observedAt).toLocaleTimeString('zh-CN', {
+                  timeZone: 'Asia/Shanghai',
+                  hour12: false,
+                })}{' '}
+                查询
+              </small>
+            </div>
+            {result.summary && (
+              <div className="ot-metrics">
+                {Object.entries(result.summary).map(([label, value]) => (
+                  <div key={label}>
+                    <small>{label}</small>
+                    <b>
+                      {value}
+                      {label.includes('课组') ? ' 组' : ' 学分'}
+                    </b>
+                  </div>
+                ))}
+              </div>
+            )}
+            <p>{result.note}</p>
+            {result.rows.length ? (
+              <div className="ot-sheet" tabIndex={0}>
+                <table>
+                  <thead>
+                    <tr>
+                      {result.columns.map((col, i) => (
+                        <th key={i}>{col}</th>
+                      ))}
+                      {find && codeIndex >= 0 && <th>选课</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {result.rows.map((row, i) => (
+                      <tr key={i}>
+                        {row.map((value, j) => (
+                          <td key={j} data-field={result.columns[j]}>
+                            {drill && j === 1 && value ? (
+                              <button
+                                className="ot-text"
+                                title="查看该课组课程"
+                                onClick={() => {
+                                  choose('方案课程', value)
+                                  search(1, '方案课程', value)
+                                }}
+                              >
+                                {value}
+                              </button>
+                            ) : (
+                              value || '—'
+                            )}
+                          </td>
+                        ))}
+                        {find && codeIndex >= 0 && (
+                          <td data-field="选课">
+                            {drafts?.includes(row[codeIndex]) && <small>已在清单</small>}
+                            <button type="button" className="ot-text" onClick={() => find(row[codeIndex])}>
+                              按课号查班
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p role="status">本次读取范围内没有匹配项。</p>
+            )}
+            {(result.page > 1 || result.next) && (
+              <div className="ot-row ot-count">
+                <button disabled={result.page === 1} onClick={() => search(result.page - 1)}>
+                  上一页
+                </button>
+                <small>第 {result.page} 页</small>
+                <button disabled={!result.next} onClick={() => search(result.next)}>
+                  下一页
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </fieldset>
+    </div>
+  )
+}

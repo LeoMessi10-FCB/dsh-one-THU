@@ -312,6 +312,24 @@ export class Portal {
     await page.bringToFront()
     return { opened: true, message: prompts[site] }
   }
+  async readWindow<T>(signal: AbortSignal, read: (page: Page, timeout: number) => Promise<T>) {
+    const home = await this.tab('home', signal)
+    const page = await home.context().newPage()
+    const close = () => {
+      void page.close().catch(() => {})
+    }
+    signal.addEventListener('abort', close, { once: true })
+    try {
+      signal.throwIfAborted()
+      return await read(page, Math.min(20000, this.config.queryTimeoutMs))
+    } finally {
+      signal.removeEventListener('abort', close)
+      await page.close().catch(() => {})
+    }
+  }
+  get publicBrowser() {
+    return this.config.browser
+  }
   async directory(signal: AbortSignal, target?: Service) {
     const release = this.hold()
     try {

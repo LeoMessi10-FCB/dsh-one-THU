@@ -142,6 +142,9 @@ export class Board {
       this.busy.delete(area)
     }
   }
+  withCourseRead<T>(signal: AbortSignal, read: (signal: AbortSignal) => Promise<T>) {
+    return this.locked('course', signal, read)
+  }
   async read(
     owner: Owner,
     input: unknown,

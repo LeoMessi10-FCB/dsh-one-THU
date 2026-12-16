@@ -59,6 +59,11 @@ Portal.prototype.launch=async function(){
 }
 `
         : `
+const liveText=Portal.prototype.text
+Portal.prototype.text=async function(site,path,...args){
+ if(site!=='academic'||!path.includes('queryFaScjgmx_gr'))return liveText.call(this,site,path,...args)
+ return '<table class="table-striped"><tr><td>必修</td><td>示例计算课组</td><td>00000001</td><td>测试课程</td><td>2</td><td>选课</td><td></td><td>5</td><td>3</td><td>2</td><td>1</td><td>否</td></tr></table>'
+}
 Portal.prototype.json=async function(site,path,signal,options={}){
   if(site==='sport'&&path.endsWith('/reserveRecord'))
     return {code:0,data:{records:[{resvUuid:'sample',sceneName:'测试羽毛球场',resvTime:'明天 08:00'}]}}
@@ -95,8 +100,11 @@ Portal.prototype.json=async function(site,path,signal,options={}){
       if (directory) {
         if (!results.length) {
           name = 'one_thu_campus'
+          input = { topic: 'records', keyword: '未完成课组' }
+        } else if (results.length === 1 && result.includes('示例计算课组') && result.includes('差学分')) {
+          name = 'one_thu_campus'
           input = { topic: 'services', keyword: '考场' }
-        } else if (results.length === 1 && result.includes('考试安排')) {
+        } else if (results.length === 2 && result.includes('考试安排')) {
           const ref = result.match(/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}/i)?.[0]
           name = 'one_thu_action'
           input = { operation: 'guide', items: [{ ref }] }
@@ -229,10 +237,12 @@ Portal.prototype.json=async function(site,path,signal,options={}){
     async exercise(page) {
       const input = page.locator('[contenteditable="true"]:visible, textarea:visible').first()
       if (directory) {
-        await input.fill('从办事导航里找到考场查询，帮我打开。')
+        await input.fill('查我的未完成课组，再从办事导航里找到考场查询，帮我打开。')
         await input.press('Enter')
         const deny = page.getByRole('button', { name: /拒绝/ }).first()
         await deny.waitFor({ timeout: 60000 })
+        await page.locator('summary').filter({ hasText: '教务 · 培养方案完成情况' }).first().click()
+        await page.getByRole('cell', { name: '示例计算课组' }).first().waitFor()
         const link = page.getByRole('link', { name: '打开考试安排（学习）' }).first()
         await link.waitFor()
         assert.match(await link.getAttribute('href'), /^https:\/\/info\.tsinghua\.edu\.cn\/f\//)
@@ -248,7 +258,7 @@ Portal.prototype.json=async function(site,path,signal,options={}){
         await deny.click()
         await page.getByText('已保留在当前对话，未打开校方网页').first().waitFor({ timeout: 30000 })
         assert.ok(denied)
-        console.log('DSH services → guide → approval → rejection verified')
+        console.log('DSH records → services → guide → approval → rejection verified')
         return
       }
       if (recording) {

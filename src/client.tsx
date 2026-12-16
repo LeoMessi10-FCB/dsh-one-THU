@@ -4,6 +4,7 @@ import { SportDirectory, CourtBoard, type CourtView } from './sport-panel.tsx'
 import { clearFilters, useFilter } from './panel-state.ts'
 import { Services } from './services.tsx'
 import { CampusCall, DirectoryPanel } from './directory-panel.tsx'
+import { RecordPanel } from './record-panel.tsx'
 import type { CampusResult, ReadTiming } from './shared.ts'
 import {
   beijing,
@@ -121,6 +122,7 @@ async function call<T = Result>(method: string, params: unknown): Promise<T> {
   const result = await res.json().catch(() => null)
   if (
     method === 'campus' ||
+    method === 'records' ||
     method === 'directory' ||
     method === 'visit' ||
     (method === 'query' && !['status', 'login'].includes((params as Query).action))
@@ -128,6 +130,7 @@ async function call<T = Result>(method: string, params: unknown): Promise<T> {
     window.dispatchEvent(new Event('one-thu-read'))
   if (
     method === 'confirm' ||
+    (method === 'records' && result?.kind === 'verification') ||
     method === 'visit' ||
     (method === 'query' && (result?.kind === 'verification' || (params as Query).action === 'verify')) ||
     (method === 'campus' &&
@@ -155,6 +158,27 @@ async function call<T = Result>(method: string, params: unknown): Promise<T> {
 const directoryProps: React.ComponentProps<typeof DirectoryPanel> = {
   load: () => call('directory', {}),
   visit: (entry) => call('visit', entry),
+}
+const recordProps: React.ComponentProps<typeof RecordPanel> = {
+  read: (params) => call('records', params),
+  courses: () => call('campus', { topic: 'courses' }),
+  terms,
+}
+function ServiceDesk() {
+  const [direct, setDirect] = useFilter('directory.direct', false)
+  return (
+    <>
+      <div className="ot-row ot-seg ot-desk">
+        <button aria-pressed={!direct} onClick={() => setDirect(false)}>
+          校方入口
+        </button>
+        <button aria-pressed={direct} onClick={() => setDirect(true)}>
+          直接查询
+        </button>
+      </div>
+      {direct ? <RecordPanel {...recordProps} /> : <DirectoryPanel {...directoryProps} />}
+    </>
+  )
 }
 function Dialog({ children, close }: { children: React.ReactNode; close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -240,6 +264,7 @@ function CourseRatings({ data, teacher, close }: { data: Ratings; teacher: strin
 }
 function Workspace({ area, active }: { area: Area; active: boolean }) {
   const course = area === 'course'
+  const [program, setProgram] = useFilter(area + '.program', false)
   const [mode, setMode] = useFilter<Mode>(area + '.tab', 'search')
   const [selectedSemester, setSelectedSemester] = useFilter(area + '.term', semester())
   const [date, setDate] = useFilter(area + '.date', beijing())
@@ -321,7 +346,8 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
       lock.current = false
     }
   }
-  function read(action: Mode, p = 1, keyword = key) {
+  function read(action: Mode, p = 1, keyword = key, searchBy = by, onlyAvailable = available) {
+    setProgram(false)
     empty()
     setMode(action)
     void act('正在查询…', async () => {
@@ -332,7 +358,7 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
         ...(action === 'search'
           ? {
               ...(keyword.trim() ? { keyword: keyword.trim() } : {}),
-              ...(course ? { by, page: p, available } : {}),
+              ...(course ? { by: searchBy, page: p, available: onlyAvailable } : {}),
               ...(area === 'seat' ? { library: lib } : {}),
               ...(area === 'space'
                 ? {
@@ -482,12 +508,13 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
       </div>
       <fieldset disabled={!!loading}>
         <div className="ot-row ot-modes">
-          <div className={area === 'sport' ? 'ot-row ot-seg ot-sport-modes' : 'ot-row ot-seg'}>
+          <div className={area === 'sport' ? 'ot-row ot-seg ot-sport-modes' : 'ot-row ot-seg ot-flex'}>
             {tabs.map((t) => (
               <button
                 key={t}
-                aria-pressed={t === mode}
+                aria-pressed={!program && t === mode}
                 onClick={() => {
+                  setProgram(false)
                   if (t === 'search') {
                     empty()
                     setMode(t)
@@ -511,6 +538,17 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
                           : '草稿箱'}
               </button>
             ))}
+            {course && (
+              <button
+                aria-pressed={program}
+                onClick={() => {
+                  empty()
+                  setProgram(true)
+                }}
+              >
+                培养方案
+              </button>
+            )}
           </div>
           {mode === 'catalog' && (
             <label className="ot-row">
@@ -542,7 +580,21 @@ function Workspace({ area, active }: { area: Area; active: boolean }) {
             </select>
           )}
         </div>
-        <div className={course ? 'ot-grid' : ''}>
+        {course && program && (
+          <RecordPanel
+            {...recordProps}
+            key={selectedSemester}
+            term={selectedSemester}
+            drafts={draft.map((d) => d.row.course!.code)}
+            find={(code) => {
+              setBy('code')
+              setKey(code)
+              setAvailable(false)
+              read('search', 1, code, 'code', false)
+            }}
+          />
+        )}
+        <div hidden={program} className={course ? 'ot-grid' : ''}>
           <div className="ot-main">
             {search && (
               <form
@@ -1281,7 +1333,7 @@ function Panel({ t }: { t: (key: string) => string }) {
             </button>
           ))}
         </nav>
-        {area === 'directory' && <DirectoryPanel key={reset} {...directoryProps} />}
+        {area === 'directory' && <ServiceDesk key={reset} />}
         {(['study', 'life'] as const).map((k) => (
           <Services
             key={k + reset}

@@ -298,6 +298,28 @@ try {
     const spaceCalls = []
     await page.route('**/api/plugins/one-thu/request', (r) => {
       const { method, params } = r.request().postDataJSON()
+      if (method === 'records') {
+        assert.equal(params.topic, 'records')
+        const detail = params.keyword === '方案课程'
+        if (detail) assert.equal(params.filter, '示例数学基础')
+        return r.fulfill({
+          json: {
+            name: params.keyword,
+            source: '模拟教务 · ' + params.keyword,
+            summary: { 方案内: 58.5, 必修: 36, 限选: 22.5, 未完成课组: 1 },
+            columns: detail
+              ? ['课组', '课号', '课程', '修读状态']
+              : ['属性', '课组', '要求学分', '已认学分', '差学分', '差门数'],
+            rows: detail
+              ? [['示例数学基础', '12345673', '微积分', '未完成']]
+              : [['必修', '示例数学基础', '8', '5', '3', '1']],
+            page: 1,
+            matches: 1,
+            observedAt: new Date().toISOString(),
+            note: '模拟数据，仅供测试。',
+          },
+        })
+      }
       if (method === 'remember') {
         assert.deepEqual(params, { confirmed: true })
         signedIn = true
@@ -623,6 +645,30 @@ try {
     assert.deepEqual(calls.at(-1)[1], { ticket: 'fixture-ticket' })
     await button('周课表').click()
     await page.getByText('08:00–09:35').waitFor()
+    await button('培养方案').click()
+    await button('查询学分进度').click()
+    await page.getByText('58.5 学分', { exact: true }).waitFor()
+    await page.locator('.ot-records').screenshot({ path: '.smoke/records.png' })
+    await page.setViewportSize({ width: 390, height: 840 })
+    await button('示例数学基础').click()
+    await button('按课号查班').waitFor()
+    assert.ok(await page.locator('.ot-panel').evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
+    await page.getByLabel('查询类别', { exact: true }).click({ trial: true })
+    assert.ok(await page.locator('.ot-sheet').evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
+    await page
+      .locator('.ot-records')
+      .screenshot({ path: '.smoke/records-narrow.png', animations: 'disabled' })
+    await button('按课号查班').click()
+    await page.getByText('余量 6 / 30', { exact: false }).first().waitFor()
+    assert.equal(calls.at(-1)[1].by, 'code')
+    assert.equal(calls.at(-1)[1].keyword, '12345673')
+    await page.setViewportSize({ width: 1376, height: 840 })
+    await button('办事导航').click()
+    await button('直接查询').click()
+    await page.getByLabel('查询类别', { exact: true }).selectOption({ label: '图书与空间' })
+    assert.ok(await button('检索馆藏').isDisabled())
+    await page.getByLabel('查询筛选词').fill('线性代数')
+    assert.ok(await button('检索馆藏').isEnabled())
     await button('学习日程').click()
     await button('查询七日日程').click()
     for (const mode of ['极简', '完整', '实用']) {

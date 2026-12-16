@@ -2,6 +2,13 @@
 
 [首页](../README.md) · [使用指南](GUIDE.md) · [接口说明](INTEGRATION.md) · [变更记录](CHANGELOG.md)
 
+## 直接查询回归
+
+- `node --test tests/records.test.mjs` 使用合成数据核对课组跨行、学分精度、重复课程、门数缺口、多个培养方案、已选课查询失败、教务考试分段、作业详情和数据最小化。独立 Chrome 测试使用离线路由。
+- `npm pack --silent` 后执行 `node tests/smoke.mjs --chat --directory`。用隔离版 DSH 和离线模型核对未完成课组、审批拒绝、桌面及窄屏的课组展开、按课号检索和馆藏必填词。不要对安装中的插件注入测试响应。
+- 专用解析放在 `curriculum.ts`、`study-records.ts` 和 `catalog.ts`。新增校方列表须在 `record-types.ts` 注册固定名称，核对 `record-pages.ts` 中的入口、可见列及业务识别字段，补齐误识别与脱敏测试。不能从网页标题、登录成功、空响应推断本人没有业务记录。
+- 真实核对仅在有明确授权且校园资料未被其他进程使用时进行。调试输出限表头和数量，禁止记录整页、授权票据和个人字段值。不要复制资料目录、删除锁、主动退出或重启正在运行的插件。
+
 ## 办事导航回归
 
 - `node --test tests/directory.test.mjs` 检查别名、固定地址、五分钟引用的会话隔离与一次使用、原页和新标签跳转、同名歧义、相邻收藏按钮及隐私过滤。Chrome 测试使用离线校方样例。
