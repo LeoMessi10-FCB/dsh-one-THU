@@ -2,6 +2,8 @@
 
 2026-12-16 · 本机 main · 基线 `b417065` · 代码终点 `26fc657`
 
+> 本报告记录 `26fc657` 验收时的结果。后续 `7087906` 修复大培养方案与座位首屏读取，`6479bda` 增加按事项读取与免登录来源。两次变更均未计入下文的性能对照。当前范围见[校内复核](CAMPUS-COVERAGE.md#2026-12-16-校内实号复核)。
+
 ## 结论
 
 - 只读工具会保留成功部分，并标出未核实的来源。七日日程不再混入其他日期。冲突球台不发放可操作引用，研讨间审批后变更业务类别会停止办理。
@@ -76,6 +78,6 @@
 | `npm pack --silent` 后用 DSH 0.2.2-rc.5 加载包 | 真实 Chrome、临时 Web 配置和离线模型。五种场景通过，综合录屏场景另重复通过一次 |
 | 目录与教务、综合安排、乒乓球、草稿删除拒绝、体育取消拒绝 | 核对按日考试、本人验证与错误提示、浅灰工具行、展开与释放、整场时间和审批结果。覆盖八个栏目、窄屏布局及模拟登录切换 |
 
-可在隔离检出中用 `npm run benchmark`、`node --expose-gc tests/ratings-benchmark.mjs` 和 `npm run benchmark:venues` 重测。首次脚本运行需确保已安装锁文件依赖。浏览器验证在打包后运行 `node tests/smoke.mjs --chat --directory`、`node tests/smoke.mjs --chat --recording`、`npm run chat:pingpong`、`npm run chat`、`npm run chat:sport`。
+复现当时的数字时，请在 `26fc657` 的隔离检出中用 `npm run benchmark`、`node --expose-gc tests/ratings-benchmark.mjs` 和 `npm run benchmark:venues` 重测。首次脚本运行需确保已安装锁文件依赖。浏览器验证在打包后运行 `node tests/smoke.mjs --chat --directory`、`node tests/smoke.mjs --chat --recording`、`npm run chat:pingpong`、`npm run chat`、`npm run chat:sport`。
 
 宿主对话可先折叠「已完成」，再折叠「已调用工具」，这两层由 DSH 管理，插件控制内部的工具行。没有修改宿主全局显示策略。本轮未访问个人校园数据、调用在线模型、提交订单或触发真实取消。学校实时延迟、网页变化、账号授权、模型选参和整轮对话耗时仍需在相应环境核实。
