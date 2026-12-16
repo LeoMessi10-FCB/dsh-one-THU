@@ -200,7 +200,6 @@ export class Portal {
           this.browser = browser
           this.remembered = saved
           this.background = headless
-          this.restoring = !!current
           if (headless) backgroundAuth.set(context, {})
           // An incognito context can outlive its final window. Retire it before
           // the next login so no temporary data crosses the opt-in boundary.
@@ -247,7 +246,8 @@ export class Portal {
     signal.throwIfAborted()
     check(!this.closing && (!remember || this.remembered), '当前为临时窗口。请先退出，再选择保留登录。')
   }
-  private async changeMode(signal: AbortSignal, headless: boolean, handoff = false) {
+  private async changeMode(signal: AbortSignal, mode: 'background' | 'window' | 'login', handoff = false) {
+    const headless = mode === 'background'
     check(
       !this.switching && !this.opening && this.users <= (handoff ? 1 : 0),
       '有校园操作进行中，请完成后再切换窗口。',
@@ -265,17 +265,19 @@ export class Portal {
         )
       }
       await this.start(signal, true, headless)
+      // After the background check failed, show the portal promptly. Never infer authorization.
+      this.restoring = mode === 'window'
     } finally {
       this.switching = false
     }
   }
   async hide(signal: AbortSignal) {
-    if (!this.background) await this.changeMode(signal, true)
+    if (!this.background) await this.changeMode(signal, 'background')
     const status = await this.status(signal)
     if (status.connected) return status
     // A failed handover must never leave the user at an invisible sign-in page.
     this.onReset?.()
-    await this.changeMode(signal, false)
+    await this.changeMode(signal, 'login')
     const visible = await this.status(signal)
     return {
       ...visible,
@@ -285,7 +287,7 @@ export class Portal {
     }
   }
   private async foreground(signal: AbortSignal) {
-    if (this.background) await this.changeMode(signal, false, true)
+    if (this.background) await this.changeMode(signal, 'window', true)
   }
   // Only a requested, read-only service may bring its own verification page
   // back. A concurrent operation keeps its browser and the manual handoff.
@@ -293,7 +295,7 @@ export class Portal {
     signal.throwIfAborted()
     check(this.context === page.context(), reminder)
     if (this.background && (site === 'home' || interactive(site)) && this.users <= 1 && !this.switching) {
-      await this.foreground(signal)
+      await this.changeMode(signal, site === 'home' ? 'login' : 'window', true)
       const home = await this.tab('home', signal, true)
       if (site === 'home' || !(await this.status(signal)).connected) {
         await home.bringToFront()
@@ -355,6 +357,7 @@ export class Portal {
   }
   async login(signal: AbortSignal, remember = false) {
     check(!this.closing && !this.switching, '校园会话正在切换，请稍后再试。')
+    let expired = false
     if (!this.active) {
       // A saved profile can re-enter the protected dashboard without a visible window.
       // An explicit request to open an already active window still brings it forward.
@@ -363,11 +366,12 @@ export class Portal {
       if (restore && this.background) {
         const status = await this.status(signal)
         if (status.connected) return status
+        expired = true
       }
     }
     const pending = this.context && backgroundAuth.get(this.context)?.site
     if (this.background) {
-      await this.changeMode(signal, false)
+      await this.changeMode(signal, expired || pending === 'home' ? 'login' : 'window')
       // A fresh identity may be selected on the visible authentication page.
       if (pending || !(await this.status(signal)).connected) this.onReset?.()
     }
@@ -727,15 +731,34 @@ export class Portal {
             const method = opts.body || opts.form ? 'POST' : 'GET'
             if (opts.client) {
               // When a site provides its own request client, let the site's code handle its session.
-              await Promise.race([
-                new Promise((resolve) => {
-                  if (document.readyState === 'complete') resolve(true)
-                  else window.addEventListener('load', resolve, { once: true })
-                }),
-                new Promise((resolve) => setTimeout(resolve, 2500)),
-              ])
-              const app = (document.querySelector('#app') as any)?.__vue__
-              const http = app?.$http ?? app?.$axios
+              const requestClient = () => {
+                const app = (document.querySelector('#app') as any)?.__vue__
+                return app?.$http ?? app?.$axios
+              }
+              // Authenticated GETs can use the school's own client while unrelated assets load.
+              // A submission still waits for page initialization and never retries.
+              const ready = () =>
+                document.readyState === 'complete' ||
+                (method === 'GET' && typeof requestClient()?.request === 'function')
+              if (!ready()) {
+                await new Promise<void>((resolve) => {
+                  const finish = () => {
+                    clearTimeout(deadline)
+                    clearInterval(poll)
+                    window.removeEventListener('load', finish)
+                    resolve()
+                  }
+                  const deadline = setTimeout(finish, 2500)
+                  const poll =
+                    method === 'GET'
+                      ? setInterval(() => {
+                          if (ready()) finish()
+                        }, 75)
+                      : undefined
+                  window.addEventListener('load', finish, { once: true })
+                })
+              }
+              const http = requestClient()
               if (typeof http?.request === 'function') {
                 const response = await http.request({ url: target.href, method, data: opts.body, timeout })
                 const value = response?.config && response?.status ? response.data : response

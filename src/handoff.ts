@@ -1,4 +1,4 @@
-import type { BrowserContext, Page } from 'playwright'
+import type { BrowserContext, Locator, Page } from 'playwright'
 import { check, ServiceVerification } from './input.ts'
 import type { Site } from './portal.ts'
 
@@ -70,9 +70,22 @@ export async function enterService(site: Site, page: Page, origin: string, signa
   const here = () => new URL(page.url()).origin === origin
   if (!here()) return
   signal.throwIfAborted()
+  // An alternate signed-in header can replace the usual menu. This only shortens the
+  // UI wait; the service response and any binding prompt are checked separately.
+  async function waitForHeader(entry: Locator, timeout: number) {
+    await entry
+      .or(page.locator('a[href*="logout"],[aria-label="退出登录"]'))
+      .filter({ visible: true })
+      .first()
+      .waitFor({ timeout, signal })
+      .catch((error) => {
+        if (error.name !== 'TimeoutError') throw error
+      })
+    signal.throwIfAborted()
+  }
   if (site === 'room') {
     const enter = page.getByText('去登录', { exact: true })
-    await enter.waitFor({ timeout: 2200 }).catch(() => {})
+    await waitForHeader(enter, 2200)
     if (here() && (await enter.count()) === 1 && (await enter.isVisible())) {
       signal.throwIfAborted()
       await enter.click({ timeout: 4000 })
@@ -106,12 +119,7 @@ export async function enterService(site: Site, page: Page, origin: string, signa
     return true
   }
   if (site === 'space') {
-    await page
-      .getByText('个人中心', { exact: true })
-      .or(page.getByText(bindEmail))
-      .first()
-      .waitFor({ timeout: 8000 })
-      .catch(() => {})
+    await waitForHeader(page.getByText('个人中心', { exact: true }).or(page.getByText(bindEmail)), 8000)
     return
   }
   if (!['sport', 'card', 'learn'].includes(site)) return
@@ -125,11 +133,7 @@ export async function enterService(site: Site, page: Page, origin: string, signa
   if (site === 'sport') {
     // A signed-in header does not render the login button. The API and
     // page still independently enforce authorization after this wait.
-    await button
-      .or(page.getByText('个人中心', { exact: true }).filter({ visible: true }))
-      .first()
-      .waitFor({ timeout: 3000, signal })
-      .catch(() => {})
+    await waitForHeader(button.or(page.getByText('个人中心', { exact: true })), 3000)
   }
   signal.throwIfAborted()
   if (

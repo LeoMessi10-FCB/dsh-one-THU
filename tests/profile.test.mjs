@@ -335,6 +335,76 @@ test('cold queries share one headless launch, status stays passive, expired port
   await p.logout()
 })
 
+test('restored venue reads use the ready site client even while an image is pending', async (t) => {
+  const image = Promise.withResolvers()
+  const { portal, s, starts } = await browserFixture(t, (ctx) =>
+    ctx.route('**/*', async (route) => {
+      const url = new URL(route.request().url())
+      if (url.pathname === '/slow.png') {
+        await image.promise
+        return route.abort().catch(() => {})
+      }
+      const html = (body) => route.fulfill({ contentType: 'text/html;charset=utf-8', body })
+      if (url.hostname === 'info.tsinghua.edu.cn') return html('<a href="/logout">退出</a>')
+      if (!route.request().isNavigationRequest()) return route.abort()
+      return html(`<a href="/logout">退出登录</a><div id="app"></div><img src="/slow.png">
+      <script>
+        window.calls = []
+        setTimeout(() => {
+          document.querySelector('#app').__vue__ = { $http: { request({method}) {
+            window.calls.push(method)
+            return {viaClient:true,loaded:document.readyState==='complete'}
+          } } }
+        }, 150)
+      </script>`)
+    }),
+  )
+  t.after(() => image.resolve())
+  await portal.login(s, true)
+  await portal.hide(s)
+  try {
+    for (const site of ['space', 'sport', 'sport']) {
+      const data = await portal.json(site, '/test', AbortSignal.timeout(1800), { client: true })
+      assert.deepEqual(data, { viaClient: true, loaded: false })
+    }
+    const sport = await portal.tabs.get('sport')
+    const submission = portal.json('sport', '/test', s, { client: true, body: { test: true } })
+    await sport.waitForTimeout(100)
+    assert.deepEqual(await sport.evaluate(() => window.calls), ['GET', 'GET'])
+    image.resolve()
+    assert.deepEqual(await submission, { viaClient: true, loaded: true })
+    assert.deepEqual(await sport.evaluate(() => window.calls), ['GET', 'GET', 'POST'])
+    assert.deepEqual(starts, [false, true])
+  } finally {
+    image.resolve()
+  }
+})
+
+test('alternate headers do not grant service access; a transient portal form still redirects in background', async (t) => {
+  let reads = 0
+  const { portal, s, starts } = await browserFixture(t, (ctx) =>
+    ctx.route('**/*', (route) => {
+      const url = new URL(route.request().url())
+      const html = (body) => route.fulfill({ contentType: 'text/html;charset=utf-8', body })
+      if (url.hostname === 'info.tsinghua.edu.cn') {
+        if (starts.length === 2)
+          return html(`<input type="password"><script>
+        setTimeout(()=>document.body.innerHTML='<a href="/logout">退出</a>',150)
+      </script>`)
+        return html('<a href="/logout">退出</a>')
+      }
+      if (route.request().isNavigationRequest()) return html('<button aria-label="退出登录">退出</button>')
+      reads++
+      return route.fulfill({ status: 401, body: '' })
+    }),
+  )
+  await portal.login(s, true)
+  assert.ok((await portal.hide(s)).connected)
+  await assert.rejects(portal.json('room', '/test', AbortSignal.timeout(1800)), lib.ServiceVerification)
+  assert.equal(reads, 1)
+  assert.deepEqual(starts, [false, true])
+})
+
 test('closing the last temporary tab allows a fresh opt-in without transferring temporary data', async (t) => {
   const { portal: p, s, starts } = await browserFixture(t)
   const launch = chromium.launch.bind(chromium)
