@@ -58,9 +58,9 @@
 
 ## 本地复现
 
-项目面向 Windows、Node.js `>=22.19.0`、DSH `0.2.2-rc.5`。离线浏览器测试使用本机 Chrome。运行测试前需安装开发依赖，并让当前 Node 能找到 DSH。在项目根目录依次执行下列 PowerShell 命令。
+项目面向 Windows 和 macOS、Node.js `>=22.19.0`、DSH `0.2.2-rc.5`。离线浏览器测试使用本机 Chrome。运行测试前需安装开发依赖，并让当前 Node 能找到 DSH。在项目根目录依次执行下列命令（Windows 使用 PowerShell，macOS 使用 zsh 或 bash，命令相同）。
 
-```powershell
+```sh
 npm ci
 npm run typecheck
 npm test
@@ -72,6 +72,14 @@ npm run chat:pingpong
 ```
 
 `npm test` 先构建，再串行运行 `tests/*.test.mjs`。`npm pack` 会重新构建并生成 `dsh-one-thu-0.4.0.tgz`。最后四项读取当前版本的压缩包，改源码后要重新打包。若 DSH 位于其他路径，可将 `DSH_BIN` 设为当前 DSH 的 `lib/bin.js` 绝对路径。测试读取宿主版本并核对 `engines.dsh`。
+
+macOS 上全局安装的 DSH 常位于 `~/.npm-global` 或 Homebrew 目录，而 `tests/smoke.mjs` 的默认候选只查找 Node 同级的 `node_modules`。项目会在默认候选不存在时从 PATH 定位 `dsh` 并解析到真实的 `lib/bin.js`；也可以显式指定：
+
+```sh
+DSH_BIN="$(realpath "$(command -v dsh)")" npm run smoke
+```
+
+若本机 DSH 版本与 `engines.dsh` 不同，可把指定版本装到仓库外再运行，不修改项目依赖。
 
 ## 检查范围
 
@@ -92,6 +100,15 @@ npm run chat:pingpong
 | `npm run chat:pingpong` | 对话查询乒乓球，侧栏选分馆、切换球台、检查确认预览并返回、检查窄屏 | 真实 DSH、回环模型、隔离临时浏览器。仅在解包副本替换浏览器启动，校方网址全部由本地测试响应接管 |
 
 本版在 Windows、Node 26.13.1 和上述 DSH 版本验证。安装包的 Web 和对话测试使用隔离环境，不依赖真实校园账户。
+
+### macOS 验证记录
+
+2026-12-16 · macOS 27.2.1 (arm64) · Node.js 24.22.1 · Google Chrome 158.0.8127.108 · DSH 0.2.2-rc.5（临时目录独立安装，未改项目依赖）。
+
+- `npm ci`、`npm run typecheck`、`npm run build` 通过。
+- `npm test` 共 125 项全部通过（使用本机 Chrome，隔离数据目录）。
+- `npm pack` 后设置 `DSH_BIN` 运行 `npm run smoke`、`npm run chat`、`npm run chat:sport`、`npm run chat:pingpong` 均通过。
+- 不带 `DSH_BIN`、仅把匹配版本的 `dsh` 放在 PATH 上再运行 `npm run chat`，可由 `tests/smoke.mjs` 自动定位并启动 DSH。
 
 测试生成的文件位于 `.smoke/`，不随插件发布。更新文档截图时使用 `smoke` 产生的 `desktop.png`、`agenda.png` 和 `chat` 产生的 `approval.png`，分别保存到 `docs/images/panel.png`、`docs/images/agenda.png` 和 `docs/images/approval.png`。球台截图由 `chat:pingpong` 生成，将 `courts.png` 保存到 `docs/images/courts.png`。确认只含测试数据，更新截图后重新打包。
 
