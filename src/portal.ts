@@ -12,6 +12,7 @@ import {
 import { BrowserProfile } from './browser-profile.ts'
 import { windowsLogin, type CampusLogin } from './windows-login.ts'
 import { dashboard, serviceWindow } from './application-menu.ts'
+import { logicalUrl } from './webvpn.ts'
 import type { Service } from './directory.ts'
 import type { SportService } from './shared.ts'
 import { sportsPage, openSport, openSportService, type CourtTarget } from './sports-page.ts'
@@ -38,6 +39,9 @@ export type Site = keyof typeof sites
 const serviceHosts = new Set([
   ...Object.values(sites).map((url) => new URL(url).hostname),
   'id.tsinghua.edu.cn',
+  // School pages may be opened through the WebVPN gateway; keep its session
+  // cookies when switching between visible and background windows.
+  'webvpn.tsinghua.edu.cn',
 ])
 function trustedCookieDomain(domain: string) {
   const host = domain.replace(/^\./, '')
@@ -59,16 +63,17 @@ const interactive = (site: Site) =>
 const reauth = '后台未能确认校园登录，请点击「校园窗口」或使用 login 完成认证。'
 async function onLoginForm(page: Page) {
   return (
-    new URL(page.url()).origin === 'https://id.tsinghua.edu.cn' &&
+    logicalUrl(new URL(page.url())).origin === 'https://id.tsinghua.edu.cn' &&
     (await page.locator('input[type="password"]:visible').count()) > 0
   )
 }
 // Some campus servers still publish HTTP links. Permit a same-host HTTPS upgrade only.
 function matches(site: Site, actual: URL) {
   const expected = new URL(sites[site])
-  if (actual.username || actual.password) return false
-  if (expected.protocol === 'http:' && actual.protocol === 'https:') expected.protocol = 'https:'
-  return expected.origin === actual.origin
+  const logical = logicalUrl(actual)
+  if (actual.username || actual.password || logical.username || logical.password) return false
+  if (expected.protocol === 'http:' && logical.protocol === 'https:') expected.protocol = 'https:'
+  return expected.origin === logical.origin
 }
 type Options = {
   form?: Record<string, string>
@@ -87,12 +92,24 @@ export const loggedOut = '校园尚未连接，请先点击「校园登录」。
 // The public welcome page shares the portal origin. Check authenticated UI.
 function portalVerified(target: string) {
   const { origin, pathname } = new URL(target)
+  // Inside a WebVPN-wrapped page location.origin names webvpn.tsinghua.edu.cn.
+  // The wrapper's vpn_get_obj exposes the original scheme, host and path;
+  // prefer it and fall back to the live location on direct sites.
+  const logical = (() => {
+    try {
+      const read = (window as any).vpn_get_obj
+      const found = typeof read === 'function' ? read(window, 'location', 1) : null
+      if (found && typeof found.origin === 'string' && typeof found.pathname === 'string')
+        return found as { origin: string; pathname: string }
+    } catch {}
+    return location
+  })()
   // The new INFO origin is visible before the parser has created the body.
   // Keep polling in that gap instead of throwing and leaving login disarmed.
-  if (location.origin !== origin || !document.body || document.querySelector('input[type=password]'))
+  if (logical.origin !== origin || !document.body || document.querySelector('input[type=password]'))
     return false
-  if (document.querySelector('a[href*="logout"],[aria-label="退出登录"]')) return true
-  return location.pathname === pathname && /退\s*出|注\s*销/.test(document.body.innerText)
+  if (document.querySelector('a[href*="logout"],[aria-label="退出登录"],#logout')) return true
+  return logical.pathname === pathname && /退\s*出|注\s*销/.test(document.body.innerText)
 }
 // Only retry the portal check across a document change. Never replay the login click.
 async function waitForPortal(page: Page, timeout: number, signal: AbortSignal) {
@@ -125,13 +142,20 @@ async function loginReady(page: Page, signal: AbortSignal, chooser: boolean, win
   const state = await page
     .waitForFunction(
       (allowWindows) => {
+        const logical = (() => {
+          try {
+            return (window as any).vpn_get_obj?.(window, 'location', 1) || location
+          } catch {
+            return location
+          }
+        })()
         if (
-          location.origin === 'https://info.tsinghua.edu.cn' &&
-          document.querySelector('a[href*="logout"],[aria-label="退出登录"]')
+          logical.origin === 'https://info.tsinghua.edu.cn' &&
+          document.querySelector('a[href*="logout"],[aria-label="退出登录"],#logout')
         )
           return 'connected'
         if (
-          location.origin !== 'https://id.tsinghua.edu.cn' ||
+          logical.origin !== 'https://id.tsinghua.edu.cn' ||
           performance.now() < (allowWindows ? 250 : 500)
         )
           return false
@@ -813,7 +837,7 @@ export class Portal {
         check(typeof link === 'string' && link, rejected)
         const url = new URL(link.replaceAll('&amp;', '&'), sites.home)
         check(
-          matches('academic', url) || matches('home', url) || url.origin === 'https://id.tsinghua.edu.cn',
+          matches('academic', url) || matches('home', url) || logicalUrl(url).origin === 'https://id.tsinghua.edu.cn',
           rejected,
         )
         return url.href
@@ -925,7 +949,7 @@ export class Portal {
       if (purpose !== 'read' || !(await this.resumeRead(page, site, signal)))
         return this.verify(page, site, signal)
     }
-    if (!auth && site === 'network' && new URL(page.url()).pathname === '/login')
+    if (!auth && site === 'network' && logicalUrl(new URL(page.url())).pathname === '/login')
       return this.verify(page, site, signal)
     return page
   }
@@ -948,7 +972,7 @@ export class Portal {
     if (
       !resumableSites.has(site) ||
       this.resumedTabs.has(page) ||
-      new URL(page.url()).origin !== 'https://id.tsinghua.edu.cn' ||
+      logicalUrl(new URL(page.url())).origin !== 'https://id.tsinghua.edu.cn' ||
       !(await page.evaluate(nativeLogin, 'idle' as const).catch(() => false))
     )
       return false
@@ -1132,7 +1156,7 @@ export class Portal {
     if (
       !matches('network', new URL(page.url())) ||
       (await prompt.isVisible()) ||
-      new URL(page.url()).pathname === '/login'
+      logicalUrl(new URL(page.url())).pathname === '/login'
     )
       return this.verify(page, 'network', signal)
     check(await account.isVisible(), '校园网自助服务未显示账户概览，请稍后重查。')
@@ -1151,7 +1175,7 @@ export class Portal {
   ): Promise<T> {
     check(path.startsWith('/') && !path.startsWith('//') && !path.includes('\\'), '无效的校园地址。')
     const page = await this.tab(site, signal, opts.body || opts.form ? 'open' : 'read')
-    const current = new URL(page.url())
+    const current = logicalUrl(new URL(page.url()))
     const origin = current.origin
     check(matches(site, current) && new URL(path, origin).origin === origin, '无效的校园地址。')
     const timeout = Math.min(opts.timeout ?? Infinity, this.config.queryTimeoutMs)
@@ -1164,7 +1188,14 @@ export class Portal {
       const request = () =>
         page.evaluate(
           async ({ path, origin, opts, timeout, manualRedirect }) => {
-            if (location.origin !== origin) throw Error('origin changed')
+            const logical = (() => {
+              try {
+                return (window as any).vpn_get_obj?.(window, 'location', 1)?.origin || location.origin
+              } catch {
+                return location.origin
+              }
+            })()
+            if (logical !== origin) throw Error('origin changed')
             const target = new URL(path, origin)
             const headers: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest' }
             if (
@@ -1342,7 +1373,7 @@ export class Portal {
         signal.throwIfAborted()
         // The old execution context can disappear before Playwright observes
         // the new document. A load-state check alone can still see the old one.
-        if (page.url() === current.href)
+        if (logicalUrl(new URL(page.url())).href === current.href)
           await page
             .waitForEvent('framenavigated', {
               predicate: (frame) => frame === page.mainFrame(),
@@ -1357,7 +1388,7 @@ export class Portal {
         if (
           page.isClosed() ||
           page.context() !== this.context ||
-          new URL(page.url()).origin !== origin ||
+          logicalUrl(new URL(page.url())).origin !== origin ||
           !matches(site, new URL(page.url()))
         )
           throw error
