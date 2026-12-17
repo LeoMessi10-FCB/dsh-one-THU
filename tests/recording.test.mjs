@@ -193,7 +193,7 @@ test('recording: one read-only plan respects dependency order, partial branches 
   }, campus)
   const args = { topic: 'plan', date, libraries: ['北馆', '西馆', '35'], sport: '北体乒乓球' }
   const result = await study(args)
-  assert.deepEqual(calls, ['schedule', 'courses', 'pending', '35', '64', 'sport'])
+  assert.deepEqual(calls, ['schedule', 'courses', 'pending', '35', 'sport', '64'])
   assert.deepEqual(result.failures, [])
   assert.deepEqual(result.agenda.occupied, ['14:00–15:15'])
   assert.deepEqual(
@@ -337,4 +337,29 @@ test('an invalid seat count is not advertised as available, even when a booking 
   assert.match(row.info, /待核对/)
   assert.deepEqual(row.actions, [])
   assert.equal(row.ref, undefined)
+})
+
+test('plan overlaps independent venue tabs but never overlaps library renewals', async (t) => {
+  freeze(t)
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const calls = []
+  const { study } = fixture(async (q) => {
+    calls.push(q.library ?? q.area)
+    if (q.area === 'sport') {
+      entered.resolve()
+      return sports
+    }
+    if (q.library === '35') await release.promise
+    return seats
+  }, new lib.Campus(async (op) => (op === 'schedule' ? [] : { rows: [] })))
+  const result = study({ topic: 'plan', libraries: ['北馆', '西馆'], sport: '乒乓球', date })
+  try {
+    await entered.promise
+    assert.deepEqual(calls, ['35', 'sport'])
+  } finally {
+    release.resolve()
+  }
+  assert.equal((await result).seats.length, 2)
+  assert.deepEqual(calls, ['35', 'sport', '64'])
 })

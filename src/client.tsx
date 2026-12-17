@@ -1152,6 +1152,10 @@ function Panel({ t }: { t: (key: string) => string }) {
   const [exit, setExit] = useState(false)
   const [hide, setHide] = useState(false)
   const [remember, setRemember] = useState(false)
+  const [defaultLogin, setDefaultLogin] = useState(true)
+  const [warming, setWarming] = useState(false)
+  const warmed = useRef(false)
+  const automatic = auth?.remembered ? !!auth.autoLogin : defaultLogin
   const [confirmLogin, setConfirmLogin] = useState(false)
   const version = useRef(0)
   const resetPanel = () => {
@@ -1168,6 +1172,8 @@ function Panel({ t }: { t: (key: string) => string }) {
       try {
         const status = await call('query', { area: 'course', action: 'status' })
         if (!enabled || request !== version.current) return
+        // Once the user has seen a live window, closing it must not reopen it on focus.
+        if (status.opened || !status.remembered || !status.autoLogin) warmed.current = true
         if (auth?.opened && !status.opened) resetPanel()
         if (status.opened || auth?.opened || status.remembered || auth?.remembered) setAuth(status)
       } catch {}
@@ -1185,9 +1191,25 @@ function Panel({ t }: { t: (key: string) => string }) {
       window.removeEventListener('one-thu-handoff', sync)
     }
   }, [pending, auth?.opened, auth?.remembered, auth?.background])
+  useEffect(() => {
+    if (pending || warmed.current || !auth?.remembered || auth.opened || !auth.autoLogin || document.hidden)
+      return
+    warmed.current = true
+    const request = ++version.current
+    setWarming(true)
+    void call('warmup', {})
+      .then((status) => {
+        if (version.current === request) setAuth(status)
+      })
+      .catch((error) => {
+        if (version.current === request) setAuth({ ...auth, message: error.message })
+      })
+      .finally(() => setWarming(false))
+  }, [auth, pending])
   async function connect(
     action: 'login' | 'status' | 'close' | 'background' | 'enableLogin' | 'disableLogin',
   ) {
+    warmed.current = true
     version.current++
     setPending(true)
     try {
@@ -1200,10 +1222,13 @@ function Panel({ t }: { t: (key: string) => string }) {
         action === 'close' || action === 'background'
           ? await call(action, { confirmed: true })
           : action === 'login' && !auth?.opened && !auth?.remembered && remember
-            ? await call('remember', { confirmed: true })
+            ? await call('remember', { confirmed: true, ...(defaultLogin ? {} : { autoLogin: false }) })
             : await call('query', { area: 'course', action })
       setAuth(connection)
-      if (action === 'close') setRemember(false)
+      if (action === 'close') {
+        setRemember(false)
+        setDefaultLogin(true)
+      }
       if (action === 'close' || (auth?.opened && !connection.opened)) resetPanel()
     } catch (e) {
       setAuth({ ...auth, message: (e as Error).message })
@@ -1234,24 +1259,24 @@ function Panel({ t }: { t: (key: string) => string }) {
               className="ot-text"
               title="检查连接"
               aria-label="检查连接"
-              disabled={pending}
+              disabled={pending || warming}
               onClick={() => connect('status')}
             >
               <Icon name="refresh" size={14} />
               {auth?.connected && auth.background && <small>门户</small>}
               <span>{auth?.connected ? (auth.background ? '后台已连接' : '门户已连接') : '检查连接'}</span>
             </button>
-            <button className="ot-primary" disabled={pending} onClick={() => connect('login')}>
+            <button className="ot-primary" disabled={pending || warming} onClick={() => connect('login')}>
               <Icon name="login" />
               {auth?.opened ? '校园窗口' : auth?.remembered ? '恢复登录' : '校园登录'}
             </button>
             {auth?.remembered && auth.connected && !auth.background && (
-              <button disabled={pending} onClick={() => setHide(true)}>
+              <button disabled={pending || warming} onClick={() => setHide(true)}>
                 转入后台
               </button>
             )}
             {(auth?.opened || auth?.remembered) && (
-              <button disabled={pending} onClick={() => setExit(true)}>
+              <button disabled={pending || warming} onClick={() => setExit(true)}>
                 退出
               </button>
             )}
@@ -1259,7 +1284,7 @@ function Panel({ t }: { t: (key: string) => string }) {
               <label className="ot-row ot-remember" title="仅在本人的设备上启用，学校可能要求重新验证">
                 <input
                   type="checkbox"
-                  disabled={pending}
+                  disabled={pending || warming}
                   checked={remember}
                   onChange={(e) => setRemember(e.target.checked)}
                 />
@@ -1269,21 +1294,33 @@ function Panel({ t }: { t: (key: string) => string }) {
             {auth?.remembered && (
               <small className="ot-remember">{auth.background ? '正在后台运行' : '已启用本机保留登录'}</small>
             )}
-            {auth?.remembered && (
-              <label className="ot-row ot-remember" title="仅使用校园专用浏览器已自动填充的密码">
-                <input
-                  type="checkbox"
-                  disabled={pending}
-                  checked={!!auth.autoLogin}
-                  onChange={(event) =>
-                    event.target.checked ? setConfirmLogin(true) : void connect('disableLogin')
-                  }
-                />
-                自动登录
-              </label>
-            )}
           </div>
         </header>
+        <label className="ot-auto-login">
+          <span>
+            <b>自动登录</b>
+            <small aria-live="polite">
+              {warming
+                ? '正在后台连接校园门户…'
+                : !auth?.remembered && !remember
+                  ? '仅在本机保留登录后生效'
+                  : automatic
+                    ? '打开面板时后台连接，仅在校园浏览器自动填充后尝试登录一次'
+                    : '已关闭，仍可使用有效的校园会话'}
+            </small>
+          </span>
+          <input
+            type="checkbox"
+            aria-label="自动登录"
+            checked={automatic}
+            disabled={pending || warming || (!auth?.remembered && !!auth?.opened)}
+            onChange={(event) => {
+              if (!auth?.remembered) setDefaultLogin(event.target.checked)
+              else if (event.target.checked) setConfirmLogin(true)
+              else void connect('disableLogin')
+            }}
+          />
+        </label>
         {remember && !auth?.opened && !auth?.remembered && (
           <p className="ot-status">
             仅限个人设备。将保留独立浏览器资料，查询时可在后台连接。确认退出后清除。
@@ -1337,7 +1374,7 @@ function Panel({ t }: { t: (key: string) => string }) {
             </div>
           </Dialog>
         )}
-        {(pending || auth?.message) && (
+        {!warming && (pending || auth?.message) && (
           <p className="ot-status" role="status">
             {pending ? '正在连接校园服务…' : auth?.message}
           </p>

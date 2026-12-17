@@ -161,6 +161,13 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
           const query = { ...input, keyword: input.keyword }
           return response(await timed(query, true, () => queryRecords(board, query, signal)))
         }
+        if (method === 'warmup') {
+          check(
+            params && typeof params === 'object' && !Array.isArray(params) && !Object.keys(params).length,
+            '预热校园连接无需参数。',
+          )
+          return await panelResult(await board.courses.portal.warmup(signal))
+        }
         if (method === 'autoLogin') {
           check(
             params?.confirmed === true &&
@@ -171,8 +178,13 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
           return response(await board.courses.portal.setAutoLogin(params.enabled))
         }
         if (method === 'remember') {
-          check(params?.confirmed === true, '请先在面板选择本机保留登录。')
-          return await panelResult(await board.courses.portal.login(signal, true))
+          check(
+            params?.confirmed === true &&
+              (params.autoLogin === undefined || params.autoLogin === false) &&
+              Object.keys(params).every((key) => key === 'confirmed' || key === 'autoLogin'),
+            '请先在面板选择本机保留登录。',
+          )
+          return await panelResult(await board.courses.portal.login(signal, true, params.autoLogin))
         }
         if (method === 'background') {
           check(params?.confirmed === true, '请在面板确认转入后台。')

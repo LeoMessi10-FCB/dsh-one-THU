@@ -123,8 +123,6 @@ async function readSheet(
     }
     case '馆藏检索':
       return catalog(portal.publicBrowser, q.filter!, signal)
-    case '招聘信息':
-      return publicJobs(signal)
     default:
       return readService(portal, name, signal)
   }
@@ -147,6 +145,10 @@ export function validateRecord(q: RecordRequest) {
     q.sync === undefined || Object.hasOwn(publicViews, name),
     '只有提供公开与校内两种来源的项目可指定 sync。',
   )
+  checkInput(
+    q.refresh === undefined || (!q.sync && (name === '招聘信息' || Object.hasOwn(publicViews, name))),
+    'refresh 仅用于公开清单，不能与校内查询混用。',
+  )
   checkInput(!q.date || !q.semester, 'date 与 semester 二选一。')
   checkInput(
     !q.date || name === '考试安排' || Object.hasOwn(dateColumns, name),
@@ -155,7 +157,13 @@ export function validateRecord(q: RecordRequest) {
   checkInput(!q.semester || name === '学期计划' || name === '考试安排', 'semester 仅用于学期计划和考试安排。')
   return name
 }
-export function pageSheet(sheet: Sheet, name: RecordName, page = 1, filter?: string): RecordPage {
+export function pageSheet(
+  sheet: Sheet,
+  name: RecordName,
+  page = 1,
+  filter?: string,
+  observedAt = Date.now(),
+): RecordPage {
   const words = filter?.normalize('NFKC').toLowerCase().split(/\s+/) ?? []
   const periods = sheet.columns.indexOf('常规时段')
   if (name === '餐饮服务' && periods >= 0) {
@@ -196,7 +204,7 @@ export function pageSheet(sheet: Sheet, name: RecordName, page = 1, filter?: str
   return {
     ...sheet,
     name,
-    observedAt: new Date().toISOString(),
+    observedAt: new Date(observedAt).toISOString(),
     matches: rows.length,
     page,
     rows: rows.slice(start, start + size).map((row) => row.map(cut)),
@@ -231,19 +239,52 @@ function onDate(sheet: Sheet, name: RecordName, date?: string): Sheet {
   }
   return { ...sheet, rows }
 }
+// One unfiltered snapshot per anonymous source. Keep generations separate so a
+// slow older response cannot overwrite a manual refresh, even when refresh fails.
+type PublicSnapshot = { sheet?: Sheet; observedAt?: number }
+const publicSnapshots = new WeakMap<Board, Map<RecordName, PublicSnapshot>>()
+async function publicPage(
+  board: Board,
+  name: RecordName,
+  q: RecordRequest,
+  signal: AbortSignal,
+  load: () => Promise<Sheet>,
+) {
+  let cache = publicSnapshots.get(board)
+  if (!cache) publicSnapshots.set(board, (cache = new Map()))
+  const previous = cache.get(name)
+  const now = Date.now()
+  if (
+    !q.refresh &&
+    previous?.sheet &&
+    previous.observedAt !== undefined &&
+    now >= previous.observedAt &&
+    now - previous.observedAt < 60000
+  ) {
+    const sheet = structuredClone(previous.sheet)
+    sheet.note = '公开缓存，60 秒内有效。refresh=true 可刷新。' + sheet.note
+    return pageSheet(onDate(sheet, name, q.date), name, q.page, q.filter, previous.observedAt)
+  }
+  const snapshot: PublicSnapshot = {}
+  cache.set(name, snapshot)
+  const sheet = await load()
+  signal.throwIfAborted()
+  const observedAt = Date.now()
+  if (!sheet.incompleteSources?.length && sheet.rows.length) {
+    snapshot.observedAt = observedAt
+    snapshot.sheet = structuredClone(sheet)
+  }
+  return pageSheet(onDate(sheet, name, q.date), name, q.page, q.filter, observedAt)
+}
 export async function queryRecords(board: Board, q: RecordRequest, request: AbortSignal) {
   const name = validateRecord(q)
   const signal = board.sessionSignal(request)
   signal.throwIfAborted()
-  if (usesServicePage(name) && publicViews[name] && !q.sync) {
-    const sheet = await publicRecord(name, signal)
-    signal.throwIfAborted()
-    return pageSheet(onDate(sheet, name, q.date), name, q.page, q.filter)
-  }
+  if (name === '招聘信息') return publicPage(board, name, q, signal, () => publicJobs(signal))
+  if (usesServicePage(name) && publicViews[name] && !q.sync)
+    return publicPage(board, name, q, signal, () => publicRecord(name, signal))
   // withCourseRead already owns the portal. A second hold would block SSO recovery.
-  const release = ['学期计划', '馆藏检索', '招聘信息'].includes(name)
-    ? undefined
-    : board.courses.portal.hold()
+  const release = ['学期计划', '馆藏检索'].includes(name) ? undefined : board.courses.portal.hold()
   try {
     const sheet = await readSheet(board, name, q, signal)
     signal.throwIfAborted()

@@ -69,6 +69,55 @@
   justify-content: flex-end;
   text-align: right;
 }
+.ot-panel .ot-auto-login {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 16px;
+  margin: 0 0 16px;
+  background: var(--tint);
+  border-radius: 12px;
+}
+.ot-auto-login b {
+  font-size: 15px;
+  margin-right: 12px;
+}
+.ot-auto-login small {
+  display: inline-block;
+}
+.ot-panel .ot-auto-login input[type='checkbox'] {
+  appearance: none;
+  flex: none;
+  width: 42px;
+  height: 24px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--sub);
+}
+.ot-auto-login input::before {
+  content: '';
+  display: block;
+  margin: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: white;
+}
+.ot-panel .ot-auto-login input[type='checkbox']:checked {
+  background: var(--accent);
+}
+.ot-auto-login input:checked::before {
+  transform: translateX(18px);
+}
+.ot-auto-login input:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+.ot-auto-login input:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
 /* finesse · component: gate · register=product · decorative, light/dark and compact */
 .ot-gate {
   width: min(29%, 260px);

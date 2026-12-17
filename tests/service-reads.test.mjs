@@ -335,3 +335,37 @@ test('sync is explicit, authorized only for dual-source queries, and never silen
   assert.throws(() => lib.validateRecord({ keyword: '餐饮服务', date: '2026-12-16' }), /date/)
   assert.equal(calls, 0)
 })
+
+test('public snapshots keep the original time, isolate filters, expire and invalidate on failed refresh', async (t) => {
+  let now = Date.UTC(2026, 11, 17), reads = 0, fail = false
+  t.mock.method(Date, 'now', () => now)
+  t.mock.method(globalThis, 'fetch', async () => {
+    reads++
+    return new Response(fail ? 'unavailable' :
+      '<table><tr><td><p>Test 示例餐厅</p></td><td><p>1st floor:<br>7:00-9:00</p></td></tr></table>')
+  })
+  const board = { sessionSignal: (s) => s }
+  const read = (options = {}) =>
+    lib.queryRecords(board, { topic: 'records', keyword: '餐饮服务', ...options }, signal())
+  const first = await read({ filter: '11:00' })
+  assert.equal(first.matches, 0)
+  now += 59999
+  const hit = await read()
+  assert.equal(hit.matches, 1)
+  assert.equal(hit.observedAt, first.observedAt)
+  assert.match(hit.note, /公开缓存/)
+  assert.doesNotMatch(hit.note, /11:00/)
+  assert.equal(reads, 1)
+  now++
+  assert.notEqual((await read()).observedAt, first.observedAt)
+  assert.equal(reads, 2)
+  assert.doesNotMatch((await read({ refresh: true })).note, /公开缓存/)
+  assert.equal(reads, 3)
+  fail = true
+  await assert.rejects(read({ refresh: true }), /未显示可核实/)
+  fail = false
+  await read()
+  assert.equal(reads, 5)
+  await assert.rejects(read({ refresh: true, sync: true }), /refresh/)
+  assert.throws(() => lib.validateRecord({ keyword: '全部成绩', refresh: true }), /refresh/)
+})

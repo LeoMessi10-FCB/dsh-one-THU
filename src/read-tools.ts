@@ -25,6 +25,7 @@ export const campusTool = campusQuery.extend({
     .optional()
     .describe('records筛选词，馆藏检索必填，餐饮服务可填12:15'),
   keyword: z.string().trim().min(1).max(64).optional(),
+  refresh: z.boolean().optional().describe('records公开资料强制刷新，默认缓存60秒'),
   sync: z
     .boolean()
     .optional()
@@ -34,7 +35,16 @@ export const campusTool = campusQuery.extend({
   sport: query.shape.keyword.describe('plan运动或场馆，如北体乒乓球'),
 })
 const recordInput = campusTool
-  .pick({ keyword: true, filter: true, page: true, semester: true, date: true, courseId: true, sync: true })
+  .pick({
+    keyword: true,
+    filter: true,
+    page: true,
+    semester: true,
+    date: true,
+    courseId: true,
+    sync: true,
+    refresh: true,
+  })
   .extend({ topic: z.literal('records') })
 const directoryInput = z.strictObject({
   topic: z.literal('services'),
@@ -189,43 +199,55 @@ export async function dayPlan(
       (b) =>
         clockSchema.safeParse(b.start).success && clockSchema.safeParse(b.end).success && b.start < b.end!,
     )
-  // Floors share a page and may renew a single session. Never race two branches or a window switch.
-  const seats = []
-  for (const library of new Set(q.libraries)) {
-    const name = libraries[Number(library) as keyof typeof libraries]
-    const snapshot = await part('seat/' + library, () =>
-      board.read(owner, { area: 'seat', action: 'search', date, library }, signal, 'snapshot'),
-    )
-    if (!snapshot) continue
-    if (snapshot.incompleteSources?.length) incomplete.add(name)
-    const rows = (snapshot.rows ?? [])
-      .filter((r) => r.snapshot)
-      .sort((a, b) => b.snapshot!.available - a.snapshot!.available)
-    seats.push({
-      library: name,
-      observedAt: snapshot.observedAt,
-      areas: rows.slice(0, 5).map((r) => ({
-        floor: r.floor,
-        name: r.title,
-        ...r.snapshot,
-      })),
-      note:
-        [
-          snapshot.incompleteSources?.length ? snapshot.message : '',
-          !rows.length ? '未查到可核对的统计。' : rows.length > 5 ? '仅列已核实余量最高的五个区域。' : '',
-        ]
-          .filter(Boolean)
-          .join('') || undefined,
-    })
+  // The agenda establishes the session. Separate tabs may overlap, but seat
+  // libraries renew a shared page. Drain both branches before releasing the plan.
+  async function readSeats() {
+    const seats = []
+    for (const library of new Set(q.libraries)) {
+      const name = libraries[Number(library) as keyof typeof libraries]
+      const snapshot = await part('seat/' + library, () =>
+        board.read(owner, { area: 'seat', action: 'search', date, library }, signal, 'snapshot'),
+      )
+      if (!snapshot) continue
+      if (snapshot.incompleteSources?.length) incomplete.add(name)
+      const rows = (snapshot.rows ?? [])
+        .filter((r) => r.snapshot)
+        .sort((a, b) => b.snapshot!.available - a.snapshot!.available)
+      seats.push({
+        library: name,
+        observedAt: snapshot.observedAt,
+        areas: rows.slice(0, 5).map((r) => ({
+          floor: r.floor,
+          name: r.title,
+          ...r.snapshot,
+        })),
+        note:
+          [
+            snapshot.incompleteSources?.length ? snapshot.message : '',
+            !rows.length ? '未查到可核对的统计。' : rows.length > 5 ? '仅列已核实余量最高的五个区域。' : '',
+          ]
+            .filter(Boolean)
+            .join('') || undefined,
+      })
+    }
+    return seats
   }
-  const sport = await part('sport/search', () =>
-    board.read(
-      owner,
-      { area: 'sport', action: 'search', date, keyword: q.sport, summaryOnly: true },
-      signal,
-      'snapshot',
+  const [seatResult, sportResult] = await Promise.allSettled([
+    readSeats(),
+    part('sport/search', () =>
+      board.read(
+        owner,
+        { area: 'sport', action: 'search', date, keyword: q.sport, summaryOnly: true },
+        signal,
+        'snapshot',
+      ),
     ),
-  )
+  ])
+  signal.throwIfAborted()
+  if (seatResult.status === 'rejected') throw seatResult.reason
+  if (sportResult.status === 'rejected') throw sportResult.reason
+  const seats = seatResult.value
+  const sport = sportResult.value
   for (const source of sport?.incompleteSources ?? []) incomplete.add(source)
   if (verified) {
     for (const group of sport?.summary ?? [])

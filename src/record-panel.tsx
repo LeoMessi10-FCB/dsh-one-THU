@@ -90,12 +90,13 @@ export function RecordPanel({ read, courses, term, terms, find, drafts }: Props)
       setPending(false)
     }
   }
-  function search(page = 1, item = name, word = filter) {
+  function search(page = 1, item = name, word = filter, refresh = false) {
     void run(async () => {
       setResult(
         await read({
           topic: 'records',
           keyword: item,
+          ...(refresh ? { refresh } : {}),
           ...(item === name && publicInfo && campusOnly ? { sync: true } : {}),
           ...(page > 1 ? { page } : {}),
           ...(word.trim() ? { filter: word.trim() } : {}),
@@ -235,6 +236,11 @@ export function RecordPanel({ read, courses, term, terms, find, drafts }: Props)
             <button className="ot-primary" disabled={blocked}>
               {name === '馆藏检索' ? '检索馆藏' : '查询' + name}
             </button>
+            {(name === '招聘信息' || (publicInfo && !campusOnly)) && (
+              <button type="button" onClick={() => search(1, name, filter, true)}>
+                刷新官网
+              </button>
+            )}
           </div>
         </form>
         {group === '培养方案' && (

@@ -77,14 +77,20 @@ export class BrowserProfile {
     this.held = false
     await unlink(this.lock).catch(() => {})
   }
-  // Keep opt-in inside the managed profile so confirmed logout also removes it.
-  private readonly autoLoginFile = join(this.path, '.one-thu-auto-login-v1')
+  // An explicit opt-out or an interrupted attempt survives restarts, but not logout.
+  private readonly disabledFile = join(this.path, '.one-thu-auto-login-disabled-v2')
   async autoLoginEnabled() {
+    if (!(await this.enabled())) return false
     try {
-      if (!(await this.enabled()) || !(await this.safeDirectory())) return false
-      return (await readFile(this.autoLoginFile, 'utf8')) === 'enabled'
-    } catch (error) {
-      if (missing(error)) return false
+      if (!(await this.safeDirectory())) return false
+      return await lstat(this.disabledFile).then(
+        () => false,
+        (error) => {
+          if (missing(error)) return true
+          throw error
+        },
+      )
+    } catch {
       throw new Notice(unsafe)
     }
   }
@@ -93,12 +99,11 @@ export class BrowserProfile {
     const borrowLock = !this.held
     if (borrowLock) await this.acquire()
     try {
-      if (enabled) {
-        if (!(await this.autoLoginEnabled()))
-          await writeFile(this.autoLoginFile, 'enabled', { flag: 'wx', mode: 0o600 })
-      } else await unlink(this.autoLoginFile)
+      if (enabled) await unlink(this.disabledFile)
+      else await writeFile(this.disabledFile, 'disabled', { flag: 'wx', mode: 0o600 })
     } catch (error) {
-      if (enabled || !missing(error)) throw new Notice('无法更改本机自动登录设置，请检查校园资料。')
+      if (enabled ? !missing(error) : (error as NodeJS.ErrnoException).code !== 'EEXIST')
+        throw new Notice('无法更改本机自动登录设置，请检查校园资料。')
     } finally {
       if (borrowLock) await this.release()
     }

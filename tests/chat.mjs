@@ -35,15 +35,19 @@ export async function chatFixture(
     recording
       ? `
 const previousRead=VenueAccess.prototype.read,previousText=Portal.prototype.text,previousJson=Portal.prototype.json
+const planReads=new Set(['35','64','sport'])
 VenueAccess.prototype.read=async function(q){
  if(q.action!=='search')throw Error('Unexpected operation')
  if(q.area==='space')return {rooms:[[1,1],[3,10],[2,4]].map(([minUser,maxUser],i)=>({devName:'样例间'+i,devId:i+1,minUser,maxUser,kindName:'研讨间',available:['13:00–14:30','15:00–16:30']}))}
- if(q.area==='seat')return {libraries:[{name:'样例馆',floors:[{name:'三层',sections:[{name:'B 阅览区',available:140,total:140,segment:1,valid:true,id:1}]}]}]}
- if(q.area==='sport'){
-  // End the offline scenario before the general panel sign-in checks.
+ // The sports response can precede the second library. Keep both tabs offline.
+ if(!planReads.delete(q.library ?? q.area))throw Error('Unexpected plan read')
+ if(!planReads.size){
   VenueAccess.prototype.read=previousRead
   Portal.prototype.text=previousText
   Portal.prototype.json=previousJson
+ }
+ if(q.area==='seat')return {libraries:[{name:'样例馆',floors:[{name:'三层',sections:[{name:'B 阅览区',available:140,total:140,segment:1,valid:true,id:1}]}]}]}
+ if(q.area==='sport'){
   return {available:[{sceneName:'北体乒乓球',sceneUuid:'test',date:q.date,court:'乒16',beginTime:'17:00',endTime:'19:00'}]}
  }
  throw Error('Unknown venue')

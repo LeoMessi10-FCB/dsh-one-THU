@@ -338,8 +338,9 @@ try {
     const calls = []
     let signedIn = false,
       savedProfile = false,
-      autoLogin = false,
+      autoLogin = true,
       background = false
+    let warmups = 0
     let card = 12
     const sportCalls = []
     const spaceCalls = []
@@ -347,6 +348,7 @@ try {
       const { method, params } = r.request().postDataJSON()
       if (method === 'records') {
         assert.equal(params.topic, 'records')
+        if (params.keyword === '餐饮服务') assert.equal(params.refresh, true)
         const detail = params.keyword === '方案课程'
         if (detail) assert.equal(params.filter, '示例数学基础')
         return r.fulfill({
@@ -367,6 +369,13 @@ try {
           },
         })
       }
+      if (method === 'warmup') {
+        assert.deepEqual(params, {})
+        assert.ok(savedProfile && autoLogin && !signedIn)
+        warmups++
+        signedIn = background = true
+        return r.fulfill({ json: { opened: true, connected: true, remembered: true, background, autoLogin } })
+      }
       if (method === 'autoLogin') {
         assert.deepEqual(params, { confirmed: true, enabled: !autoLogin })
         autoLogin = params.enabled
@@ -377,7 +386,7 @@ try {
       if (method === 'remember') {
         assert.deepEqual(params, { confirmed: true })
         signedIn = true
-        return r.fulfill({ json: { opened: true, remembered: true, message: '已打开校园窗口。' } })
+        return r.fulfill({ json: { opened: true, remembered: true, autoLogin, message: '已打开校园窗口。' } })
       }
       if (method === 'background') {
         assert.deepEqual(params, { confirmed: true })
@@ -617,6 +626,9 @@ try {
     await button('检查连接').click()
     await page.getByText('门户已连接', { exact: true }).waitFor()
     const automatic = page.getByRole('checkbox', { name: '自动登录', exact: true })
+    assert.equal(await automatic.isChecked(), true)
+    await automatic.click()
+    await page.getByText('已关闭本机自动登录。', { exact: true }).waitFor()
     assert.equal(await automatic.isChecked(), false)
     await automatic.click()
     await page.getByText(/插件不读取密码/).waitFor()
@@ -745,7 +757,10 @@ try {
     await itemSelect.selectOption('餐饮服务')
     assert.equal(await sourceSelect.inputValue(), 'public')
     await page.getByText(/食堂及楼层的常规营业时段/).waitFor()
+    await button('刷新官网').click()
+    await page.getByText('模拟教务 · 餐饮服务', { exact: true }).waitFor()
     await sourceSelect.selectOption('campus')
+    assert.equal(await button('刷新官网').count(), 0)
     await page.getByText(/校内来源尚待实号核验/).waitFor()
     await itemSelect.selectOption('网上报修')
     assert.equal(await sourceSelect.count(), 0)
@@ -890,6 +905,14 @@ try {
     await button('校园窗口').click()
     await page.getByText('门户已连接', { exact: true }).waitFor()
     assert.equal(background, false)
+    assert.equal(warmups, 0)
+    signedIn = background = false
+    autoLogin = true
+    await page.setViewportSize({ width: 1376, height: 840 })
+    await chatAndBack()
+    await page.getByText('后台已连接', { exact: true }).waitFor()
+    assert.equal(warmups, 1)
+    assert.ok(await automatic.isChecked())
     assert.ok(!errors.some((m) => /one-thu|slot entry crashed/i.test(m)))
     console.log(
       'DSH ' +

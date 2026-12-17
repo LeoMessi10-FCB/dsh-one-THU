@@ -57,7 +57,7 @@ const reauth = '后台未能确认校园登录，请点击「校园窗口」或�
 async function onLoginForm(page: Page) {
   return (
     new URL(page.url()).origin === 'https://id.tsinghua.edu.cn' &&
-    (await page.locator('input[type="password"]').count()) > 0
+    (await page.locator('input[type="password"]:visible').count()) > 0
   )
 }
 // Some campus servers still publish HTTP links. Permit a same-host HTTPS upgrade only.
@@ -400,7 +400,7 @@ export class Portal {
     if (!page || page.isClosed() || !matches('space', new URL(page.url()))) return false
     return page.getByText(bindEmail).filter({ visible: true }).first().isVisible()
   }
-  async login(signal: AbortSignal, remember = false) {
+  async login(signal: AbortSignal, remember = false, autoLogin = true) {
     check(!this.closing && !this.switching, '校园会话正在切换，请稍后再试。')
     let expired = false
     if (!this.active) {
@@ -421,6 +421,8 @@ export class Portal {
       if (pending || !(await this.status(signal)).connected) this.onReset?.()
     }
     check(!remember || this.remembered, '当前为临时窗口。请先退出，再选择保留登录。')
+    // Persist an initial opt-out before navigation, even when the portal is down.
+    if (remember && !autoLogin) await this.setAutoLogin(false)
     const home = await this.tab('home', signal, true)
     const page =
       pending && pending !== 'home' && (await this.status(signal)).connected
@@ -474,8 +476,9 @@ export class Portal {
         attempted = true
         await page.evaluate(nativeLogin, true).catch(() => false)
       }
-      // Passive recovery keeps the same total wait even with auto-login enabled.
-      const timeout = attempted ? 6500 : Math.max(1, 3000 - (performance.now() - started))
+      // A visible ID form still gets a redirect grace period. Count native fill time once.
+      const form = !attempted && this.background && (await onLoginForm(page).catch(() => false))
+      const timeout = attempted ? 6500 : Math.max(1, (form ? 1500 : 3000) - (performance.now() - started))
       const verified = await page
         .waitForFunction(portalVerified, dashboard, { timeout, signal })
         .then(async (handle) => {
@@ -488,6 +491,22 @@ export class Portal {
         await this.profile.setAutoLogin(true)
     } finally {
       this.signingIn = false
+    }
+  }
+  // Only the visible panel requests warmup. Queries share start() and the home tab.
+  async warmup(signal: AbortSignal) {
+    if (this.active || !(await this.profile.autoLoginEnabled())) return this.status(signal)
+    const release = this.hold()
+    try {
+      if (!this.context) await this.start(signal, false, true)
+      const status = await this.status(signal)
+      if (status.background && !status.connected)
+        status.message = (await this.profile.autoLoginEnabled())
+          ? '未能自动连接。请点「校园窗口」检查浏览器自动填充或完成学校验证。'
+          : '未确认登录成功，已关闭自动登录。请点「校园窗口」完成验证。'
+      return status
+    } finally {
+      release()
     }
   }
   async status(signal: AbortSignal) {

@@ -128,6 +128,7 @@ export type RecordRequest = {
   courseId?: string
   date?: string
   sync?: boolean
+  refresh?: boolean
 }
 export const requiresCourse = (name: string) => name === '作业详情' || name === '课程讨论'
 export const recordAliases: Record<string, RecordName> = {
