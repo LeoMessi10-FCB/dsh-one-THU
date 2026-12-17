@@ -168,6 +168,13 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
           )
           return await panelResult(await board.courses.portal.warmup(signal))
         }
+        if (method === 'chooseAccount') {
+          check(
+            params?.confirmed === true && Object.keys(params).length === 1,
+            '请在面板确认使用浏览器填充登录。',
+          )
+          return await panelResult(await board.courses.portal.chooseAccount(signal))
+        }
         if (method === 'autoLogin') {
           check(
             params?.confirmed === true &&

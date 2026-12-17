@@ -90,8 +90,11 @@ function portalVerified(target: string) {
   if (document.querySelector('a[href*="logout"],[aria-label="退出登录"]')) return true
   return location.pathname === pathname && /退\s*出|注\s*销/.test(document.body.innerText)
 }
-// Wait for either a native fill or the school's own redirect. Neither proves authorization.
-async function loginReady(page: Page, signal: AbortSignal) {
+// Keep the original input alive through the final check. Neither a redirect nor
+// a replacement form may inherit the permission to submit.
+async function loginReady(page: Page, signal: AbortSignal, chooser: boolean) {
+  const deadline = performance.now() + 1600
+  const remaining = () => Math.max(1, deadline - performance.now())
   const state = await page
     .waitForFunction(
       () => {
@@ -100,28 +103,50 @@ async function loginReady(page: Page, signal: AbortSignal) {
           document.querySelector('a[href*="logout"],[aria-label="退出登录"]')
         )
           return 'connected'
-        if (
-          location.origin === 'https://id.tsinghua.edu.cn' &&
-          performance.now() >= 500 &&
-          document.querySelector('input#i_user[type=text]:autofill') &&
-          document.querySelector('input#i_pass[type=password]:autofill')
-        )
-          return 'filled'
-        return false
+        if (location.origin !== 'https://id.tsinghua.edu.cn' || performance.now() < 500) return false
+        const user = document.querySelector('input#i_user[type=text]')
+        const password = document.querySelector('input#i_pass[type=password]')
+        if (!user || !password) return false
+        const filled = user.matches(':autofill:enabled') && password.matches(':autofill:enabled')
+        return filled || performance.now() >= 650 ? user : false
       },
       undefined,
-      { timeout: 1600, signal },
+      { timeout: remaining(), signal },
     )
     .catch(() => undefined)
-  if (!state) return false
+  const field = state?.asElement()
+  if (!field) {
+    await state?.dispose()
+    return
+  }
+  let ready = false
   try {
-    return (
-      (await state.jsonValue()) === 'filled' &&
-      new URL(page.url()).origin === 'https://id.tsinghua.edu.cn' &&
-      (await page.evaluate(nativeLogin, false).catch(() => false))
-    )
+    signal.throwIfAborted()
+    let timeout = remaining()
+    if (await field.evaluate(nativeLogin, 'suggest' as const).catch(() => false)) {
+      const clicked = await field.click({ timeout: Math.min(350, remaining()), signal }).then(
+        () => true,
+        () => false,
+      )
+      timeout = chooser && clicked ? 20000 : remaining()
+    }
+    // Chrome owns the picker. Never send keys to it or select an account.
+    const filled = await page
+      .waitForFunction(
+        (input) =>
+          !input.isConnected ||
+          (input.matches(':autofill:enabled') &&
+            !!document.querySelector('input#i_pass[type=password]:autofill:enabled')),
+        field,
+        { timeout, signal },
+      )
+      .catch(() => undefined)
+    if (!filled) return
+    await filled.dispose()
+    ready = await field.evaluate(nativeLogin, 'ready' as const).catch(() => false)
+    if (ready) return field
   } finally {
-    await state.dispose()
+    if (!ready) await field.dispose()
   }
 }
 export class Portal {
@@ -499,29 +524,60 @@ export class Portal {
       this.switching = false
     }
   }
-  private async restoreHome(page: Page, signal: AbortSignal) {
+  // Explicit panel action only. The user picks the credential in Chrome's own UI.
+  async chooseAccount(signal: AbortSignal) {
+    check(this.active && this.remembered && (await this.profile.autoLoginEnabled()), '请先开启本机自动登录。')
+    check(!this.switching && !this.closing && !this.users && !this.signingIn, '请等当前校园操作结束。')
+    // A status check could create the home tab and start a second, background attempt.
+    const current = await this.tabs.get('home')
+    if (current && (await current.evaluate(portalVerified, dashboard).catch(() => false)))
+      return this.status(signal)
+    if (this.background) await this.changeMode(signal, 'login')
+    this.onReset?.()
+    const release = this.hold()
+    try {
+      const home = await this.tab('home', signal, 'auth')
+      check(!this.background && !this.signingIn && this.users === 1, '请等当前校园操作结束。')
+      await home.bringToFront()
+      await this.restoreHome(home, signal, true)
+      const result = await this.status(signal)
+      if (result.opened && !result.connected)
+        result.message = (await this.profile.autoLoginEnabled())
+          ? '未确认浏览器完整填充。请在校园窗口完成验证后检查连接。'
+          : '登录未确认成功，已关闭自动登录。请在校园窗口核对。'
+      return result
+    } finally {
+      release()
+    }
+  }
+  private async restoreHome(page: Page, signal: AbortSignal, chooser = false) {
     const started = performance.now()
-    const maySignIn = this.background && this.restoreLogin
+    const maySignIn = chooser || (this.background && this.restoreLogin)
     this.restoreLogin = false
     this.restoring = false
     let attempted = false
     this.signingIn = maySignIn
     try {
-      if (
+      const field =
         maySignIn &&
         (await this.profile.autoLoginEnabled()) &&
         !(await page.evaluate(portalVerified, dashboard).catch(() => false)) &&
-        (await loginReady(page, signal))
-      ) {
-        signal.throwIfAborted()
-        check(page.context() === this.context && !this.closing, reminder)
-        // Disarm before the click. A failed or interrupted attempt must not loop on restart.
-        await this.profile.setAutoLogin(false)
-        signal.throwIfAborted()
-        check(page.context() === this.context && !this.closing, reminder)
-        attempted = true
-        await page.evaluate(nativeLogin, true).catch(() => false)
+        (await loginReady(page, signal, chooser))
+      if (field) {
+        try {
+          signal.throwIfAborted()
+          check(page.context() === this.context && !this.closing, reminder)
+          // Disarm before the click. A failed or interrupted attempt must not loop on restart.
+          await this.profile.setAutoLogin(false)
+          signal.throwIfAborted()
+          check(page.context() === this.context && !this.closing, reminder)
+          attempted = true
+          await field.evaluate(nativeLogin, 'submit' as const).catch(() => false)
+        } finally {
+          await field.dispose()
+        }
       }
+      if (chooser && !attempted) return
       // A visible ID form still gets a redirect grace period. Count native fill time once.
       const form = !attempted && this.background && (await onLoginForm(page).catch(() => false))
       const timeout = attempted ? 6500 : Math.max(1, (form ? 1500 : 3000) - (performance.now() - started))
@@ -548,7 +604,7 @@ export class Portal {
       const status = await this.status(signal)
       if (status.background && !status.connected)
         status.message = (await this.profile.autoLoginEnabled())
-          ? '未能自动连接。请点「校园窗口」检查浏览器自动填充或完成学校验证。'
+          ? '未能自动连接。可选用浏览器保存的账号登录，或点「校园窗口」完成验证。'
           : '未确认登录成功，已关闭自动登录。请点「校园窗口」完成验证。'
       return status
     } finally {

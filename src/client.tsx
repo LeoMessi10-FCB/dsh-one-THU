@@ -1154,6 +1154,7 @@ function Panel({ t }: { t: (key: string) => string }) {
   const [remember, setRemember] = useState(false)
   const [defaultLogin, setDefaultLogin] = useState(true)
   const [warming, setWarming] = useState(false)
+  const [choosing, setChoosing] = useState(false)
   const warmed = useRef(false)
   const automatic = auth?.remembered ? !!auth.autoLogin : defaultLogin
   const [confirmLogin, setConfirmLogin] = useState(false)
@@ -1207,9 +1208,12 @@ function Panel({ t }: { t: (key: string) => string }) {
       .finally(() => setWarming(false))
   }, [auth, pending])
   async function connect(
-    action: 'login' | 'status' | 'close' | 'background' | 'enableLogin' | 'disableLogin',
+    action: 'login' | 'status' | 'close' | 'background' | 'enableLogin' | 'disableLogin' | 'chooseAccount',
   ) {
     warmed.current = true
+    setChoosing(action === 'chooseAccount')
+    // A different campus identity may be picked. Keep filters, discard personal results.
+    if (action === 'chooseAccount') setReset((i) => i + 1)
     version.current++
     setPending(true)
     try {
@@ -1219,7 +1223,7 @@ function Panel({ t }: { t: (key: string) => string }) {
         return
       }
       const connection =
-        action === 'close' || action === 'background'
+        action === 'close' || action === 'background' || action === 'chooseAccount'
           ? await call(action, { confirmed: true })
           : action === 'login' && !auth?.opened && !auth?.remembered && remember
             ? await call('remember', { confirmed: true, ...(defaultLogin ? {} : { autoLogin: false }) })
@@ -1234,6 +1238,7 @@ function Panel({ t }: { t: (key: string) => string }) {
       setAuth({ ...auth, message: (e as Error).message })
     } finally {
       setPending(false)
+      setChoosing(false)
       setExit(false)
       setHide(false)
       setConfirmLogin(false)
@@ -1321,6 +1326,14 @@ function Panel({ t }: { t: (key: string) => string }) {
             }}
           />
         </label>
+        {auth?.remembered && auth.opened && !auth.connected && automatic && !warming && (
+          <div className="ot-row ot-flex">
+            <button disabled={pending} onClick={() => connect('chooseAccount')}>
+              选用已保存账号登录
+            </button>
+            <small>请在校园窗口选择账号，浏览器填好两项后自动登录一次。</small>
+          </div>
+        )}
         {remember && !auth?.opened && !auth?.remembered && (
           <p className="ot-status">
             仅限个人设备。将保留独立浏览器资料，查询时可在后台连接。确认退出后清除。
@@ -1330,7 +1343,7 @@ function Panel({ t }: { t: (key: string) => string }) {
           <Dialog close={() => setConfirmLogin(false)}>
             <h2 id="ot-title">开启自动登录</h2>
             <p>
-              仅限个人设备。后台恢复时，如果校园专用浏览器已自动填充账号和密码，插件会在清华统一认证页点击一次「登录」。
+              仅限个人设备。后台恢复时，插件会尝试唤起浏览器填充。仅在浏览器填好账号和密码后，才会在清华统一认证页点击一次「登录」。
             </p>
             <p>插件不读取密码。遇到扫码或验证码请本人处理。提交后若未确认登录成功，开关会自动关闭。</p>
             <div className="ot-row ot-buttons">
@@ -1376,7 +1389,11 @@ function Panel({ t }: { t: (key: string) => string }) {
         )}
         {!warming && (pending || auth?.message) && (
           <p className="ot-status" role="status">
-            {pending ? '正在连接校园服务…' : auth?.message}
+            {choosing
+              ? '请在浏览器中选择已保存的清华账号，最多等待 20 秒。'
+              : pending
+                ? '正在连接校园服务…'
+                : auth?.message}
           </p>
         )}
         <nav aria-label="校园服务">

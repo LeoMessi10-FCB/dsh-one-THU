@@ -341,6 +341,7 @@ try {
       autoLogin = true,
       background = false
     let warmups = 0
+    let needChoice = false
     let card = 12
     const sportCalls = []
     const spaceCalls = []
@@ -376,6 +377,12 @@ try {
         signedIn = background = true
         return r.fulfill({ json: { opened: true, connected: true, remembered: true, background, autoLogin } })
       }
+      if (method === 'chooseAccount') {
+        assert.deepEqual(params, { confirmed: true })
+        assert.ok(needChoice && autoLogin)
+        needChoice = background = false
+        return r.fulfill({ json: { opened: true, connected: true, remembered: true, autoLogin } })
+      }
       if (method === 'autoLogin') {
         assert.deepEqual(params, { confirmed: true, enabled: !autoLogin })
         autoLogin = params.enabled
@@ -400,7 +407,7 @@ try {
         return r.fulfill({
           json: {
             opened: signedIn,
-            connected: signedIn,
+            connected: signedIn && !needChoice,
             remembered: signedIn || savedProfile,
             background,
             autoLogin,
@@ -913,6 +920,18 @@ try {
     await page.getByText('后台已连接', { exact: true }).waitFor()
     assert.equal(warmups, 1)
     assert.ok(await automatic.isChecked())
+    const chooser = button('选用已保存账号登录')
+    assert.equal(await chooser.count(), 0)
+    needChoice = true
+    await button('检查连接').click()
+    await chooser.waitFor()
+    await narrow(390, 810)
+    await chooser.click({ trial: true })
+    await page.locator('.ot-panel').screenshot({ path: '.smoke/native-login.png', animations: 'disabled' })
+    assert.ok(await page.locator('.ot-panel').evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
+    await chooser.click()
+    await page.getByText('门户已连接', { exact: true }).waitFor()
+    assert.equal(await chooser.count(), 0)
     assert.ok(!errors.some((m) => /one-thu|slot entry crashed/i.test(m)))
     console.log(
       'DSH ' +

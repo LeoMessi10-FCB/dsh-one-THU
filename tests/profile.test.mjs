@@ -68,6 +68,9 @@ test('only a local opt-in persists a dedicated browser, normal shutdown keeps it
   const a = create()
   assert.equal((await a.portal.status(s)).remembered, undefined)
   assert.equal((await a.post('warmup', {})).status, 200)
+  assert.equal((await a.post('chooseAccount', { confirmed: true })).status, 400)
+  assert.equal((await a.post('chooseAccount', {})).status, 400)
+  assert.equal((await a.post('chooseAccount', { confirmed: true, extra: true })).status, 400)
   assert.equal((await a.post('warmup', { enabled: true })).status, 400)
   assert.equal((await a.post('autoLogin', { enabled: true, confirmed: true })).status, 400)
   assert.equal((await a.post('remember', {})).status, 400)
@@ -356,20 +359,22 @@ test('cold queries share one headless launch, status stays passive, expired port
   await p.logout()
 })
 
+function mockNativeFill() {
+  const query = document.querySelector.bind(document)
+  document.querySelector = (selector) => query(selector.replace(':autofill', '[data-filled]'))
+  const matches = Element.prototype.matches
+  Element.prototype.matches = function (selector) {
+    if (selector === ':autofill:enabled') return this.hasAttribute('data-filled')
+    return matches.call(this, selector)
+  }
+}
+
 test('saved login uses one native autofill action on the official portal only and disarms on failure', async (t) => {
   let success = true,
     attempts = 0
   const { portal, s, starts } = await browserFixture(t, async (ctx) => {
     // Only this offline fixture emulates the browser CSS state. No credentials are supplied.
-    await ctx.addInitScript(() => {
-      const query = document.querySelector.bind(document)
-      document.querySelector = (selector) => query(selector.replace(':autofill', '[data-filled]'))
-      const matches = Element.prototype.matches
-      Element.prototype.matches = function (selector) {
-        if (selector === ':autofill:enabled') return this.hasAttribute('data-filled')
-        return matches.call(this, selector)
-      }
-    })
+    await ctx.addInitScript(mockNativeFill)
     await ctx.route('**/*', (route) => {
       const url = new URL(route.request().url())
       const html = (body) => route.fulfill({ contentType: 'text/html;charset=utf-8', body })
@@ -391,19 +396,20 @@ test('saved login uses one native autofill action on the official portal only an
   const form = await portal.tabs.get('home')
   await form.waitForURL((url) => url.hostname === 'id.tsinghua.edu.cn')
   await form.locator('#i_pass').waitFor()
-  assert.equal(await form.evaluate(lib.nativeLogin, false), true)
+  const user = form.locator('#i_user')
+  assert.equal(await user.evaluate(lib.nativeLogin, 'ready'), true)
   await form.evaluate(() => document.querySelector('#i_pass').removeAttribute('data-filled'))
-  assert.equal(await form.evaluate(lib.nativeLogin, true), false)
+  assert.equal(await user.evaluate(lib.nativeLogin, 'submit'), false)
   await form.evaluate(() => {
     document.querySelector('#i_pass').setAttribute('data-filled', '')
     document.body.appendChild(document.createElement('input')).autocomplete = 'one-time-code'
   })
-  assert.equal(await form.evaluate(lib.nativeLogin, true), false)
+  assert.equal(await user.evaluate(lib.nativeLogin, 'submit'), false)
   await form.evaluate(() => {
     document.querySelector('input[autocomplete=one-time-code]').remove()
     document.querySelector('form').action = 'https://example.org/'
   })
-  assert.equal(await form.evaluate(lib.nativeLogin, true), false)
+  assert.equal(await user.evaluate(lib.nativeLogin, 'submit'), false)
   assert.equal(attempts, 0)
   assert.equal(await portal.autoLoginEnabled(), true)
   await portal.close()
@@ -1187,4 +1193,93 @@ test('stale ID recovery respects manual input, extra verification and submission
   assert.equal(forms, 3)
   await assert.rejects(read(), lib.ServiceVerification)
   assert.equal(forms, 3)
+})
+
+test('background login asks Chrome to fill once and only submits a complete native pair', async (t) => {
+  const id = 'https://id.tsinghua.edu.cn/do/off/ui/auth/login/form/test'
+  let mode = 'suggestions'
+  let clicks = 0
+  let attempts = 0
+  const { portal, s } = await browserFixture(t, async (ctx) => {
+    await ctx.exposeFunction('fieldClicked', () => clicks++)
+    await ctx.addInitScript(mockNativeFill)
+    await ctx.route('**/*', (route) => {
+      const url = new URL(route.request().url())
+      const html = (body) => route.fulfill({ contentType: 'text/html;charset=utf-8', body })
+      if (url.hostname === 'info.tsinghua.edu.cn') {
+        if (url.searchParams.has('ok')) {
+          attempts++
+          return html('<a href="/logout">退出</a>')
+        }
+        return html(`<script>location.replace('${id}')</script>`)
+      }
+      if (url.href !== id) return route.abort()
+      return html(`<form>
+        <input id="i_user" type="text" required>
+        <input id="i_pass" type="password" required>
+        ${mode === 'captcha' ? '<input autocomplete="one-time-code">' : ''}
+        <a class="btn btn-primary" onclick="location.href='https://info.tsinghua.edu.cn/?ok'">登录</a>
+      </form><script>
+        document.addEventListener('keydown', () => { location.href='https://info.tsinghua.edu.cn/?ok' })
+        document.addEventListener('click', (event) => {
+          if (event.target.tagName !== 'INPUT') return
+          fieldClicked()
+          if (event.target.id !== 'i_user' || '${mode}' === 'suggestions') return
+          // Emulate native autofill state only. No credentials in this fixture.
+          setTimeout(() => {
+            i_user.removeAttribute('required')
+            i_user.setAttribute('data-filled', '')
+            if ('${mode}' === 'partial') return
+            i_pass.removeAttribute('required')
+            i_pass.setAttribute('data-filled', '')
+            if ('${mode}' === 'changed') document.querySelector('form').action='https://example.org/'
+            if ('${mode}' === 'replaced') i_user.replaceWith(i_user.cloneNode(true))
+          }, '${mode}' === 'choice' ? 1800 : 80)
+        })
+      </script>`)
+    })
+  })
+  await portal.login(s, true)
+  const visible = await portal.tabs.get('home')
+  await visible.waitForURL(id)
+  assert.equal(clicks, 0)
+  await portal.close()
+  for (const [scenario, expectedClicks] of [
+    ['suggestions', 1],
+    ['partial', 1],
+    ['captcha', 0],
+    ['changed', 1],
+    ['replaced', 1],
+    ['complete', 1],
+  ]) {
+    mode = scenario
+    clicks = 0
+    const result = await Promise.all([portal.warmup(s), portal.warmup(s)])
+    assert.equal(clicks, expectedClicks, mode)
+    assert.equal(attempts, mode === 'complete' ? 1 : 0, mode)
+    assert.ok(
+      result.every((status) => status.connected === (mode === 'complete')),
+      mode,
+    )
+    assert.equal(await portal.autoLoginEnabled(), true)
+    await portal.close()
+  }
+  mode = 'suggestions'
+  await assert.rejects(portal.chooseAccount(s), /自动登录/)
+  await portal.setAutoLogin(false)
+  await portal.start(s, true, true)
+  await assert.rejects(portal.chooseAccount(s), /自动登录/)
+  assert.equal(portal.tabs.has('home'), false)
+  await portal.setAutoLogin(true)
+  clicks = attempts = 0
+  mode = 'choice'
+  // Give the foreground choice longer than the headless budget.
+  const chosen = await portal.chooseAccount(s)
+  assert.equal(chosen.connected, true)
+  assert.ok(!chosen.background)
+  assert.equal(clicks, 1)
+  assert.equal(attempts, 1)
+  assert.ok((await portal.chooseAccount(s)).connected)
+  assert.equal(attempts, 1)
+  await portal.logout()
 })

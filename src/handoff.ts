@@ -181,7 +181,7 @@ export function observeIdInteraction() {
 
 // Evaluated on the official ID form. Inspect browser autofill state only, never input values.
 // Validate the destination and controls again in the same task as the single click.
-export function nativeLogin(submit: boolean | 'idle') {
+export function nativeLogin(field: Element | 'idle', action?: 'suggest' | 'ready' | 'submit') {
   if (
     window.top !== window ||
     location.origin !== 'https://id.tsinghua.edu.cn' ||
@@ -213,12 +213,9 @@ export function nativeLogin(submit: boolean | 'idle') {
     )
   )
     return false
-  if (submit === 'idle') return Object.hasOwn(window, Symbol.for('one-thu:idle-id'))
-  if (
-    ![user, password].every((input) => input.matches(':autofill:enabled')) ||
-    form.querySelector(':invalid')
-  )
-    return false
+  if (field === 'idle') return Object.hasOwn(window, Symbol.for('one-thu:idle-id'))
+  if (field !== user) return false
+  if ([user, password].some((input) => input.disabled || input.readOnly)) return false
   const buttons = Array.from(form.querySelectorAll<HTMLAnchorElement>('a.btn.btn-primary')).filter(
     (button) =>
       visible(button) &&
@@ -229,6 +226,9 @@ export function nativeLogin(submit: boolean | 'idle') {
         /^javascript:void\(0\);?$/i.test(button.getAttribute('href') ?? '')),
   )
   if (buttons.length !== 1) return false
-  if (submit === true) buttons[0].click()
+  const filled = (input: HTMLInputElement) => input.matches(':autofill:enabled')
+  if (action === 'suggest') return !filled(user) && !filled(password)
+  if (!filled(user) || !filled(password) || form.querySelector(':invalid')) return false
+  if (action === 'submit') buttons[0].click()
   return true
 }
