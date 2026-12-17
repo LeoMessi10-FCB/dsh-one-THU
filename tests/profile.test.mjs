@@ -76,6 +76,13 @@ test('only a local opt-in persists a dedicated browser, normal shutdown keeps it
   assert.equal((await a.post('windowsLogin', { confirmed: true, enabled: true })).status, 400)
   assert.equal((await a.post('windowsLogin', { enabled: true })).status, 400)
   assert.equal((await a.post('windowsLogin', { confirmed: true, enabled: false, password: 'x' })).status, 400)
+  for (const params of [
+    {},
+    { enabled: true },
+    { confirmed: true, enabled: false },
+    { confirmed: true, enabled: true, extra: true },
+  ])
+    assert.equal((await a.post('resumeLogin', params)).status, 400)
   assert.equal((await a.post('remember', {})).status, 400)
   assert.equal((await a.post('remember', { confirmed: true, autoLogin: 'false' })).status, 400)
   await assert.rejects(a.board.read({}, { area: 'course', action: 'login', remember: true }, s))
@@ -88,6 +95,13 @@ test('only a local opt-in persists a dedicated browser, normal shutdown keeps it
   assert.equal((await a.post('autoLogin', { confirmed: true, enabled: true, extra: 'ignored' })).status, 400)
   assert.equal((await (await a.post('autoLogin', { confirmed: true, enabled: true })).json()).autoLogin, true)
   assert.equal((await (await a.post('query', { area: 'course', action: 'status' })).json()).autoLogin, true)
+  const resume = { confirmed: true, enabled: true }
+  assert.equal((await a.post('resumeLogin', resume)).status, 400)
+  await a.portal.profile.setLoginPending(true)
+  const paused = await (await a.post('query', { area: 'course', action: 'status' })).json()
+  assert.ok(paused.autoLogin && paused.loginPaused)
+  const resumed = await (await a.post('resumeLogin', resume)).json()
+  assert.ok(resumed.autoLogin && !resumed.loginPaused)
   assert.equal(
     (await (await a.post('autoLogin', { confirmed: true, enabled: false })).json()).autoLogin,
     false,
@@ -557,7 +571,9 @@ test('closing the last temporary tab allows a fresh opt-in without transferring 
   assert.deepEqual(starts, [false, false])
 })
 
-async function externalFixture(t) {
+async function externalFixture(t, restartWithAccount = false) {
+  let savedName = false,
+    loginClicks = 0
   let expired = false,
     learnLogin = false,
     reads = 0
@@ -575,7 +591,25 @@ async function externalFixture(t) {
       if (url.hostname === 'info.tsinghua.edu.cn') {
         if (url.pathname === '/b/yyfw/vyyfwxx/info/portal_fg/common/onlineAppRedirect')
           return route.fulfill({ json: { object: { roamingurl: lib.sites.academic } } })
+        if (url.pathname === '/before-body.js') {
+          await new Promise((resolve) => setTimeout(resolve, 320))
+          return route.fulfill({ contentType: 'application/javascript', body: 'void 0' })
+        }
         if (url.pathname !== '/f/info/gxfw_fg/common/index') return html('<a>登录</a>')
+        if (url.searchParams.has('submitted')) {
+          loginClicks++
+          if (url.searchParams.get('submitted') === 'ok') {
+            savedName = false
+            // After SSO the portal origin is already visible while its body is still absent.
+            return html(
+              '<html><head><script src="/before-body.js"></script></head><body><a>退出</a><input name="_csrf" value="test"></body></html>',
+            )
+          }
+        }
+        if (savedName)
+          return html(
+            '<script>location.replace("https://id.tsinghua.edu.cn/do/off/ui/auth/login/form/remembered")</script>',
+          )
         if (expired) return html('<input type="password">')
         return html('<a>退出</a><input name="_csrf" value="test">')
       }
@@ -641,6 +675,17 @@ async function externalFixture(t) {
         return html('<span id="DetailCtrl1_lblele">42.5</span>')
       }
       if (url.hostname === 'id.tsinghua.edu.cn') {
+        if (url.pathname.endsWith('/remembered'))
+          return html(`<form>
+          <input type="text" id="i_user" value="previous-id">
+          <input type="password" id="i_pass">
+          <a class="btn btn-primary">登录</a></form>
+          <script>
+            document.querySelector('a').onclick=()=>{
+              const correct=i_user.value==='configured-user' && i_pass.value==='test-only-secret'
+              location.replace('https://info.tsinghua.edu.cn/f/info/gxfw_fg/common/index?submitted='+(correct?'ok':'bad'))
+            }
+          </script>`)
         if (dorm === 'authorized' && url.pathname.endsWith('/1'))
           return html(
             '<input type="password"><script>setTimeout(()=>location.replace("https://myhome.tsinghua.edu.cn/"),120)</script>',
@@ -654,7 +699,17 @@ async function externalFixture(t) {
       return route.abort()
     }),
   )
-  const { portal: p, s } = fixture
+  const { portal: original, s } = fixture
+  await original.login(s, true)
+  await original.hide(s)
+  if (restartWithAccount) {
+    await original.setAutoLogin(true, 'windows')
+    await original.close()
+    savedName = true
+    fixture.portal = new lib.Portal({ browser: 'chrome', queryTimeoutMs: 8000 })
+    t.after(() => fixture.portal.close())
+  }
+  const p = fixture.portal
   const board = new lib.Board(new lib.Courses(p), new lib.Reservations(p))
   const campus = new lib.Campus(lib.schoolReader(p))
   p.onReset = () => {
@@ -692,12 +747,23 @@ async function externalFixture(t) {
         body: JSON.stringify({ method: 'campus', params: { topic, ...extra } }),
       }),
     )
-  await p.login(s, true)
-  await p.hide(s)
   return {
     ...fixture,
     visit,
     post,
+    loginClicks: () => loginClicks,
+    history: async () =>
+      (
+        await (
+          await panel.fetch(
+            new Request('http://localhost' + panel.path, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', 'x-one-thu': 'panel' },
+              body: JSON.stringify({ method: 'diagnostics', params: {} }),
+            }),
+          )
+        ).json()
+      ).history,
     askLearn: () => {
       learnLogin = true
     },
@@ -1313,6 +1379,14 @@ test('Windows fallback requires local opt-in, never overwrites native fields and
         ${mode === 'captcha' ? '<input autocomplete="one-time-code">' : ''}
         <a class="btn btn-primary">登录</a>
       </form><script>
+        if ('${mode}' === 'redirect') setTimeout(() => location.replace('https://info.tsinghua.edu.cn/?ok'), 420)
+        if ('${mode}' === 'challenge') setTimeout(() => {
+          document.body.appendChild(document.createElement('input')).autocomplete = 'one-time-code'
+        }, 420)
+        if ('${mode}' === 'slowNative') {
+          setTimeout(() => i_user.setAttribute('data-filled',''), 350)
+          setTimeout(() => i_pass.setAttribute('data-filled',''), 950)
+        }
         document.querySelector('a').onclick=async () => {
           await attempt(i_user.value==='offline-user' && i_pass.value==='offline-test-密码')
           if ('${mode}' !== 'reject') location.replace('https://info.tsinghua.edu.cn/?ok')
@@ -1326,25 +1400,37 @@ test('Windows fallback requires local opt-in, never overwrites native fields and
     if (mode === 'missing') throw Error('offline-sensitive-error')
     return { account: 'offline-user', password: 'offline-test-密码' }
   })
-  await assert.rejects(portal.setAutoLogin(true, true), /请先/)
+  await assert.rejects(portal.setAutoLogin(true, 'windows'), /请先/)
   await portal.login(s, true)
   await portal.close()
   assert.equal((await portal.warmup(s)).connected, false)
   assert.equal(reads, 0)
-  await portal.setAutoLogin(true, true)
+  await portal.setAutoLogin(true, 'windows')
   await portal.close()
-  for (mode of ['sso', 'partial', 'captcha', 'native', 'missing', 'blank', 'blank', 'reject']) {
+  for (mode of [
+    'sso',
+    'redirect',
+    'partial',
+    'captcha',
+    'challenge',
+    'native',
+    'slowNative',
+    'missing',
+    'blank',
+    'blank',
+    'reject',
+  ]) {
     const count = reads,
       clicks = submits
     const results = await Promise.all([portal.warmup(s), portal.warmup(s)])
-    const connected = ['sso', 'native', 'blank'].includes(mode)
+    const connected = ['sso', 'redirect', 'native', 'slowNative', 'blank'].includes(mode)
     for (const result of results) {
       assert.equal(result.connected, connected, mode)
       assert.ok(result.background)
       assert.doesNotMatch(JSON.stringify(result), /offline-/)
     }
     assert.equal(reads - count, Number(['missing', 'blank', 'reject'].includes(mode)), mode)
-    assert.equal(submits - clicks, Number(['native', 'blank', 'reject'].includes(mode)), mode)
+    assert.equal(submits - clicks, Number(['native', 'slowNative', 'blank', 'reject'].includes(mode)), mode)
     assert.equal(await portal.autoLoginEnabled(), mode !== 'reject', mode)
     if (mode !== 'reject') await portal.close()
     else {
@@ -1354,15 +1440,21 @@ test('Windows fallback requires local opt-in, never overwrites native fields and
   }
   assert.equal(good, 3)
   await portal.close()
+  assert.deepEqual(await portal.profile.loginSettings(), {
+    autoLogin: true,
+    windowsLogin: true,
+    loginPaused: true,
+  })
+  assert.equal(await portal.profile.windowsEnabled(), false)
   assert.equal((await portal.warmup(s)).opened, undefined)
   await portal.setAutoLogin(true)
   assert.equal((await portal.warmup(s)).connected, false)
   assert.equal(reads, 4)
-  await portal.setAutoLogin(true, true)
-  await portal.setAutoLogin(false, true)
+  await portal.setAutoLogin(true, 'windows')
+  await portal.setAutoLogin(false, 'windows')
   assert.equal(await portal.autoLoginEnabled(), true)
   await portal.logout()
-  assert.equal(submits, 4)
+  assert.equal(submits, 5)
 })
 
 test('a Windows fallback refuses changed destinations, interactive forms and replacement controls', async (t) => {
@@ -1402,6 +1494,33 @@ test('a Windows fallback refuses changed destinations, interactive forms and rep
   await check(() => {
     i_user.oninput = () => i_pass.replaceWith(i_pass.cloneNode())
   })
+  await page.setContent(form)
+  const field = page.locator('#i_user')
+  const replace = { ...pair, replaceAccount: true }
+  await page.evaluate(() => {
+    i_user.value = 'kept'
+    i_pass.value = 'existing'
+  })
+  assert.equal(await field.evaluate(lib.nativeLogin, replace), false)
+  assert.ok(
+    await page.evaluate(() => i_user.value === 'kept' && i_pass.value === 'existing' && !window.clicked),
+  )
+  await page.setContent(form)
+  await page.evaluate(() => {
+    i_user.value = 'kept'
+    document.body.append('请输入短信验证码')
+  })
+  assert.equal(await field.evaluate(lib.nativeLogin, replace), false)
+  assert.ok(await page.evaluate(() => i_user.value === 'kept' && !i_pass.value && !window.clicked))
+  await page.setContent(form)
+  await page.evaluate(() => {
+    i_user.value = 'kept'
+    i_user.oninput = () => {
+      i_user.value = 'replaced-by-page'
+    }
+  })
+  assert.equal(await field.evaluate(lib.nativeLogin, replace), false)
+  assert.ok(await page.evaluate(() => !i_pass.value && !window.clicked))
   await portal.logout()
 })
 
@@ -1438,7 +1557,7 @@ test('unattended re-entry is shared by reads, handles INFO 401 once and never re
     })
   })
   await portal.login(s, true)
-  await portal.setAutoLogin(true, true)
+  await portal.setAutoLogin(true, 'windows')
   assert.ok((await portal.hide(s)).connected)
   const home = await portal.tabs.get('home')
   authenticated = false
@@ -1457,5 +1576,80 @@ test('unattended re-entry is shared by reads, handles INFO 401 once and never re
   await assert.rejects(portal.json('home', '/write', s, { body: { demo: true } }))
   assert.equal(writes, 1)
   assert.equal(submits, 2)
+  await portal.logout()
+})
+
+test('interrupted login keeps both preferences after restart and only resumes on owner confirmation', async (t) => {
+  t.mock.method(lib.windowsLogin, 'check', async () => {})
+  const read = t.mock.method(lib.windowsLogin, 'read', async () => {
+    throw Error('unexpected')
+  })
+  const { portal, s, starts } = await browserFixture(t)
+  await portal.login(s, true)
+  await portal.setAutoLogin(true, 'windows')
+  await portal.profile.setLoginPending(true)
+  await assert.rejects(portal.profile.setLoginPending(true), /暂停/)
+  await portal.close()
+  const restarted = new lib.Portal({ browser: 'chrome', queryTimeoutMs: 8000 })
+  t.after(() => restarted.close())
+  const settings = { autoLogin: true, windowsLogin: true, loginPaused: true }
+  assert.deepEqual(await restarted.profile.loginSettings(), settings)
+  assert.equal(await restarted.autoLoginEnabled(), false)
+  assert.equal(await restarted.profile.windowsEnabled(), false)
+  assert.equal((await restarted.warmup(s)).opened, undefined)
+  await assert.rejects(restarted.setAutoLogin(true, 'windows'), /恢复/)
+  const resumed = await restarted.setAutoLogin(true, 'resume')
+  assert.equal(resumed.loginPaused, false)
+  assert.equal(resumed.windowsLogin, process.platform === 'win32' ? true : undefined)
+  assert.deepEqual(await restarted.profile.loginSettings(), { ...settings, loginPaused: false })
+  assert.equal(await restarted.profile.windowsEnabled(), true)
+  assert.deepEqual(starts, [false])
+  assert.equal(read.mock.callCount(), 0)
+  await restarted.setAutoLogin(false)
+  await assert.rejects(restarted.setAutoLogin(true, 'resume'), /没有暂停/)
+  assert.deepEqual(await restarted.profile.loginSettings(), {
+    autoLogin: false,
+    windowsLogin: false,
+    loginPaused: false,
+  })
+  await restarted.logout()
+})
+
+test('after restart the first agenda replaces a remembered ID with the configured Windows pair in background', async (t) => {
+  let reads = 0
+  t.mock.method(lib.windowsLogin, 'check', async () => {})
+  t.mock.method(lib.windowsLogin, 'read', async () => {
+    reads++
+    return { account: 'configured-user', password: 'test-only-secret' }
+  })
+  const { portal, s, starts, visit, loginClicks, history } = await externalFixture(t, true)
+  assert.equal((await portal.status(s)).opened, undefined)
+  assert.equal(reads, 0)
+  const result = await visit('agenda', { date: '2026-12-15' })
+  assert.equal(result.entries[0]?.title, 'calculus')
+  const status = await portal.status(s)
+  assert.ok(status.connected && status.background)
+  assert.equal(reads, 1)
+  assert.equal(loginClicks(), 1)
+  assert.equal(await portal.autoLoginEnabled(), true)
+  assert.equal(await portal.profile.windowsEnabled(), true)
+  assert.deepEqual(starts, [false, true, true])
+  const audit = JSON.stringify(await history())
+  assert.doesNotMatch(audit, /configured-user|previous-id|test-only-secret|https:|calculus/)
+  for (const expected of [
+    '无头后台',
+    '已允许 Windows 凭据',
+    '允许 Windows 填充',
+    '已读取指定条目',
+    '已点击登录',
+    '门户已连接',
+  ])
+    assert.ok(audit.includes(expected), expected)
+  await portal.close()
+  assert.equal(await portal.autoLoginEnabled(), true)
+  assert.equal(await portal.profile.windowsEnabled(), true)
+  assert.ok((await portal.warmup(s)).connected)
+  assert.equal(reads, 1)
+  assert.equal(loginClicks(), 1)
   await portal.logout()
 })

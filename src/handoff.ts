@@ -183,7 +183,7 @@ export function observeIdInteraction() {
 // Runs on the pinned official form. Never return input values to the host.
 export function nativeLogin(
   field: Element | 'idle',
-  action?: 'suggest' | 'ready' | 'submit' | 'empty' | CampusLogin,
+  action?: 'suggest' | 'ready' | 'submit' | 'windows' | (CampusLogin & { replaceAccount?: boolean }),
 ): boolean {
   if (
     window.top !== window ||
@@ -231,8 +231,9 @@ export function nativeLogin(
   if (buttons.length !== 1) return false
   const filled = (input: HTMLInputElement) => input.matches(':autofill:enabled')
   if (action === 'suggest') return !filled(user) && !filled(password)
-  if (action === 'empty' || typeof action === 'object') {
-    // Only use the dedicated Windows entry on an unambiguous blank ID form.
+  if (action === 'windows' || typeof action === 'object') {
+    // INFO may remember the account alone without marking it as a Chrome autofill.
+    // Only the opted-in background path can replace it, never a password or native fill.
     const challenge = () =>
       !!document.querySelector('dialog[open],[aria-modal=true],input[autocomplete=one-time-code]') ||
       /验证码|滑块验证|安全验证|动态口令|二次认证|短信验证|登录失败|密码错误/.test(document.body.innerText)
@@ -241,13 +242,16 @@ export function nativeLogin(
       !document.hasFocus() ||
       document.querySelectorAll('#i_user,#i_pass').length !== 2 ||
       challenge() ||
-      [user, password].some((input) => filled(input) || input.value.length > 0)
+      filled(user) ||
+      filled(password) ||
+      password.value.length > 0
     )
       return false
-    if (action === 'empty') return true
-    const { account, password: secret } = action
-    if (!account || !secret) return false
+    if (action === 'windows') return true
+    const { account, password: secret, replaceAccount } = action
+    if (!account || !secret || (user.value.length && !replaceAccount)) return false
     let submitted = false
+    let written = false
     try {
       const valid = () =>
         form.isConnected &&
@@ -259,9 +263,12 @@ export function nativeLogin(
         [user, password].every(visible) &&
         !blocked() &&
         !challenge()
+      if (replaceAccount && user.value.length) user.value = ''
       for (const input of [user, password]) {
-        if (!valid() || input.value.length || filled(input)) return false
+        if (!valid() || input.value.length || filled(input) || (input === password && user.value !== account))
+          return false
         input.value = input === user ? account : secret
+        if (input === password) written = true
         input.dispatchEvent(new Event('input', { bubbles: true }))
         input.dispatchEvent(new Event('change', { bubbles: true }))
       }
@@ -283,8 +290,8 @@ export function nativeLogin(
       return true
     } finally {
       if (!submitted) {
-        user.value = ''
-        password.value = ''
+        if (user.value === account) user.value = ''
+        if (written && password.value === secret) password.value = ''
       }
     }
   }

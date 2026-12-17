@@ -77,13 +77,19 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
       result.remembered
         ? {
             ...result,
-            autoLogin: await board.courses.portal.autoLoginEnabled(),
-            windowsLogin: await board.courses.portal.windowsEnabled(),
+            ...(await board.courses.portal.loginSettings()),
           }
         : result,
     )
   // Only owner-visible operation names and outcomes, never parameters, URLs or raw errors.
   let history: ReadTiming[] = []
+  function record(rows: ReadTiming[], method: string, outcome: string, start: number) {
+    rows.unshift({ method, ms: Math.round(performance.now() - start), outcome, time: beijingIso().slice(11) })
+    if (rows.length > 24) rows.pop()
+  }
+  if (board.courses?.portal)
+    board.courses.portal.onLoginStep = (stage, outcome, start) =>
+      record(history, '校园登录 · ' + stage, outcome, start)
   async function timed<T>(params: unknown, study: boolean, run: () => Promise<T>) {
     const method = readLabel(params, study)
     if (method.endsWith('/status')) return run()
@@ -110,13 +116,7 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
       }[failureKind(e)]
       throw e
     } finally {
-      current.unshift({
-        method,
-        ms: Math.round(performance.now() - start),
-        outcome,
-        time: beijingIso().slice(11),
-      })
-      if (current.length > 24) current.pop()
+      record(current, method, outcome, start)
     }
   }
   async function campusQueryWithSession(input: unknown, signal: AbortSignal) {
@@ -181,14 +181,16 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
           )
           return await panelResult(await board.courses.portal.chooseAccount(signal))
         }
-        if (method === 'autoLogin' || method === 'windowsLogin') {
+        if (method === 'autoLogin' || method === 'windowsLogin' || method === 'resumeLogin') {
           check(
             params?.confirmed === true &&
               typeof params.enabled === 'boolean' &&
+              (method !== 'resumeLogin' || params.enabled === true) &&
               Object.keys(params).length === 2,
             '请在校园面板确认自动登录设置。',
           )
-          return response(await board.courses.portal.setAutoLogin(params.enabled, method === 'windowsLogin'))
+          const mode = method === 'resumeLogin' ? 'resume' : method === 'windowsLogin' ? 'windows' : 'master'
+          return response(await board.courses.portal.setAutoLogin(params.enabled, mode))
         }
         if (method === 'remember') {
           check(

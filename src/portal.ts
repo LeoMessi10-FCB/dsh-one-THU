@@ -87,9 +87,35 @@ export const loggedOut = '校园尚未连接，请先点击「校园登录」。
 // The public welcome page shares the portal origin. Check authenticated UI.
 function portalVerified(target: string) {
   const { origin, pathname } = new URL(target)
-  if (location.origin !== origin || document.querySelector('input[type=password]')) return false
+  // The new INFO origin is visible before the parser has created the body.
+  // Keep polling in that gap instead of throwing and leaving login disarmed.
+  if (location.origin !== origin || !document.body || document.querySelector('input[type=password]'))
+    return false
   if (document.querySelector('a[href*="logout"],[aria-label="退出登录"]')) return true
   return location.pathname === pathname && /退\s*出|注\s*销/.test(document.body.innerText)
+}
+// Only retry the portal check across a document change. Never replay the login click.
+async function waitForPortal(page: Page, timeout: number, signal: AbortSignal) {
+  const deadline = performance.now() + timeout
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const marker = await page.waitForFunction(portalVerified, dashboard, {
+        timeout: Math.max(1, deadline - performance.now()),
+        signal,
+      })
+      await marker.dispose().catch(() => {})
+      return true
+    } catch (error) {
+      signal.throwIfAborted()
+      if (page.isClosed() || (error instanceof Error && error.name === 'TimeoutError')) return false
+      if (!(
+        error instanceof Error && /navigation|context was destroyed|cannot find context/i.test(error.message)
+      ))
+        throw new Notice('未能核验门户页面，请在校园窗口检查连接。')
+      if (performance.now() >= deadline) return false
+    }
+  }
+  return false
 }
 // Keep the original input alive through the final check. Neither a redirect nor
 // a replacement form may inherit the permission to submit.
@@ -98,20 +124,24 @@ async function loginReady(page: Page, signal: AbortSignal, chooser: boolean, win
   const remaining = () => Math.max(1, deadline - performance.now())
   const state = await page
     .waitForFunction(
-      () => {
+      (allowWindows) => {
         if (
           location.origin === 'https://info.tsinghua.edu.cn' &&
           document.querySelector('a[href*="logout"],[aria-label="退出登录"]')
         )
           return 'connected'
-        if (location.origin !== 'https://id.tsinghua.edu.cn' || performance.now() < 500) return false
+        if (
+          location.origin !== 'https://id.tsinghua.edu.cn' ||
+          performance.now() < (allowWindows ? 250 : 500)
+        )
+          return false
         const user = document.querySelector('input#i_user[type=text]')
         const password = document.querySelector('input#i_pass[type=password]')
         if (!user || !password) return false
         const filled = user.matches(':autofill:enabled') && password.matches(':autofill:enabled')
-        return filled || performance.now() >= 650 ? user : false
+        return allowWindows || filled || performance.now() >= 650 ? user : false
       },
-      undefined,
+      windows,
       { timeout: remaining(), signal },
     )
     .catch(() => undefined)
@@ -131,21 +161,34 @@ async function loginReady(page: Page, signal: AbortSignal, chooser: boolean, win
       )
       timeout = chooser && clicked ? 20000 : remaining()
     }
-    // Chrome owns the picker. Never send keys to it or select an account.
+    // Overlap the native picker with the SSO grace period. A partial native
+    // fill always keeps its full budget, as does an interactive account choice.
+    const fallbackAt = windows
+      ? await field.evaluate(() => Math.max(650, performance.now() + 350)).catch(() => undefined)
+      : undefined
     const filled = await page
       .waitForFunction(
-        (input) =>
-          !input.isConnected ||
-          (input.matches(':autofill:enabled') &&
-            !!document.querySelector('input#i_pass[type=password]:autofill:enabled')),
-        field,
+        ({ input, fallbackAt }) => {
+          if (!input.isConnected) return true
+          const userFilled = input.matches(':autofill:enabled')
+          const passwordFilled = !!document.querySelector('input#i_pass[type=password]:autofill:enabled')
+          if (userFilled && passwordFilled) return performance.now() >= 500
+          return (
+            fallbackAt !== undefined &&
+            !userFilled &&
+            !passwordFilled &&
+            document.readyState === 'complete' &&
+            performance.now() >= fallbackAt
+          )
+        },
+        { input: field, fallbackAt },
         { timeout, signal },
       )
       .catch(() => undefined)
     await filled?.dispose()
     signal.throwIfAborted()
     const native = await field.evaluate(nativeLogin, 'ready' as const).catch(() => false)
-    if (!native && (!windows || !(await field.evaluate(nativeLogin, 'empty' as const).catch(() => false))))
+    if (!native && (!windows || !(await field.evaluate(nativeLogin, 'windows' as const).catch(() => false))))
       return
     ready = true
     return { field, native }
@@ -172,6 +215,12 @@ export class Portal {
   private users = 0
   private switching = false
   onReset?: () => void
+  // Fixed labels only. The owner panel keeps these in memory with the normal read timings.
+  onLoginStep?: (
+    stage: '启动' | '预热' | '恢复' | '表单' | '凭据' | '提交' | '核验',
+    outcome: string,
+    start: number,
+  ) => void
   constructor(private readonly config: Settings) {}
   get active() {
     return !!this.browser?.isConnected() && !!this.context?.pages().length
@@ -361,9 +410,17 @@ export class Portal {
   }
   private async start(signal: AbortSignal, remember: boolean, headless: boolean) {
     check(!this.closing, '正在退出，请稍后再试。')
-    this.opening ??= this.launch(signal, remember, headless).finally(() => {
-      this.opening = undefined
-    })
+    if (!this.opening) {
+      const started = performance.now()
+      this.opening = this.launch(signal, remember, headless).finally(() => {
+        this.opening = undefined
+        this.onLoginStep?.(
+          '启动',
+          this.active ? (this.background ? '无头后台' : '可见窗口') : '启动未完成',
+          started,
+        )
+      })
+    }
     await this.opening
     signal.throwIfAborted()
     check(!this.closing && (!remember || this.remembered), '当前为临时窗口。请先退出，再选择保留登录。')
@@ -517,30 +574,37 @@ export class Portal {
   autoLoginEnabled() {
     return this.profile.autoLoginEnabled()
   }
-  async windowsEnabled() {
-    return process.platform === 'win32' ? this.profile.windowsEnabled() : undefined
+  async loginSettings() {
+    const settings = await this.profile.loginSettings()
+    return {
+      autoLogin: settings.autoLogin,
+      windowsLogin: process.platform === 'win32' ? settings.windowsLogin : undefined,
+      loginPaused: settings.loginPaused && !this.signingIn,
+    }
   }
-  async setAutoLogin(enabled: boolean, windows = false) {
+  async setAutoLogin(enabled: boolean, mode: 'master' | 'windows' | 'resume' = 'master') {
     check(
       !this.switching && !this.closing && !this.opening && !this.users && !this.signingIn,
       '有校园操作进行中，请稍后再更改自动登录。',
     )
     this.switching = true
     try {
-      if (windows && enabled) await windowsLogin.check()
-      await this.profile.setAutoLogin(enabled, windows ? 'windows' : 'master')
+      if (mode === 'windows' && enabled) await windowsLogin.check()
+      await this.profile.setAutoLogin(enabled, mode)
       this.loginIssue = undefined
-      if (windows && enabled && this.background) this.restoreLogin = true
+      if (enabled && this.background) this.restoreLogin = true
       return {
-        autoLogin: await this.autoLoginEnabled(),
-        windowsLogin: await this.windowsEnabled(),
-        message: windows
-          ? enabled
-            ? '已允许后台使用指定的 Windows 凭据，下次恢复时生效。'
-            : '已停用 Windows 凭据。'
-          : enabled
-            ? '已开启本机自动登录。'
-            : '已关闭本机自动登录。',
+        ...(await this.loginSettings()),
+        message:
+          mode === 'resume'
+            ? '已恢复自动登录，下次后台连接时生效。'
+            : mode === 'windows'
+              ? enabled
+                ? '已允许后台使用指定的 Windows 凭据，下次恢复时生效。'
+                : '已停用 Windows 凭据。'
+              : enabled
+                ? '已开启本机自动登录。'
+                : '已关闭本机自动登录。',
       }
     } finally {
       this.switching = false
@@ -566,7 +630,7 @@ export class Portal {
       if (result.opened && !result.connected)
         result.message = (await this.profile.autoLoginEnabled())
           ? '未确认浏览器完整填充。请在校园窗口完成验证后检查连接。'
-          : '登录未确认成功，已关闭自动登录。请在校园窗口核对。'
+          : '登录未确认成功，已暂停自动登录，设置已保留。请在校园窗口核对。'
       return result
     } finally {
       release()
@@ -578,27 +642,48 @@ export class Portal {
     this.restoreLogin = false
     this.restoring = false
     let attempted = false
+    let clicked = false
     let releaseLogin: (() => Promise<void>) | undefined
     this.signingIn = maySignIn
     try {
       this.loginIssue = undefined
-      const login =
-        maySignIn &&
-        (await this.profile.autoLoginEnabled()) &&
-        !(await page.evaluate(portalVerified, dashboard).catch(() => false)) &&
-        (await loginReady(
-          page,
-          signal,
-          chooser,
-          !chooser && this.background && (await this.profile.windowsEnabled()),
-        ))
+      const settings = maySignIn ? await this.profile.loginSettings() : undefined
+      const enabled = settings?.autoLogin && !settings.loginPaused
+      const connected = await page.evaluate(portalVerified, dashboard).catch(() => false)
+      const windows = !!enabled && !chooser && this.background && settings.windowsLogin
+      this.onLoginStep?.(
+        '恢复',
+        connected
+          ? '会话有效'
+          : !enabled
+            ? '仅等待校方跳转'
+            : chooser
+              ? '前台选账号'
+              : windows
+                ? '后台 · 已允许 Windows 凭据'
+                : '后台 · 仅浏览器填充',
+        started,
+      )
+      const login = enabled && !connected && (await loginReady(page, signal, chooser, windows))
+      if (enabled && !connected)
+        this.onLoginStep?.(
+          '表单',
+          login
+            ? login.native
+              ? '浏览器完整填充'
+              : '允许 Windows 填充'
+            : (await onLoginForm(page).catch(() => false))
+              ? '未满足安全填充条件'
+              : '未出现可用表单',
+          started,
+        )
       if (login) {
         const { field, native } = login
         let entry: CampusLogin | undefined
         releaseLogin = async () => {
           // A rejected Windows login may leave the old inputs in the hidden page.
           // Never clear a native fill, a new document or a user's foreground form.
-          if (!native && attempted && this.background && page.context() === this.context) {
+          if (!native && clicked && this.background && page.context() === this.context) {
             await field
               .evaluate((node) => {
                 if (node === document.querySelector('#i_user') && node instanceof HTMLInputElement) {
@@ -615,9 +700,12 @@ export class Portal {
           if (!native) {
             signal.throwIfAborted()
             check(this.background && page.context() === this.context && !this.closing, reminder)
+            const reading = performance.now()
             try {
               entry = await windowsLogin.read()
+              this.onLoginStep?.('凭据', '已读取指定条目', reading)
             } catch (error) {
+              this.onLoginStep?.('凭据', '读取未成功', reading)
               this.loginIssue = error instanceof Notice ? error.message : '无法读取指定的 Windows 凭据。'
               return
             }
@@ -625,12 +713,15 @@ export class Portal {
           signal.throwIfAborted()
           check(page.context() === this.context && !this.closing, reminder)
           // Disarm before the click. A failed or interrupted attempt must not loop on restart.
-          await this.profile.setAutoLogin(false)
+          await this.profile.setLoginPending(true)
           signal.throwIfAborted()
           check(page.context() === this.context && !this.closing, reminder)
           attempted = true
           // The handle cannot move to a replacement document. Never propagate browser errors with arguments.
-          await field.evaluate(nativeLogin, entry ?? ('submit' as const)).catch(() => false)
+          clicked = await field
+            .evaluate(nativeLogin, entry ? { ...entry, replaceAccount: true } : ('submit' as const))
+            .catch(() => false)
+          this.onLoginStep?.('提交', clicked ? '已点击登录' : '未确认点击', started)
         } finally {
           if (entry) entry.account = entry.password = ''
         }
@@ -639,16 +730,15 @@ export class Portal {
       // A visible ID form still gets a redirect grace period. Count native fill time once.
       const form = !attempted && this.background && (await onLoginForm(page).catch(() => false))
       const timeout = attempted ? 6500 : Math.max(1, (form ? 1500 : 3000) - (performance.now() - started))
-      const verified = await page
-        .waitForFunction(portalVerified, dashboard, { timeout, signal })
-        .then(async (handle) => {
-          await handle.dispose()
-          return true
-        })
-        .catch(() => false)
+      const verified = await waitForPortal(page, timeout, signal)
       signal.throwIfAborted()
+      this.onLoginStep?.(
+        '核验',
+        verified ? '门户已连接' : attempted ? '提交后未核实' : '未提交，门户待验证',
+        started,
+      )
       if (verified && page.context() === this.context && !this.closing) {
-        if (attempted) await this.profile.setAutoLogin(true)
+        if (attempted) await this.profile.setLoginPending(false)
         this.restoreLogin = this.background
       }
     } finally {
@@ -658,7 +748,10 @@ export class Portal {
   }
   // Only the visible panel requests warmup. Queries share start() and the home tab.
   async warmup(signal: AbortSignal) {
-    if (this.active || !(await this.profile.autoLoginEnabled())) return this.status(signal)
+    const started = performance.now()
+    const reuse = this.active || !(await this.profile.autoLoginEnabled())
+    this.onLoginStep?.('预热', reuse ? '复用当前状态' : '请求后台启动', started)
+    if (reuse) return this.status(signal)
     const release = this.hold()
     try {
       if (!this.context) await this.start(signal, false, true)
@@ -668,7 +761,7 @@ export class Portal {
           this.loginIssue ??
           ((await this.profile.autoLoginEnabled())
             ? '未能自动连接。可选用浏览器保存的账号登录，或点「校园窗口」完成验证。'
-            : '未确认登录成功，已关闭自动登录。请点「校园窗口」完成验证。')
+            : '未确认登录成功，已暂停自动登录，设置已保留。请点「校园窗口」完成验证。')
       return status
     } finally {
       release()
@@ -746,7 +839,7 @@ export class Portal {
         const user = page.locator('input#i_user[type=text]')
         if ((await user.count()) !== 1) return false
         if (
-          !(await user.evaluate(nativeLogin, 'empty' as const, { timeout: 500 }).catch(() => false)) &&
+          !(await user.evaluate(nativeLogin, 'windows' as const, { timeout: 500 }).catch(() => false)) &&
           !(await user.evaluate(nativeLogin, 'ready' as const, { timeout: 500 }).catch(() => false))
         )
           return false

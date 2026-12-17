@@ -77,55 +77,81 @@ export class BrowserProfile {
     this.held = false
     await unlink(this.lock).catch(() => {})
   }
-  // An explicit opt-out or an interrupted attempt survives restarts, but not logout.
+  // Preferences survive a restart. Only a verified submission or an explicit
+  // owner decision clears the independent retry guard.
   private readonly disabledFile = join(this.path, '.one-thu-auto-login-disabled-v2')
-  async autoLoginEnabled() {
-    if (!(await this.enabled())) return false
+  private readonly windowsFile = join(this.path, '.one-thu-windows-login-v1')
+  private readonly pendingFile = join(this.path, '.one-thu-login-pending-v1')
+  async loginSettings() {
+    const off = { autoLogin: false, windowsLogin: false, loginPaused: false }
+    if (!(await this.enabled())) return off
     try {
-      if (!(await this.safeDirectory())) return false
-      return await lstat(this.disabledFile).then(
-        () => false,
-        (error) => {
-          if (missing(error)) return true
+      if (!(await this.safeDirectory())) return off
+      const marker = (file: string) =>
+        lstat(file).catch((error) => {
+          if (missing(error)) return undefined
           throw error
-        },
-      )
+        })
+      const [disabled, windows, pending] = await Promise.all([
+        marker(this.disabledFile),
+        marker(this.windowsFile),
+        marker(this.pendingFile),
+      ])
+      if (disabled) return off
+      return {
+        autoLogin: true,
+        windowsLogin: !!windows?.isFile() && windows.size === 0,
+        loginPaused: !!pending,
+      }
     } catch {
       throw new Notice(unsafe)
     }
   }
-  private readonly windowsFile = join(this.path, '.one-thu-windows-login-v1')
+  async autoLoginEnabled() {
+    const settings = await this.loginSettings()
+    return settings.autoLogin && !settings.loginPaused
+  }
   async windowsEnabled() {
-    if (!(await this.autoLoginEnabled())) return false
+    const settings = await this.loginSettings()
+    return settings.windowsLogin && !settings.loginPaused
+  }
+  private async mark(file: string, present: boolean) {
     try {
-      const stat = await lstat(this.windowsFile)
-      return stat.isFile() && stat.size === 0
+      if (present) await writeFile(file, '', { flag: 'wx', mode: 0o600 })
+      else await unlink(file)
     } catch (error) {
-      if (missing(error)) return false
-      throw new Notice(unsafe)
+      if (present ? (error as NodeJS.ErrnoException).code !== 'EEXIST' : !missing(error))
+        throw new Notice('无法更改本机自动登录设置，请检查校园资料。')
     }
   }
-  async setAutoLogin(enabled: boolean, mode: 'temporary' | 'master' | 'windows' = 'temporary') {
+  async setLoginPending(pending: boolean) {
+    check(this.held && (await this.safeDirectory()), unsafe)
+    // Only the first attempt may create the guard. Never reuse an existing one.
+    if (pending) {
+      try {
+        await writeFile(this.pendingFile, '', { flag: 'wx', mode: 0o600 })
+      } catch {
+        throw new Notice('自动登录已暂停，请在校园面板核对设置。')
+      }
+    } else await this.mark(this.pendingFile, false)
+  }
+  async setAutoLogin(enabled: boolean, mode: 'master' | 'windows' | 'resume') {
     check((await this.enabled()) && (await this.safeDirectory()), '请先在本机保留登录。')
     const borrowLock = !this.held
     if (borrowLock) await this.acquire()
-    const mark = async (file: string, present: boolean) => {
-      try {
-        if (present) await writeFile(file, '', { flag: 'wx', mode: 0o600 })
-        else await unlink(file)
-      } catch (error) {
-        if (present ? (error as NodeJS.ErrnoException).code !== 'EEXIST' : !missing(error))
-          throw new Notice('无法更改本机自动登录设置，请检查校园资料。')
-      }
-    }
     try {
       if (mode === 'windows') {
-        check(!enabled || (await this.autoLoginEnabled()), '请先开启自动登录。')
-        return await mark(this.windowsFile, enabled)
+        check(!enabled || (await this.autoLoginEnabled()), '请先开启或恢复自动登录。')
+        return await this.mark(this.windowsFile, enabled)
       }
-      // After an interrupted submission the next manual opt-in authorizes Chrome alone.
-      if (mode === 'master') await mark(this.windowsFile, false)
-      await mark(this.disabledFile, !enabled)
+      if (mode === 'resume') {
+        check(enabled && (await this.loginSettings()).loginPaused, '当前没有暂停的自动登录。')
+        return await this.setLoginPending(false)
+      }
+      // A fresh master opt-in authorizes Chrome only. Resume preserves both choices.
+      await this.mark(this.windowsFile, false)
+      await this.mark(this.disabledFile, !enabled)
+      await this.setLoginPending(false)
     } finally {
       if (borrowLock) await this.release()
     }

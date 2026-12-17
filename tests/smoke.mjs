@@ -16,7 +16,9 @@ function dshCli() {
   const adjacent = join(dirname(process.execPath), 'node_modules/@deepseek-ai/dsh/lib/bin.js')
   if (existsSync(adjacent)) return adjacent
   try {
-    const found = execFileSync(process.platform === 'win32' ? 'where' : 'which', ['dsh'], { encoding: 'utf8' })
+    const found = execFileSync(process.platform === 'win32' ? 'where' : 'which', ['dsh'], {
+      encoding: 'utf8',
+    })
       .split(/\r?\n/)
       .find(Boolean)
     if (found) {
@@ -205,8 +207,17 @@ try {
       await button('本科选课').click()
     }
     await page.screenshot({ path: '.smoke/desktop.png' })
+    const started = performance.now()
+    const elapsed = () => Math.round(performance.now() - started)
+    const trackStatus = (response) => {
+      if (response.url().endsWith('/api/plugins/one-thu/request') && response.request().method() === 'POST')
+        console.log('Initial panel status HTTP', response.status(), elapsed(), 'ms')
+    }
+    page.on('response', trackStatus)
     await button('检查连接').click()
     await page.getByText('校园尚未连接，请先点击「校园登录」。', { exact: true }).waitFor()
+    page.off('response', trackStatus)
+    console.log('Initial panel status visible', elapsed(), 'ms')
     await button('微积分').click()
     const deniedQuery = page.waitForResponse(
       (r) => r.url().endsWith('/api/plugins/one-thu/request') && r.request().method() === 'POST',
@@ -343,11 +354,14 @@ try {
     let warmups = 0
     let needChoice = false
     let windowsLogin = false
+    let loginPaused = false
+    let delayStatus
     let card = 12
     const sportCalls = []
     const spaceCalls = []
-    await page.route('**/api/plugins/one-thu/request', (r) => {
+    await page.route('**/api/plugins/one-thu/request', async (r) => {
       const { method, params } = r.request().postDataJSON()
+      if (delayStatus && method === 'query' && params.action === 'status') await delayStatus.promise
       if (method === 'records') {
         assert.equal(params.topic, 'records')
         if (params.keyword === '餐饮服务') assert.equal(params.refresh, true)
@@ -373,16 +387,32 @@ try {
       }
       if (method === 'warmup') {
         assert.deepEqual(params, {})
-        assert.ok(savedProfile && autoLogin && !signedIn)
+        assert.ok(savedProfile && autoLogin && !signedIn && !loginPaused)
         warmups++
         signedIn = background = true
-        return r.fulfill({ json: { opened: true, connected: true, remembered: true, background, autoLogin } })
+        return r.fulfill({
+          json: {
+            opened: true,
+            connected: true,
+            remembered: true,
+            background,
+            autoLogin,
+            windowsLogin,
+            loginPaused,
+          },
+        })
       }
       if (method === 'chooseAccount') {
         assert.deepEqual(params, { confirmed: true })
         assert.ok(needChoice && autoLogin)
         needChoice = background = false
         return r.fulfill({ json: { opened: true, connected: true, remembered: true, autoLogin } })
+      }
+      if (method === 'resumeLogin') {
+        assert.deepEqual(params, { confirmed: true, enabled: true })
+        assert.ok(autoLogin && windowsLogin && loginPaused)
+        loginPaused = false
+        return r.fulfill({ json: { autoLogin, windowsLogin, loginPaused } })
       }
       if (method === 'windowsLogin') {
         assert.deepEqual(params, { confirmed: true, enabled: !windowsLogin })
@@ -421,6 +451,7 @@ try {
             opened: signedIn,
             connected: signedIn && !needChoice,
             windowsLogin,
+            loginPaused,
             remembered: signedIn || savedProfile,
             background,
             autoLogin,
@@ -661,7 +692,7 @@ try {
     assert.equal(windowsLogin, false)
     await win.click()
     await button('已配置，允许使用').click()
-    await page.getByText('浏览器未填时使用本机指定的清华账号', { exact: true }).waitFor()
+    await page.getByText('密码为空时使用本机凭据，替换页面记住的账号', { exact: true }).waitFor()
     assert.ok(await win.isChecked())
     await page.locator('.ot-panel').screenshot({ path: '.smoke/windows-switch.png', animations: 'disabled' })
     await win.click()
@@ -949,10 +980,37 @@ try {
     assert.equal(background, false)
     assert.equal(warmups, 0)
     signedIn = background = false
-    autoLogin = true
+    autoLogin = windowsLogin = loginPaused = true
+    await page.setViewportSize({ width: 1376, height: 840 })
+    delayStatus = Promise.withResolvers()
+    await chatAndBack()
+    await page.getByText('正在读取登录设置…', { exact: true }).waitFor()
+    assert.equal(await automatic.count(), 0)
+    assert.equal(await save.count(), 0)
+    assert.equal(await button('检查连接').isEnabled(), false)
+    delayStatus.resolve()
+    delayStatus = undefined
+    const resume = button('恢复自动登录')
+    await resume.waitFor()
+    assert.ok(await automatic.isChecked())
+    assert.ok(await win.isChecked())
+    await narrow(390, 810)
+    await resume.click({ trial: true })
+    await page.locator('.ot-panel').screenshot({ path: '.smoke/login-paused.png', animations: 'disabled' })
+    assert.ok(await page.locator('.ot-panel').evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
+    await resume.click()
+    await page.getByText(/已启用 Windows 凭据。/).waitFor()
+    await page.keyboard.press('Escape')
+    assert.ok(loginPaused)
+    await resume.click()
+    await button('确认恢复').click()
+    await resume.waitFor({ state: 'hidden' })
+    assert.equal(warmups, 0)
+    assert.ok(await win.isChecked())
     await page.setViewportSize({ width: 1376, height: 840 })
     await chatAndBack()
     await page.getByText('后台已连接', { exact: true }).waitFor()
+    assert.ok(await win.isChecked())
     assert.equal(warmups, 1)
     assert.ok(await automatic.isChecked())
     const chooser = button('选用已保存账号登录')

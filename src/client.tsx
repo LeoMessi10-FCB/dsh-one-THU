@@ -1148,6 +1148,7 @@ function Diagnostics() {
 function Panel({ t }: { t: (key: string) => string }) {
   const [area, setArea] = useFilter<Area | 'study' | 'life' | 'directory'>('panel.area', 'course')
   const [auth, setAuth] = useState<Result>()
+  const [settingsError, setSettingsError] = useState('')
   const [pending, setPending] = useState(false)
   const [reset, setReset] = useState(0)
   const [exit, setExit] = useState(false)
@@ -1176,12 +1177,17 @@ function Panel({ t }: { t: (key: string) => string }) {
         const status = await call('query', { area: 'course', action: 'status' })
         if (!enabled || request !== version.current) return
         // Once the user has seen a live window, closing it must not reopen it on focus.
-        if (status.opened || !status.remembered || !status.autoLogin) warmed.current = true
+        if (status.opened || !status.remembered || !status.autoLogin || status.loginPaused)
+          warmed.current = true
         if (auth?.opened && !status.opened) resetPanel()
         if (status.opened || auth?.opened || status.remembered || auth?.remembered) setAuth(status)
-      } catch {}
+        else setAuth((current) => current ?? {})
+        setSettingsError('')
+      } catch (error) {
+        if (enabled && request === version.current) setSettingsError((error as Error).message)
+      }
     }
-    if (!version.current) void sync()
+    if (!auth && !pending) void sync()
     window.addEventListener('focus', sync)
     document.addEventListener('visibilitychange', sync)
     if (auth?.remembered && !auth.opened) window.addEventListener('one-thu-read', sync)
@@ -1195,7 +1201,15 @@ function Panel({ t }: { t: (key: string) => string }) {
     }
   }, [pending, auth?.opened, auth?.remembered, auth?.background])
   useEffect(() => {
-    if (pending || warmed.current || !auth?.remembered || auth.opened || !auth.autoLogin || document.hidden)
+    if (
+      pending ||
+      warmed.current ||
+      !auth?.remembered ||
+      auth.opened ||
+      !auth.autoLogin ||
+      auth.loginPaused ||
+      document.hidden
+    )
       return
     warmed.current = true
     const request = ++version.current
@@ -1216,6 +1230,7 @@ function Panel({ t }: { t: (key: string) => string }) {
       | 'close'
       | 'background'
       | 'enableLogin'
+      | 'resumeLogin'
       | 'disableLogin'
       | 'chooseAccount'
       | 'enableWindows'
@@ -1229,10 +1244,11 @@ function Panel({ t }: { t: (key: string) => string }) {
     setPending(true)
     try {
       const windows = action === 'enableWindows' || action === 'disableWindows'
-      if (windows || action === 'enableLogin' || action === 'disableLogin') {
-        const preference = await call(windows ? 'windowsLogin' : 'autoLogin', {
+      const resume = action === 'resumeLogin'
+      if (windows || resume || action === 'enableLogin' || action === 'disableLogin') {
+        const preference = await call(resume ? 'resumeLogin' : windows ? 'windowsLogin' : 'autoLogin', {
           confirmed: true,
-          enabled: action === 'enableLogin' || action === 'enableWindows',
+          enabled: resume || action === 'enableLogin' || action === 'enableWindows',
         })
         setAuth({ ...auth, ...preference })
         return
@@ -1250,7 +1266,8 @@ function Panel({ t }: { t: (key: string) => string }) {
       }
       if (action === 'close' || (auth?.opened && !connection.opened)) resetPanel()
     } catch (e) {
-      setAuth({ ...auth, message: (e as Error).message })
+      if (!auth) setSettingsError((e as Error).message)
+      else setAuth({ ...auth, message: (e as Error).message })
     } finally {
       setPending(false)
       setChoosing(false)
@@ -1280,17 +1297,19 @@ function Panel({ t }: { t: (key: string) => string }) {
               className="ot-text"
               title="检查连接"
               aria-label="检查连接"
-              disabled={pending || warming}
+              disabled={pending || warming || (!auth && !settingsError)}
               onClick={() => connect('status')}
             >
               <Icon name="refresh" size={14} />
               {auth?.connected && auth.background && <small>门户</small>}
               <span>{auth?.connected ? (auth.background ? '后台已连接' : '门户已连接') : '检查连接'}</span>
             </button>
-            <button className="ot-primary" disabled={pending || warming} onClick={() => connect('login')}>
-              <Icon name="login" />
-              {auth?.opened ? '校园窗口' : auth?.remembered ? '恢复登录' : '校园登录'}
-            </button>
+            {auth && (
+              <button className="ot-primary" disabled={pending || warming} onClick={() => connect('login')}>
+                <Icon name="login" />
+                {auth.opened ? '校园窗口' : auth.remembered ? '恢复登录' : '校园登录'}
+              </button>
+            )}
             {auth?.remembered && auth.connected && !auth.background && (
               <button disabled={pending || warming} onClick={() => setHide(true)}>
                 转入后台
@@ -1301,7 +1320,7 @@ function Panel({ t }: { t: (key: string) => string }) {
                 退出
               </button>
             )}
-            {!auth?.opened && !auth?.remembered && (
+            {auth && !auth.opened && !auth.remembered && (
               <label className="ot-row ot-remember" title="仅在本人的设备上启用，学校可能要求重新验证">
                 <input
                   type="checkbox"
@@ -1317,51 +1336,69 @@ function Panel({ t }: { t: (key: string) => string }) {
             )}
           </div>
         </header>
-        <label className="ot-auto-login">
-          <span>
-            <b>自动登录</b>
-            <small aria-live="polite">
-              {warming
-                ? '正在后台连接校园门户…'
-                : !auth?.remembered && !remember
-                  ? '仅在本机保留登录后生效'
-                  : automatic
-                    ? auth?.windowsLogin
-                      ? '后台优先恢复校园会话，登录最多提交一次'
-                      : '打开面板时后台连接，仅在校园浏览器自动填充后尝试登录一次'
-                    : '已关闭，仍可使用有效的校园会话'}
-            </small>
-          </span>
-          <input
-            type="checkbox"
-            aria-label="自动登录"
-            checked={automatic}
-            disabled={pending || warming || (!auth?.remembered && !!auth?.opened)}
-            onChange={(event) => {
-              if (!auth?.remembered) setDefaultLogin(event.target.checked)
-              else if (event.target.checked) setConfirmLogin(true)
-              else void connect('disableLogin')
-            }}
-          />
-        </label>
+        {!auth ? (
+          <p className="ot-status" role="status">
+            {settingsError && !pending ? settingsError + ' 请点「检查连接」重试。' : '正在读取登录设置…'}
+          </p>
+        ) : (
+          <label className="ot-auto-login">
+            <span>
+              <b>自动登录</b>
+              <small aria-live="polite">
+                {warming
+                  ? '正在后台连接校园门户…'
+                  : !auth?.remembered && !remember
+                    ? '仅在本机保留登录后生效'
+                    : auth?.loginPaused
+                      ? '上次登录未确认，已暂停重试。设置已保留。'
+                      : automatic
+                        ? auth?.windowsLogin
+                          ? '后台优先恢复校园会话，登录最多提交一次'
+                          : '打开面板时后台连接，仅在校园浏览器自动填充后尝试登录一次'
+                        : '已关闭，仍可使用有效的校园会话'}
+              </small>
+            </span>
+            <input
+              type="checkbox"
+              aria-label="自动登录"
+              checked={automatic}
+              disabled={pending || warming || (!auth?.remembered && !!auth?.opened)}
+              onChange={(event) => {
+                if (!auth?.remembered) setDefaultLogin(event.target.checked)
+                else if (event.target.checked) setConfirmLogin(true)
+                else void connect('disableLogin')
+              }}
+            />
+          </label>
+        )}
         {auth?.remembered && automatic && typeof auth.windowsLogin === 'boolean' && (
           <label className="ot-auto-login">
             <span>
               <b>Windows 凭据</b>
               <small>
-                {auth.windowsLogin ? '浏览器未填时使用本机指定的清华账号' : '可选，开启前请先配置本机凭据'}
+                {auth.windowsLogin
+                  ? '密码为空时使用本机凭据，替换页面记住的账号'
+                  : '可选，开启前请先配置本机凭据'}
               </small>
             </span>
             <input
               type="checkbox"
               aria-label="Windows 凭据"
               checked={auth.windowsLogin}
-              disabled={pending || warming}
+              disabled={pending || warming || (auth.loginPaused && !auth.windowsLogin)}
               onChange={(e) => (e.target.checked ? setConfirmWindows(true) : void connect('disableWindows'))}
             />
           </label>
         )}
-        {auth?.remembered && auth.opened && !auth.connected && automatic && !warming && (
+        {auth?.loginPaused && (
+          <div className="ot-row ot-flex">
+            <button disabled={pending || warming} onClick={() => setConfirmLogin(true)}>
+              恢复自动登录
+            </button>
+            <small>请先核对账号或在校园窗口完成验证。</small>
+          </div>
+        )}
+        {auth?.remembered && auth.opened && !auth.connected && automatic && !auth.loginPaused && !warming && (
           <div className="ot-row ot-flex">
             <button disabled={pending} onClick={() => connect('chooseAccount')}>
               选用已保存账号登录
@@ -1384,7 +1421,7 @@ function Panel({ t }: { t: (key: string) => string }) {
             </p>
             <p>用户名和密码填写当前清华 ID 的登录信息。请只在 Windows 中填写，不要发到对话里。</p>
             <p>
-              仅在后台清华统一认证页两项都为空时，插件才会读取这条凭据并尝试登录一次。请确保与校园浏览器使用同一账号。同一
+              后台清华统一认证页的密码框为空时，插件会用这条凭据替换页面记住的账号，填写密码并尝试登录一次。请确认使用的是你的清华账号。同一
               Windows 用户运行的程序也可能读取此凭据。
             </p>
             <p>遇到二次验证请本人处理。关闭开关或退出插件不会删除 Windows 中的凭据。</p>
@@ -1400,20 +1437,26 @@ function Panel({ t }: { t: (key: string) => string }) {
         )}
         {confirmLogin && (
           <Dialog close={() => setConfirmLogin(false)}>
-            <h2 id="ot-title">开启自动登录</h2>
+            <h2 id="ot-title">{auth?.loginPaused ? '恢复自动登录' : '开启自动登录'}</h2>
             <p>
-              仅限个人设备。后台恢复时，插件会尝试唤起浏览器填充。仅在浏览器填好账号和密码后，才会在清华统一认证页点击一次「登录」。
+              仅限个人设备。下次后台连接时，浏览器填好账号和密码后，插件会在清华统一认证页点击一次「登录」。使用浏览器填充时，插件不读取密码。
             </p>
             <p>
-              使用浏览器填充时，插件不读取密码。Windows
-              凭据需另行开启。扫码和验证码由本人处理，提交后未确认成功会关闭自动登录。
+              {auth?.loginPaused && auth.windowsLogin
+                ? '已启用 Windows 凭据。密码框为空时，将用该凭据替换页面记住的账号并填写密码。'
+                : 'Windows 凭据需另行开启。'}
+              扫码和验证码由本人处理。提交后未确认成功会暂停重试，保留设置。
             </p>
             <div className="ot-row ot-buttons">
               <button disabled={pending} onClick={() => setConfirmLogin(false)}>
                 返回
               </button>
-              <button className="ot-primary" disabled={pending} onClick={() => connect('enableLogin')}>
-                确认开启
+              <button
+                className="ot-primary"
+                disabled={pending}
+                onClick={() => connect(auth?.loginPaused ? 'resumeLogin' : 'enableLogin')}
+              >
+                {auth?.loginPaused ? '确认恢复' : '确认开启'}
               </button>
             </div>
           </Dialog>
@@ -1450,7 +1493,7 @@ function Panel({ t }: { t: (key: string) => string }) {
             </div>
           </Dialog>
         )}
-        {!warming && (pending || auth?.message) && (
+        {auth && !warming && (pending || auth.message) && (
           <p className="ot-status" role="status">
             {choosing
               ? '请在浏览器中选择已保存的清华账号，最多等待 20 秒。'

@@ -149,6 +149,7 @@ export type Result = Coverage & {
   remembered?: boolean
   autoLogin?: boolean
   windowsLogin?: boolean
+  loginPaused?: boolean
   background?: boolean
   opened?: boolean
   schedule?: Lesson[]
