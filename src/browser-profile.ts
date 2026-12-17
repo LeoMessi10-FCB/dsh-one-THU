@@ -108,6 +108,24 @@ export class BrowserProfile {
       if (borrowLock) await this.release()
     }
   }
+  // Only a clean, blank shutdown may opt the next launch into Chromium's
+  // own session restore. The marker contains no browser or account data.
+  private readonly cleanFile = join(this.path, '.one-thu-clean-session-v1')
+  async markClean() {
+    check(this.held && (await this.safeDirectory()), unsafe)
+    await writeFile(this.cleanFile, '', { flag: 'wx', mode: 0o600 })
+  }
+  async consumeClean() {
+    check(this.held, unsafe)
+    try {
+      const stat = await lstat(this.cleanFile)
+      await unlink(this.cleanFile)
+      return stat.isFile() && stat.size === 0 && (await this.autoLoginEnabled())
+    } catch (error) {
+      if (missing(error)) return false
+      throw new Notice(unsafe)
+    }
+  }
   async forget() {
     if (!(await this.enabled())) return
     await this.acquire()

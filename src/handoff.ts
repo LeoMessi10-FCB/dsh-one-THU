@@ -166,9 +166,22 @@ export async function enterService(site: Site, page: Page, origin: string, signa
       .catch(() => {})
 }
 
-// Evaluated in the portal tab. Inspect browser autofill state only, never input values.
+// Browser automation itself can mark a tab as activated. Watch only for
+// interaction events, without reading or storing their targets or values.
+export function observeIdInteraction() {
+  if (location.origin !== 'https://id.tsinghua.edu.cn' || window.top !== window) return
+  const key = Symbol.for('one-thu:idle-id')
+  Object.defineProperty(window, key, { configurable: true, value: true })
+  const touched = () => {
+    Reflect.deleteProperty(window, key)
+  }
+  for (const event of ['pointerdown', 'keydown', 'input', 'submit'])
+    window.addEventListener(event, touched, { capture: true, once: true })
+}
+
+// Evaluated on the official ID form. Inspect browser autofill state only, never input values.
 // Validate the destination and controls again in the same task as the single click.
-export function nativeLogin(submit: boolean) {
+export function nativeLogin(submit: boolean | 'idle') {
   if (
     window.top !== window ||
     location.origin !== 'https://id.tsinghua.edu.cn' ||
@@ -186,11 +199,10 @@ export function nativeLogin(submit: boolean) {
     !form ||
     form !== password.form ||
     new URL(form.action).origin !== location.origin ||
-    ![user, password].every((input) => visible(input) && input.matches(':autofill:enabled')) ||
-    form.querySelector(':invalid')
+    ![user, password].every(visible)
   )
     return false
-  const fields = document.querySelectorAll('input,textarea,select,[role=dialog],iframe')
+  const fields = document.querySelectorAll('input,textarea,select,[role=dialog],iframe,[role=alert]')
   if (
     Array.from(fields).some(
       (element) =>
@@ -199,6 +211,12 @@ export function nativeLogin(submit: boolean) {
         element !== password &&
         !element.matches('input[type=checkbox]:not(:required)'),
     )
+  )
+    return false
+  if (submit === 'idle') return Object.hasOwn(window, Symbol.for('one-thu:idle-id'))
+  if (
+    ![user, password].every((input) => input.matches(':autofill:enabled')) ||
+    form.querySelector(':invalid')
   )
     return false
   const buttons = Array.from(form.querySelectorAll<HTMLAnchorElement>('a.btn.btn-primary')).filter(
@@ -211,6 +229,6 @@ export function nativeLogin(submit: boolean) {
         /^javascript:void\(0\);?$/i.test(button.getAttribute('href') ?? '')),
   )
   if (buttons.length !== 1) return false
-  if (submit) buttons[0].click()
+  if (submit === true) buttons[0].click()
   return true
 }

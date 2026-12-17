@@ -1056,3 +1056,135 @@ test('dorm verification leaves a concurrent operation intact and remembers the c
   await portal.login(s)
   assert.equal(new URL((await portal.tabs.get('dorm')).url()).origin, 'https://id.tsinghua.edu.cn')
 })
+
+test('a stale ID tab can follow the verified portal session without submitting a second login', async (t) => {
+  const id = 'https://id.tsinghua.edu.cn/do/off/ui/auth/login/form/demo/1'
+  let authorized = false,
+    forms = 0,
+    reads = 0
+  const { portal, s, starts } = await browserFixture(t, async (ctx) => {
+    await ctx.route('**/*', (route) => {
+      const request = route.request()
+      assert.equal(request.method(), 'GET')
+      const url = new URL(request.url())
+      const html = (body) => route.fulfill({ contentType: 'text/html;charset=utf-8', body })
+      const redirect = (location) => html(`<script>location.replace(${JSON.stringify(location)})</script>`)
+      if (url.hostname === 'info.tsinghua.edu.cn')
+        return html(authorized ? '<a href="/logout">退出</a>' : 'login')
+      if (url.href === id) {
+        forms++
+        if (authorized) return redirect('https://zhjwxk.cic.tsinghua.edu.cn/index')
+        return html('<form><input id="i_user" type="text"><input id="i_pass" type="password"></form>')
+      }
+      if (url.pathname === '/xklogin.do') return redirect(id)
+      if (url.pathname === '/index') return html('course')
+      if (url.pathname === '/sample') {
+        reads++
+        return html('verified result')
+      }
+      return route.abort()
+    })
+  })
+  await portal.login(s, true)
+  const tab = await portal.tab('course', s, 'auth')
+  await tab.waitForURL(id, { waitUntil: 'domcontentloaded' })
+  assert.equal(tab.url(), id)
+  await assert.rejects(portal.text('course', '/sample', s), lib.LoginRequired)
+  assert.equal(forms, 1)
+  assert.ok(await tab.evaluate(lib.nativeLogin, 'idle'))
+  authorized = true
+  await (await portal.tabs.get('home')).reload()
+  assert.equal(await portal.text('course', '/sample', s), 'verified result')
+  assert.equal(forms, 2)
+  assert.equal(reads, 1)
+  assert.deepEqual(starts, [false])
+})
+
+test('clean native session restore survives two cold starts without reopening business tabs', async (t) => {
+  const { portal, s, starts } = await browserFixture(t)
+  await portal.login(s, true)
+  const home = await portal.tabs.get('home')
+  await home.evaluate(() => {
+    document.cookie = 'demo=verified; Secure; Path=/'
+  })
+  await home.reload()
+  const business = await portal.tab('course', s, 'auth')
+  await business.goto('https://zhjwxk.cic.tsinghua.edu.cn/unfinished')
+  await portal.close()
+  for (let i = 0; i < 2; i++) {
+    const status = await portal.warmup(s)
+    assert.ok(status.connected && status.background)
+    assert.deepEqual(
+      portal.context
+        .pages()
+        .filter((p) => p.url() !== 'about:blank')
+        .map((p) => new URL(p.url()).hostname),
+      ['info.tsinghua.edu.cn'],
+    )
+    assert.ok((await portal.context.cookies()).some((c) => c.name === 'demo' && c.expires === -1))
+    if (i === 0) await portal.close()
+  }
+  assert.deepEqual(starts, [false, true, true])
+  await portal.setAutoLogin(false)
+  await portal.close()
+  assert.equal((await portal.warmup(s)).opened, undefined)
+  await portal.start(s, true, true)
+  assert.ok(!(await portal.context.cookies()).some((c) => c.name === 'demo'))
+  await portal.logout()
+})
+
+test('unmanaged pages, unrelated session cookies and abrupt closure cannot arm native session restore', async (t) => {
+  const { portal, s } = await browserFixture(t)
+  for (const mode of ['unmanaged', 'foreign', 'abrupt']) {
+    await portal.login(s, true)
+    const home = await portal.tabs.get('home')
+    await home.evaluate(() => {
+      document.cookie = 'demo=verified; Secure; Path=/'
+    })
+    await home.reload()
+    if (mode === 'unmanaged')
+      await (await portal.context.newPage()).goto('https://seat.lib.tsinghua.edu.cn/pending')
+    if (mode === 'foreign')
+      await portal.context.addCookies([{ name: 'test', value: 'fake', url: 'https://example.org' }])
+    if (mode === 'abrupt') await portal.context.close()
+    await portal.close()
+    await portal.start(s, true, true)
+    assert.equal((await portal.context.cookies()).filter((c) => c.expires === -1).length, 0)
+    await portal.logout()
+  }
+})
+
+test('stale ID recovery respects manual input, extra verification and submissions and only re-enters once', async (t) => {
+  let forms = 0
+  const { portal, s } = await browserFixture(t, async (ctx) => {
+    await ctx.route('**/*', (route) => {
+      const req = route.request()
+      assert.equal(req.method(), 'GET')
+      const url = new URL(req.url())
+      const html = (body) => route.fulfill({ contentType: 'text/html;charset=utf-8', body })
+      if (url.hostname === 'info.tsinghua.edu.cn') return html('<a href="/logout">退出</a>')
+      assert.equal(url.hostname, 'id.tsinghua.edu.cn')
+      forms++
+      return html('<form><input id="i_user" type="text"><input id="i_pass" type="password"></form>')
+    })
+  })
+  await portal.login(s, true)
+  const tab = await portal.tab('dorm', s, 'auth')
+  const read = (options) => portal.text('dorm', '/sample', s, options)
+  await assert.rejects(read({ form: {} }), lib.ServiceVerification)
+  await assert.rejects(read({ body: {} }), lib.ServiceVerification)
+  await tab.evaluate(
+    () => (document.body.appendChild(document.createElement('input')).autocomplete = 'one-time-code'),
+  )
+  await assert.rejects(read(), lib.ServiceVerification)
+  await tab.evaluate(() => document.querySelector('input[autocomplete=one-time-code]').remove())
+  await tab.locator('#i_user').click()
+  await assert.rejects(read(), lib.ServiceVerification)
+  assert.equal(forms, 1)
+  await tab.reload()
+  assert.equal(forms, 2)
+  await assert.rejects(read(), lib.ServiceVerification)
+  assert.equal(forms, 3)
+  await assert.rejects(read(), lib.ServiceVerification)
+  assert.equal(forms, 3)
+})

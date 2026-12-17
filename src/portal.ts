@@ -1,6 +1,7 @@
 import { chromium, type BrowserContext, type Browser, type Page } from 'playwright'
 import {
   nativeLogin,
+  observeIdInteraction,
   backgroundAuth,
   enterService,
   requireUser,
@@ -45,6 +46,7 @@ function trustedCookieDomain(domain: string) {
   )
   return parent && [...serviceHosts].some((site) => site.endsWith('.' + host))
 }
+const resumableSites = new Set<Site>(['course', 'seat', 'learn', 'dorm', 'sport'])
 const interactive = (site: Site) =>
   site === 'course' ||
   site === 'space' ||
@@ -136,7 +138,7 @@ export class Portal {
   private restoring = false
   private restoreLogin = false
   private signingIn = false
-  private releasing?: Promise<void>
+  private releasing?: Promise<unknown>
   private users = 0
   private switching = false
   onReset?: () => void
@@ -166,8 +168,12 @@ export class Portal {
     const old = this.browser,
       context = this.context
     this.detach()
-    await context?.close().catch(() => {})
+    const closed = await context?.close().then(
+      () => true,
+      () => false,
+    )
     await old?.close().catch(() => {})
+    return closed && !old?.isConnected()
   }
   close() {
     // Unload may overlap a confirmed logout. Wait for its cleanup, including
@@ -178,13 +184,44 @@ export class Portal {
     check(!this.closing, '正在退出，请稍后再试。')
     await (this.closing = this.shutdown(true))
   }
+  // Never ask Chrome to restore business pages. Only a verified, managed
+  // session can finish on a single fresh blank tab. No cookie is exported.
+  private async prepareRestore() {
+    const context = this.context
+    if (
+      !context ||
+      !this.remembered ||
+      this.switching ||
+      this.signingIn ||
+      this.users ||
+      !(await this.profile.autoLoginEnabled())
+    )
+      return false
+    const pages = context.pages()
+    const home = await this.tabs.get('home')
+    if (!home || !(await home.evaluate(portalVerified, dashboard))) return false
+    const managed = new Set(await Promise.all(this.tabs.values()))
+    if (pages.some((page) => !managed.has(page) && page.url() !== 'about:blank')) return false
+    const blank = await context.newPage()
+    await Promise.all(pages.map((page) => page.close()))
+    if (context !== this.context || context.pages().length !== 1 || blank.url() !== 'about:blank')
+      return false
+    return (await context.cookies()).every(
+      ({ expires, domain, partitionKey }) => expires !== -1 || (!partitionKey && trustedCookieDomain(domain)),
+    )
+  }
   private async shutdown(forget: boolean) {
     try {
       this.onReset?.()
       await this.opening?.catch(() => {})
-      await this.stop()
+      const clean = !forget && (await this.prepareRestore().catch(() => false))
+      const closed = await this.stop()
       await this.releasing
-      await this.profile.release()
+      try {
+        if (clean && closed) await this.profile.markClean()
+      } finally {
+        await this.profile.release()
+      }
       if (forget) await this.profile.forget()
     } finally {
       this.closing = undefined
@@ -212,6 +249,7 @@ export class Portal {
     const version = this.generation
     const channels = this.config.browser === 'auto' ? ['chrome', 'msedge', 'chromium'] : [this.config.browser]
     try {
+      let restore = !current && saved && (await this.profile.consumeClean()) && headless
       for (const channel of channels) {
         signal.throwIfAborted()
         let browser: Browser | undefined
@@ -229,8 +267,16 @@ export class Portal {
           }
           let context: BrowserContext
           if (saved) {
-            context = await chromium.launchPersistentContext(this.profile.path, { ...launch, ...settings })
+            const args = restore ? ['--restore-last-session'] : []
+            restore = false
+            context = await chromium.launchPersistentContext(this.profile.path, {
+              ...launch,
+              ...settings,
+              args,
+            })
             browser = context.browser()!
+            if (args.length && context.pages().some((page) => page.url() !== 'about:blank'))
+              throw new Notice('校园浏览器恢复了意外页面，请手动打开校园窗口检查。')
             if (session.length) await context.addCookies(session)
           } else {
             browser = await chromium.launch(launch)
@@ -341,13 +387,13 @@ export class Portal {
     check(this.context === page.context(), reminder)
     if (this.background && (site === 'home' || interactive(site)) && this.users <= 1 && !this.switching) {
       await this.changeMode(signal, site === 'home' ? 'login' : 'window', true)
-      const home = await this.tab('home', signal, true)
+      const home = await this.tab('home', signal, 'auth')
       if (site === 'home' || !(await this.status(signal)).connected) {
         await home.bringToFront()
         this.onReset?.()
         throw new LoginRequired('请在校园窗口完成门户认证，再重新查询所需服务。')
       }
-      const visible = await this.tab(site, signal, true)
+      const visible = await this.tab(site, signal, 'auth')
       return requireUser(visible, site, reason)
     }
     return requireUser(page, site, reason)
@@ -356,7 +402,7 @@ export class Portal {
     check(this.active && (await this.status(signal)).connected, reminder)
     await this.foreground(signal)
     if (!(await this.status(signal)).connected) throw new LoginRequired(reminder)
-    const page = await this.tab(site, signal, true)
+    const page = await this.tab(site, signal, 'auth')
     await page.bringToFront()
     return { opened: true, message: prompts[site] }
   }
@@ -423,10 +469,10 @@ export class Portal {
     check(!remember || this.remembered, '当前为临时窗口。请先退出，再选择保留登录。')
     // Persist an initial opt-out before navigation, even when the portal is down.
     if (remember && !autoLogin) await this.setAutoLogin(false)
-    const home = await this.tab('home', signal, true)
+    const home = await this.tab('home', signal, 'auth')
     const page =
       pending && pending !== 'home' && (await this.status(signal)).connected
-        ? await this.tab(pending, signal, true)
+        ? await this.tab(pending, signal, 'auth')
         : home
     await page.bringToFront()
     return {
@@ -518,7 +564,7 @@ export class Portal {
             message: '本机已保留校园资料，查询时会尝试后台连接。可点「恢复登录」检查授权。',
           }
         : { connected: false, message: loggedOut }
-    const page = await this.tab('home', signal, true)
+    const page = await this.tab('home', signal, 'auth')
     const verified = await page.evaluate(portalVerified, dashboard).catch(() => false)
     return {
       opened: true,
@@ -564,14 +610,19 @@ export class Portal {
         return sites[site]
     }
   }
-  private async tab(site: Site, signal: AbortSignal, auth = false): Promise<Page> {
+  private async tab(
+    site: Site,
+    signal: AbortSignal,
+    purpose: 'auth' | 'read' | 'open' = 'open',
+  ): Promise<Page> {
+    const auth = purpose === 'auth'
     signal.throwIfAborted()
     if (!auth && !this.context) await this.start(signal, false, true)
     const context = this.context
     check(context, reminder)
     if (!auth && !(await this.status(signal)).connected) {
       if (this.background && (interactive(site) || site === 'academic') && this.users <= 1)
-        return this.verify(await this.tab('home', signal, true), 'home', signal)
+        return this.verify(await this.tab('home', signal, 'auth'), 'home', signal)
       throw new LoginRequired(this.background ? reauth : reminder)
     }
     const existing = this.tabs.get(site)
@@ -586,6 +637,7 @@ export class Portal {
             : undefined
         const openedPage = blank ?? (await context.newPage())
         try {
+          if (resumableSites.has(site)) await openedPage.addInitScript(observeIdInteraction)
           await openedPage.goto(destination, {
             waitUntil: 'domcontentloaded',
             timeout: Math.min(30000, this.config.queryTimeoutMs),
@@ -618,21 +670,65 @@ export class Portal {
     }
     signal.throwIfAborted()
     check(context === this.context, reminder)
-    if (!auth && !(await this.serviceReady(page, site, signal))) return this.verify(page, site, signal)
+    if (!auth && !(await this.serviceReady(page, site, signal))) {
+      if (purpose !== 'read' || !(await this.resumeRead(page, site, signal)))
+        return this.verify(page, site, signal)
+    }
     if (!auth && site === 'network' && new URL(page.url()).pathname === '/login')
       return this.verify(page, site, signal)
     return page
   }
-  private async serviceReady(page: Page, site: Site, signal: AbortSignal) {
+  // Existing service tabs can still show an ID form after the portal signs in.
+  // Re-enter via a fixed GET, never reload the current URL or repeat a business request.
+  private readonly resumedTabs = new WeakSet<Page>()
+  private readonly resuming = new WeakMap<Page, Promise<boolean>>()
+  private async resumeRead(page: Page, site: Site, signal: AbortSignal) {
+    let pending = this.resuming.get(page)
+    if (!pending) {
+      pending = this.resumeService(page, site, signal).finally(() => this.resuming.delete(page))
+      this.resuming.set(page, pending)
+    }
+    const ready = await pending
+    signal.throwIfAborted()
+    check(this.context === page.context() && !this.closing, reminder)
+    return ready
+  }
+  private async resumeService(page: Page, site: Site, signal: AbortSignal) {
+    if (
+      !resumableSites.has(site) ||
+      this.resumedTabs.has(page) ||
+      new URL(page.url()).origin !== 'https://id.tsinghua.edu.cn' ||
+      !(await page.evaluate(nativeLogin, 'idle' as const).catch(() => false))
+    )
+      return false
+    signal.throwIfAborted()
+    check(this.context === page.context() && !this.closing, reminder)
+    this.resumedTabs.add(page)
+    try {
+      const destination = await this.landing(site, signal)
+      signal.throwIfAborted()
+      await page.goto(destination, {
+        waitUntil: 'domcontentloaded',
+        timeout: Math.min(12000, this.config.queryTimeoutMs),
+        signal,
+      })
+      await enterService(site, page, new URL(sites[site]).origin, signal)
+    } catch {
+      signal.throwIfAborted()
+      return false
+    }
+    return this.serviceReady(page, site, signal, true)
+  }
+  private async serviceReady(page: Page, site: Site, signal: AbortSignal, resumed = false) {
     signal.throwIfAborted()
     if (!matches(site, new URL(page.url()))) {
       // A short-lived sign-in form may still redirect automatically.
       const form = await onLoginForm(page).catch(() => false)
-      if (!form || this.background)
+      if (!form || this.background || resumed)
         await page
           .waitForURL((url) => matches(site, url), {
             waitUntil: 'domcontentloaded',
-            timeout: form ? 1500 : 6500,
+            timeout: resumed ? 3500 : form ? 1500 : 6500,
             signal,
           })
           .catch((error) => {
@@ -803,7 +899,7 @@ export class Portal {
     decode: (raw: string) => T | typeof needsSignIn,
   ): Promise<T> {
     check(path.startsWith('/') && !path.startsWith('//') && !path.includes('\\'), '无效的校园地址。')
-    const page = await this.tab(site, signal)
+    const page = await this.tab(site, signal, opts.body || opts.form ? 'open' : 'read')
     const current = new URL(page.url())
     const origin = current.origin
     check(matches(site, current) && new URL(path, origin).origin === origin, '无效的校园地址。')
