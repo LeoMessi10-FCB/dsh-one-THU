@@ -8,6 +8,8 @@
 
 从源码安装见[首页](../README.md#从源码安装)。使用压缩包时，在压缩包所在目录运行本系统对应的命令。DSH 会处理安装依赖，首次安装可能需要连接包仓库。
 
+当前正式安装包为 [GitHub Release v0.5.1](https://github.com/wangyuanchuan2022/dsh-one-THU/releases/tag/v0.5.1) 附件中的 `dsh-one-thu-0.5.1.tgz`。npm 上的 `dsh-one-thu` 目前仅有临时占位包，`0.5.1` 的 staged 发布上线前请从 Release 获取安装包。
+
 macOS（zsh 或 bash）：
 
 ```sh

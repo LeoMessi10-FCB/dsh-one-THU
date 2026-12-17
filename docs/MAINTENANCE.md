@@ -231,4 +231,5 @@ DSH_BIN="$(realpath "$(command -v dsh)")" npm run smoke
 - 升级 DSH 时核对本机 Host 和 UI 契约、审批返回值、精确路由权限及客户端加载行为，再更新 `engines.dsh` 并复测真实 Web 和对话。
 - 每个版本在[兼容表](../README.md#dsh-版本兼容表)、变更记录和 GitHub Release 中都要列出 `engines.dsh` 支持的完整宿主版本。`tests/release.test.mjs` 核对清单、锁文件和文档。
 - 发布前同步包版本、锁文件、说明、变更记录和截图。运行 `npm pack --dry-run` 核对清单，再用 `tar -tzf .\dsh-one-thu-0.5.1.tgz` 确认只有两份构建入口、清单、图标、语言资源和公开文档。
+- npm 采用 staged 发布流程：先占用包名并发布 `0.0.0-stage` 占位包，正式版本经审核后替换。确认正式版本上线要以 registry 实际版本为准（`npm view dsh-one-thu version` 返回目标版本、`npm view dsh-one-thu@0.5.1` 不再 404），不要只凭 `npm publish` 的 "being processed" 回执判断。上线前，用户文档以 GitHub Release 的 tgz 附件作为安装来源。
 - 使用新进程加载目标 Web Profile 验证。不要将完整的宿主配置或含隐私信息的诊断内容贴进提交。保留上一可用版本便于恢复，回退包版本不会撤销学校记录。
