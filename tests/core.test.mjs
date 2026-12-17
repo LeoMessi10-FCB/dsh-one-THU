@@ -157,6 +157,20 @@ test('tool approval is one-shot and never accepted from arguments', async () => 
   assert.equal(search.rows[0].section, '01')
   assert.equal(search.total, 3)
   const run = (args) => tools.one_thu_action.execute(args, exec)
+  const items = [{ ref: change.items[0].ref }]
+  for (const [args, hint] of [
+    [{ operation: 'enroll', items }, /items.*flag.*rank/],
+    [{ operation: 'reserve', items }, /start.*end/],
+    [{ operation: 'drop', items: [...items, ...items] }, /items.*一项/],
+  ]) {
+    await assert.rejects(run(args), (error) => {
+      const failure = JSON.parse(error.message)
+      assert.equal(failure.kind, 'input')
+      assert.match(failure.message, hint)
+      assert.ok(!failure.example && !error.message.includes(items[0].ref))
+      return true
+    })
+  }
   await assert.rejects(run({ ...change, approved: true }))
   await assert.rejects(run({ ...change, PRIVATE_EXTRA: 'secret' }), (error) => {
     const failure = JSON.parse(error.message)

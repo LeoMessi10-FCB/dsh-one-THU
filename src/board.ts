@@ -13,7 +13,7 @@ import {
   type SportGrid,
   type SportPeriod,
 } from './shared.ts'
-import { check, mutation, query, message, type Change, type Query } from './input.ts'
+import { check, checkInput, mutation, query, message, type Change, type Query } from './input.ts'
 
 import { RatingsReader } from './ratings.ts'
 import { week, scheduleWarnings, type Schedule } from './week.ts'
@@ -177,13 +177,13 @@ export class Board {
     view: 'panel' | 'chat' | 'snapshot' = 'panel',
   ): Promise<Result> {
     const request = query.parse(input)
-    check(
+    checkInput(
       (!request.courseCode && !request.section) || request.action === 'ratings',
       'courseCode 与 section 仅适用于课程评分。',
     )
-    check(request.action !== 'ratings' || request.area === 'course', '仅课程支持评分查询。')
-    check(request.action !== 'catalog' || request.area === 'sport', '仅体育场馆支持场馆目录。')
-    check(
+    checkInput(request.action !== 'ratings' || request.area === 'course', '仅课程支持评分查询。')
+    checkInput(request.action !== 'catalog' || request.area === 'sport', '仅体育场馆支持场馆目录。')
+    checkInput(
       (!request.court && (!request.start || request.area === 'space')) ||
         (request.area === 'sport' && request.action === 'search'),
       'court 仅用于体育场馆，start 仅用于体育或研讨间搜索。',
@@ -195,27 +195,27 @@ export class Board {
       request.limit ||
       (request.area === 'space' && request.start)
     ) {
-      check(
+      checkInput(
         request.area === 'space' && request.action === 'search',
         'people、durationMinutes、end、limit 仅用于研讨间查询。',
       )
-      check(
+      checkInput(
         (!request.start && !request.end) || (request.start && request.end && request.start < request.end),
         '研讨间 start 和 end 须同时填写，且起点早于终点。',
       )
     }
-    check(request.action !== 'timetable' || request.area === 'course', '仅课程支持周课表。')
-    check(request.action !== 'lotteries' || request.area === 'sport', '仅体育场馆支持抽签。')
-    check(request.action !== 'drafts' || request.area === 'room', '仅活动室支持草稿。')
+    checkInput(request.action !== 'timetable' || request.area === 'course', '仅课程支持周课表。')
+    checkInput(request.action !== 'lotteries' || request.area === 'sport', '仅体育场馆支持抽签。')
+    checkInput(request.action !== 'drafts' || request.area === 'room', '仅活动室支持草稿。')
     if (request.summaryOnly) {
-      check(
+      checkInput(
         request.area === 'sport' && request.action === 'search' && (request.page ?? 1) === 1,
         'summaryOnly仅用于体育空闲汇总，请省略page。',
       )
     }
     if (request.action === 'verify') {
       const site = request.area
-      check(site === 'course' || site === 'space', '仅支持打开选课或研讨间验证页。')
+      checkInput(site === 'course' || site === 'space', '仅支持打开选课或研讨间验证页。')
       return this.locked(site, signal, (s) => this.courses.portal.openVerification(site, s))
     }
     if (request.action === 'login') {
@@ -374,7 +374,12 @@ export class Board {
     this.purge()
     const change = mutation.parse(input)
     const { operation, items } = change
-    check(items.length === 1 || operation === 'enroll', '除选课外每次只能处理一条记录。')
+    checkInput(items.length === 1 || operation === 'enroll', '除 enroll 外 items 每次只能传一项。')
+    if (operation === 'reserve')
+      checkInput(
+        change.start && change.end && change.start < change.end,
+        'reserve 在顶层填写 start 和 end，格式 HH:mm，开始须早于结束。',
+      )
     const targets = items.map(({ ref, flag, rank }) => {
       const target = this.refs.get(ref)
       check(
@@ -382,9 +387,14 @@ export class Board {
         '目标不存在或已过期，请在当前会话重新查询。',
       )
       check(target.option.row.actions.includes(operation), '此记录不支持该操作。')
-      check(
+      checkInput(
+        operation !== 'enroll' || (flag && rank),
+        'enroll 的 items 每项都需 ref、flag 和 rank，类别不明请询问本人。',
+      )
+      checkInput(operation !== 'rank' || rank, 'rank 的 items 项内需 ref 和新志愿 rank（1–3）。')
+      checkInput(
         (!flag || operation === 'enroll') && (!rank || operation === 'rank' || operation === 'enroll'),
-        '类别或志愿与操作不匹配。',
+        'flag 仅用于 enroll，rank 仅用于 enroll 或 rank。',
       )
       return target
     })
@@ -404,9 +414,14 @@ export class Board {
             ]
           : []),
     ]
-    check(
+    if (operation === 'reserve' && request.area === 'room')
+      checkInput(
+        change.subject && change.usage && change.organizer && change.type && change.participants,
+        '活动室 reserve 还需顶层 subject、usage、organizer、type、participants。',
+      )
+    checkInput(
       Object.keys(change).every((k) => allowed.includes(k)),
-      '操作包含不适用的参数。',
+      '操作包含不适用的参数。顶层仅允许 ' + allowed.join('、') + '。',
     )
     return this.locked(request.area, signal, async (operationSignal) => {
       const preview = [operations[operation], titles[request.area], request.semester]

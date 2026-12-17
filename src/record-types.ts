@@ -105,6 +105,7 @@ export const dateColumns: Partial<Record<ServiceName, readonly string[]>> = {
   临时来访报备: visitDates,
   网上报修: ['报修日期', '报修时间'],
 }
+export const datedRecords = ['考试安排', ...Object.keys(dateColumns)]
 export type Sheet = Coverage & {
   source: string
   columns: string[]

@@ -151,6 +151,16 @@ Host 先生成预览，向 `ctx.approval.request` 传入当前 `agent`、`callId
 
 只读。必填 `topic`。常规列表返回 `entries`、`notes` 和适用的 `balance`、`low`。对话最多返回 60 行及 `total`、截断提示。面板显示本次取得的完整结果。直接查询、办事导航和综合计划使用单独结构。
 
+对话工具 `one_thu_campus` 和 `one_thu_search` 的 `kind=input` 错误附带结构化 `example`，示范所需字段或前置查询。示例中的日期、课名和场馆仅说明格式。保留用户的真实意图，缺少必要条件时先询问。不要把示例直接当作用户请求。写操作不生成示例引用，也不自动重试。
+
+| 要查的内容 | 最小调用或前置步骤 |
+| --- | --- |
+| 七日日程 | `{"topic":"agenda"}`。只有同时查日程、分馆座位和运动场次时才用 `plan`，运动名称用字符串 |
+| 教务学期计划 | `{"topic":"records","keyword":"学期计划"}`，可加 `semester` |
+| 可查询事项 | `{"topic":"records"}`，不带筛选参数。选定一项后用 `keyword` 指定名称，`filter` 只用于筛选 |
+| 某天的记录 | 先核对清单的 `date` 列表。传入日期时的参数错误会附上同一份 `dateKeywords`。不支持按日筛选时，不能删掉日期再声称查到了当日记录 |
+| 本周六教第 2 大节空教室 | `{"topic":"classrooms","building":"六教","period":2}`。楼名不确定时先查 `{"topic":"buildings"}` |
+
 | topic | 参数与说明 |
 | --- | --- |
 | `records` | 省略其他字段查看分组清单。指定 `keyword` 查一项，如学分进度、方案课程、学期计划、考试安排、馆藏检索。按事项使用 `filter`、`page`、`date`、`semester`、`courseId` 或 `sync`，见[参数表](#直接读取校园数据)。无操作引用 |
@@ -163,7 +173,7 @@ Host 先生成预览，向 `ctx.approval.request` 传入当前 `agent`、`callId
 | `rain`、`oj` | 按需查询作业。雨课堂上限 20 门、每门 200 条活动。作业使用练习详情，试卷使用封面，按课程和任务区分。每次最多读取 60 个不同状态，单次超时 6 秒，连续 3 次错误后停止补查。日程只补查窗口内和没有截止日期的任务。OJ 上限 40 个作业。`pending` 包含部分完成和状态待核对的记录，不能直接解释为未交 |
 | `card` | `threshold` 范围 0–99999，默认 20。`low` 是余额严格低于预警线的结果 |
 | `electricity`、`network`、`news` | 宿舍剩余电量、校园网摘要、新闻。新闻可传 `page` 1–100 |
-| `buildings`、`classrooms` | 先查楼名，再将 `building`、`week` 传给空教室查询。可筛选 `weekday` 1–7、`period` 1–6 |
+| `buildings`、`classrooms` | 必填 `building`，省略 `week` 时从校方楼名列表唯一匹配当前教学周，结果附周次说明。已有 `building`、`week` 时直接查。可筛选 `weekday` 1–7、`period` 1–6，不传 `date` |
 
 #### 综合日程
 

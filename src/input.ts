@@ -101,7 +101,7 @@ export const libraryId = z
   .enum([...Object.keys(libraries), ...Object.keys(branchNames)] as [string, ...string[]])
   .transform((value) => branchNames[value] ?? value)
 export const query = z.strictObject({
-  area: area.describe('course选课 sport体育 space研讨间 seat自习座位 room活动室'),
+  area,
   action: z.enum([
     'login',
     'status',
@@ -114,36 +114,41 @@ export const query = z.strictObject({
     'catalog',
     'ratings',
   ]),
-  semester: semester.optional().describe('选课学期如2026-2027-1'),
+  semester: semester.optional().describe('2026-2027-1，秋1春2夏3'),
   section: z
     .string()
     .regex(/^\d{1,5}$/)
     .optional()
-    .describe('ratings用教务课序号，保留前导零'),
+    .describe('课序号如01，保留前导零'),
   courseCode: z
     .string()
     .regex(/^[0-9a-zA-Z]{1,24}$/)
-    .optional()
-    .describe('ratings用课号'),
+    .optional(),
   by: searchField.optional().describe('课名/教师/课号'),
-  keyword: field.optional().describe('课程或运动必填，也可筛房间'),
+  keyword: field.optional(),
   court: field.optional().describe('官网场号如乒16'),
-  start: clockSchema.optional().describe('整场或研讨窗口起点HH:mm'),
-  end: clockSchema.optional().describe('研讨窗口终点，配start'),
-  people: z.int().min(1).max(1000).optional().describe('研讨总人数含本人'),
-  durationMinutes: z.int().min(1).max(1440).optional().describe('连续分钟'),
-  limit: z.int().min(1).max(25).optional().describe('房间数上限'),
-  summaryOnly: z.boolean().optional().describe('按时段列场号，无ref，不翻页'),
-  page: z.int().min(1).max(200).optional().describe('课程或球场明细，从1起'),
-  date: day.optional().describe('场地search必填，北京YYYY-MM-DD'),
-  library: libraryId.optional().describe('今明两天，北馆等或字符串编号'),
+  start: clockSchema.optional().describe('HH:mm'),
+  end: clockSchema.optional(),
+  people: z.int().min(1).max(1000).optional().describe('总人数含本人'),
+  durationMinutes: z.int().min(1).max(1440).optional(),
+  limit: z.int().min(1).max(25).optional().describe('研讨间数1–25'),
+  summaryOnly: z.boolean().optional().describe('无ref，勿分页'),
+  page: z.int().min(1).max(200).optional().describe('课程/球场明细1–200'),
+  date: day.optional().describe('北京YYYY-MM-DD'),
+  library: libraryId.optional().describe('仅今明两天，单馆'),
   available: z.boolean().optional().describe('只查有余量的课程'),
 })
 const ref = z.string().uuid()
 export const mutation = z.strictObject({
   operation: z.enum(keys(operations)),
   items: z
-    .array(z.strictObject({ ref, flag: courseCategory.optional(), rank: z.int().min(1).max(3).optional() }))
+    .array(
+      z.strictObject({
+        ref,
+        flag: courseCategory.optional().describe('依次为必修/限选/任选/体育'),
+        rank: z.int().min(1).max(3).optional().describe('志愿1–3'),
+      }),
+    )
     .min(1)
     .max(12),
   waitlist: z.boolean().optional().describe('选课候补，默认否'),

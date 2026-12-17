@@ -115,6 +115,11 @@ Portal.prototype.json=async function(site,path,signal,options={}){
     )
     if (tools.includes('one_thu_search')) {
       if (directory) {
+        const campus = data.tools.find((t) => t.name === 'one_thu_campus')
+        assert.match(campus.description, /plan.*date.*libraries.*sport/)
+        assert.match(campus.description, /records.*keyword.*classrooms.*building.*week/)
+        assert.equal(campus.input_schema.properties.sport.type, 'string')
+        assert.deepEqual(campus.input_schema.required, ['topic'])
         const value = results.length ? toolText(results.at(-1)) : undefined
         if (!results.length) {
           name = 'one_thu_campus'
@@ -123,6 +128,8 @@ Portal.prototype.json=async function(site,path,signal,options={}){
           results.length === 1 &&
           value.status === 'error' &&
           value.kind === 'input' &&
+          value.example?.keyword === '考试安排' &&
+          value.dateKeywords?.includes('考试安排') &&
           value.message.includes('二选一')
         ) {
           name = 'one_thu_campus'

@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { beijing, markIncomplete, type CampusEntry, type CampusResult } from './shared.ts'
-import { recordsSchema, check, day, semester, LoginRequired, message } from './input.ts'
+import { recordsSchema, check, checkInput, day, semester, LoginRequired, message } from './input.ts'
 import {
   combineTerms,
   eventsBetween,
@@ -30,26 +30,25 @@ export const campusQuery = z.strictObject({
     'buildings',
     'classrooms',
   ]),
-  date: day.optional().describe('北京YYYY-MM-DD，agenda起始或calendar定位，plan必填'),
-  semester: semester.optional().describe('calendar学期如2026-2027-1，秋1春2夏3'),
+  date: day.optional().describe('北京YYYY-MM-DD。records仅考试安排或清单date列出的事项'),
+  semester: semester.optional().describe('如2026-2027-1，限calendar/学期计划/考试安排，与date互斥'),
   sync: z.boolean().optional().describe('calendar超出公开范围时选填，联网补查网络学堂学期'),
   courseId: z
     .string()
     .regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,89}$/)
     .optional(),
-  rain: z.boolean().optional().describe('日程含雨课堂'),
-  oj: z.boolean().optional().describe('日程含OJ'),
+  rain: z.boolean().optional(),
+  oj: z.boolean().optional(),
   building: z
     .string()
     .min(1)
     .max(64)
     .regex(/^[\p{L}\p{N} ().（）_-]+$/u)
-    .optional()
-    .describe('空教室用buildings查询名'),
-  week: z.int().min(1).max(60).optional().describe('空教室或calendar教学周，从1起'),
+    .optional(),
+  week: z.int().min(1).max(60).optional().describe('教学周1–60'),
   weekday: z.int().min(1).max(7).optional().describe('周一至日1–7'),
   period: z.int().min(1).max(6).optional().describe('大节1–6'),
-  threshold: z.number().min(0).max(99999).optional().describe('校园卡预警线，元'),
+  threshold: z.number().min(0).max(99999).optional().describe('校园卡预警线0–99999元'),
   page: z.int().min(1).max(100).optional().describe('新闻页码'),
 })
 export type CampusQuery = z.infer<typeof campusQuery>
@@ -135,17 +134,20 @@ export class Campus {
   }
   async query(input: unknown, signal: AbortSignal): Promise<CampusResult> {
     const request = campusQuery.parse(input)
-    check(
+    checkInput(
       request.topic === 'calendar' || (request.semester === undefined && request.sync === undefined),
       'semester 和 sync 仅用于周历校历。',
     )
     if (request.topic === 'calendar') {
-      check(!request.date || !(request.semester || request.week), '请按日期或学期周次查询，不可同时填写。')
-      check(
+      checkInput(
+        !request.date || !(request.semester || request.week),
+        'calendar 的 date 不可与 semester 或 week 同传。',
+      )
+      checkInput(
         !request.date || (request.date >= '1900-01-01' && request.date <= '2100-12-31'),
         '请选择 1900 至 2100 年的日期。',
       )
-      check(
+      checkInput(
         Object.keys(request).every((key) => ['topic', 'date', 'semester', 'week', 'sync'].includes(key)),
         '周历仅支持日期、学期、周次和同步选项。',
       )
@@ -384,9 +386,19 @@ export class Campus {
             })
           break
         case 'classrooms': {
-          check(request.building && request.week, '请先选择教学楼和教学周。')
-          const timetable = await call('classrooms', request.building, request.week)
-          check(+timetable.currentWeekNumber === request.week, '教学周不符，请刷新后确认。')
+          checkInput(request.building, '缺少 building，请先用 buildings 取得楼名和教学周。')
+          let { building, week } = request
+          if (week === undefined) {
+            const matches = recordsSchema
+              .parse(await call('buildings'))
+              .filter((row) => row.searchName === building || row.name === building)
+            checkInput(matches.length === 1, '楼名未唯一匹配，请用 buildings 返回的 building 和 week。')
+            building = campusQuery.shape.building.unwrap().parse(matches[0].searchName)
+            week = campusQuery.shape.week.unwrap().parse(matches[0].weekNumber)
+            notes.push('未指定 week，按教务系统返回的第 ' + week + ' 周查询。')
+          }
+          const timetable = await call('classrooms', building, week)
+          check(+timetable.currentWeekNumber === week, '教学周不符，请刷新后确认。')
           for (const room of recordsSchema.parse(timetable.classroomStates)) {
             check(room.status?.length === 42, '无法识别教室占用状态。')
             for (let i = 0; i < 7; i++) {

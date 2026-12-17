@@ -19,6 +19,7 @@ import {
 import {
   recordsSchema,
   check,
+  checkInput,
   day,
   clockSchema,
   venueClockSchema,
@@ -521,8 +522,8 @@ export class Reservations {
     check(request.area !== 'course', '请选择场馆。')
     if (request.action === 'search') {
       const date = day.parse(request.date)
-      check(date >= beijing(), '不能查询过去的日期。')
-      if (request.area === 'seat') check(date <= beijing(1), '自习座位仅支持今天和明天。')
+      checkInput(date >= beijing(), '不能查询过去的日期。')
+      if (request.area === 'seat') checkInput(date <= beijing(1), '自习座位仅支持今天和明天。')
     }
     return project(request, await this.access.read(request, signal, snapshot))
   }

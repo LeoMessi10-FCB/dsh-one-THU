@@ -23,16 +23,13 @@ export const campusTool = campusQuery.extend({
     .max(80)
     .regex(/^[^\p{C}<>]+$/u)
     .optional()
-    .describe('records筛选词，馆藏检索必填，餐饮服务可填12:15'),
+    .describe('records结果筛选，馆藏检索必填'),
   keyword: z.string().trim().min(1).max(64).optional(),
-  refresh: z.boolean().optional().describe('records公开资料强制刷新，默认缓存60秒'),
-  sync: z
-    .boolean()
-    .optional()
-    .describe('services读本人门户目录，calendar补查学期，records从公开查询切到校内列表'),
-  page: campusQuery.shape.page.describe('news/services/records从1起'),
-  libraries: z.array(libraryId).min(1).max(6).optional().describe('plan分馆，如["北馆","西馆"]'),
-  sport: query.shape.keyword.describe('plan运动或场馆，如北体乒乓球'),
+  refresh: z.boolean().optional().describe('仅公开records刷新'),
+  sync: z.boolean().optional().describe('services本人目录/calendar补查学期/部分records校内源'),
+  page: campusQuery.shape.page.describe('news/services/records 1–100'),
+  libraries: z.array(libraryId).min(1).max(6).optional().describe('plan分馆1–6个'),
+  sport: query.shape.keyword.describe('plan必填，如北体乒乓球'),
 })
 const recordInput = campusTool
   .pick({
@@ -60,8 +57,6 @@ const planInput = z.strictObject({
   rain: campusQuery.shape.rain,
   oj: campusQuery.shape.oj,
 })
-const planExample = () =>
-  '{"topic":"plan","date":"' + beijing(1) + '","libraries":["北馆","西馆"],"sport":"北体乒乓球"}'
 export function readLabel(input: unknown, study: boolean) {
   const arg = input as Record<string, unknown> | null
   return study
@@ -71,85 +66,131 @@ export function readLabel(input: unknown, study: boolean) {
         '/' +
         (query.shape.action.safeParse(arg?.action).data ?? 'action')
 }
-function parse<S extends z.ZodRawShape>(schema: z.ZodObject<S>, value: unknown, example: string) {
+// Only use validated operation names and public constants in repair examples.
+// A missing prerequisite gets the lookup call, never a made-up ID or a private value.
+export function readExample(input: unknown, study: boolean) {
+  const value = input as Record<string, unknown> | null
+  if (study) {
+    const topic = campusTool.shape.topic.safeParse(value?.topic).data
+    switch (topic) {
+      case 'plan':
+        return { topic, date: beijing(1), libraries: ['北馆', '西馆'], sport: '北体乒乓球' }
+      case 'records':
+        if (value?.keyword === '考试安排') return { topic, keyword: '考试安排', date: beijing() }
+        if (value?.keyword === '馆藏检索') return { topic, keyword: '馆藏检索', filter: '线性代数' }
+        if (value?.keyword === '作业详情' || value?.keyword === '课程讨论') return { topic: 'courses' }
+        return { topic }
+      case 'services':
+        return { topic, keyword: '考试安排' }
+      case 'classrooms':
+        return { topic: 'buildings' }
+      case 'homework':
+      case 'files':
+      case 'notices':
+        return { topic: 'courses' }
+      case 'calendar':
+      case 'agenda':
+        return { topic, date: beijing() }
+      default:
+        return { topic: topic ?? 'records' }
+    }
+  }
+  const area = query.shape.area.safeParse(value?.area).data
+  const action = query.shape.action.safeParse(value?.action).data
+  if (!area) return { area: 'course', action: 'status' }
+  if (action === 'status' || action === 'login') return { area, action }
+  if (action === 'verify') return { area: area === 'space' ? 'space' : 'course', action }
+  if (action === 'catalog' || action === 'lotteries') return { area: 'sport', action }
+  if (action === 'drafts') return { area: 'room', action }
+  if (action === 'ratings')
+    return {
+      area: 'course',
+      action: value?.section ? 'search' : 'ratings',
+      keyword: '微积分',
+      semester: semester(),
+    }
+  if (action === 'timetable' || (action === 'mine' && area === 'course'))
+    return { area: 'course', action, semester: semester() }
+  if (action === 'mine') return { area, action }
+  if (area === 'course') return { area, action: 'search', semester: semester(), keyword: '微积分' }
+  const search = { area, action: 'search', date: beijing(1) }
+  if (area === 'sport') return { ...search, keyword: '乒乓球' }
+  if (area === 'seat') return { ...search, library: '北馆' }
+  if (area === 'space') return { ...search, people: 2, start: '14:00', end: '17:00', durationMinutes: 60 }
+  return search
+}
+function parse<S extends z.ZodRawShape>(schema: z.ZodObject<S>, value: unknown, help = '') {
   const result = schema.safeParse(value)
   if (result.success) return result.data
-  // Errors may include arbitrary keys or values. Only name fields published in this schema.
-  const fields = result.error.issues
-    .map((i) => i.path[0])
-    .filter((k) => typeof k === 'string' && Object.hasOwn(schema.shape, k))
-  throw new InputError(
-    '请核对' +
-      (fields.length ? '字段 ' + [...new Set(fields)].join('、') : '参数，删除不适用字段') +
-      '。示例 ' +
-      example,
-  )
+  // Never echo unrecognized keys, values or the original validation error.
+  const fields = new Set<string>()
+  for (const issue of result.error.issues) {
+    const key = issue.path[0]
+    if (typeof key === 'string' && Object.hasOwn(schema.shape, key)) fields.add(key)
+  }
+  const hint = fields.size ? '字段 ' + [...fields].join('、') : '参数，删除不适用字段'
+  throw new InputError('请核对' + hint + '。' + help)
 }
 export function searchInput(input: unknown) {
-  const area = query.shape.area.safeParse((input as { area?: unknown } | null)?.area).data
-  const date = beijing(1)
-  const action = query.shape.action.safeParse((input as { action?: unknown } | null)?.action).data
-  const example =
-    area === 'course'
-      ? JSON.stringify({
-          area: 'course',
-          action: action ?? 'timetable',
-          semester: semester(),
-          ...(action === 'search' || action === 'ratings' ? { keyword: '微积分' } : {}),
-        })
-      : area === 'space'
-        ? JSON.stringify({
-            area,
-            action: 'search',
-            date,
-            people: 2,
-            start: '14:00',
-            end: '17:00',
-            durationMinutes: 60,
-          })
-        : area === 'sport'
-          ? JSON.stringify({ area, action: 'search', date, keyword: '乒乓球' })
-          : area === 'room'
-            ? JSON.stringify({ area, action: 'search', date })
-            : JSON.stringify({ area: 'seat', action: 'search', date, library: '北馆' })
-  const q = parse(query, input, example)
+  const q = parse(query, input)
   const missing: string[] = []
   if (q.area === 'course' && ['mine', 'timetable', 'search'].includes(q.action) && !q.semester)
     missing.push('semester')
+  if (q.action === 'ratings' && q.area === 'course') {
+    if (!q.keyword) missing.push('keyword')
+    if (q.section && !q.semester) missing.push('semester')
+    if (q.section && !q.courseCode) missing.push('courseCode')
+  }
   if (q.action === 'search') {
     if (q.area !== 'course' && !q.date) missing.push('date')
     if (q.area === 'seat' && !q.library) missing.push('library')
     if ((q.area === 'sport' || q.area === 'course') && !q.keyword) missing.push('keyword')
-  }
-  if (q.area === 'space' && q.action === 'search') {
-    if (q.start && !q.end) missing.push('end')
-    if (q.end && !q.start) missing.push('start')
+    if (q.area === 'space') {
+      if (q.start && !q.end) missing.push('end')
+      if (q.end && !q.start) missing.push('start')
+    }
   }
   checkInput(
     !missing.length,
     '缺少 ' +
       missing.join('、') +
-      '。示例 ' +
-      example +
-      (q.area === 'course' ? '。按日期查课表用 one_thu_campus agenda。' : ''),
+      '。' +
+      (q.action === 'ratings' && q.section
+        ? '指定教学班请先查课，沿用 semester、课名 keyword、courseCode 和 section。'
+        : ''),
   )
   return q
 }
 export function studyInput(input: unknown) {
   const topic = (input as { topic?: unknown } | null)?.topic
-  if (topic === 'plan') return parse(planInput, input, planExample())
+  if (topic === 'plan')
+    return parse(
+      planInput,
+      input,
+      'plan 需 date、libraries 数组和 sport 字符串。只查日程用 agenda，学期计划用 records 加 keyword，单查座位用 one_thu_search 的 seat。',
+    )
   if (topic === 'records') {
-    const data = parse(recordInput, input, '{"topic":"records","keyword":"未完成课组"}')
-    checkInput(data.keyword || Object.keys(data).length === 1, '请用 keyword 选择一项查询，如学分进度。')
+    const data = parse(recordInput, input)
+    checkInput(
+      data.keyword || Object.keys(data).length === 1,
+      'records 查单项需 keyword，filter 只筛选结果。查清单只传 topic，不带 date、page 等字段。',
+    )
     return data
   }
-  if (topic === 'services') return parse(directoryInput, input, '{"topic":"services","keyword":"考试安排"}')
-  const detail = topic === 'homework' || topic === 'notices' || topic === 'files'
-  const example = detail
-    ? JSON.stringify({ topic, courseId: 'COURSE_ID' })
-    : '{"topic":"agenda","date":"' + beijing() + '"}'
-  const q = parse(campusQuery, input, example)
-  checkInput(!detail || q.courseId, '缺少 courseId，请先查询 courses。示例 ' + example)
+  if (topic === 'services') {
+    const data = parse(directoryInput, input)
+    checkInput(data.keyword || (data.page ?? 1) === 1, 'services 翻页需 keyword，可填分类名。')
+    return data
+  }
+  const q = parse(campusQuery, input)
+  if (q.topic === 'homework' || q.topic === 'notices' || q.topic === 'files')
+    checkInput(q.courseId, '缺少 courseId，请先查询 courses 并沿用其 courseId。')
+  if (q.topic === 'classrooms')
+    checkInput(q.building, '缺少 building，请先查 buildings，取其 building 和 week 后查 classrooms。')
+  checkInput(
+    !q.date || q.topic === 'calendar' || q.topic === 'agenda',
+    q.topic === 'classrooms' ? '空教室用 week、weekday 和 period 筛选，请去掉 date。' : '该查询不使用 date。',
+  )
   return q
 }
 

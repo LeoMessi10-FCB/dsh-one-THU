@@ -11,6 +11,7 @@ import {
   recordAliases,
   publicViews,
   dateColumns,
+  datedRecords,
   usesServicePage,
   requiresCourse,
   type Sheet,
@@ -151,8 +152,8 @@ export function validateRecord(q: RecordRequest) {
   )
   checkInput(!q.date || !q.semester, 'date 与 semester 二选一。')
   checkInput(
-    !q.date || name === '考试安排' || Object.hasOwn(dateColumns, name),
-    '此查询不支持 date，请去掉日期或查 records 清单。',
+    !q.date || datedRecords.includes(name),
+    '此事项不支持 date。只有需要整份结果时才去掉 date，不能据此断言当日情况。',
   )
   checkInput(!q.semester || name === '学期计划' || name === '考试安排', 'semester 仅用于学期计划和考试安排。')
   return name
@@ -301,8 +302,8 @@ export async function queryRecords(board: Board, q: RecordRequest, request: Abor
 export const recordIndex = {
   groups: recordGroups,
   hint:
-    'keyword 选一项，filter 筛选，page 翻页。作业详情/课程讨论需 courseId。' +
+    'keyword 选一项，filter 筛选，page 翻页。仅下方 date 列表中的事项支持日期。作业详情/课程讨论需 courseId。' +
     Object.keys(publicViews).join('、') +
     '默认公开资料，sync=true 查校内列表。校内字段以当前页为限，未核实不等于无记录。',
-  date: ['考试安排', ...Object.keys(dateColumns)],
+  date: datedRecords,
 }

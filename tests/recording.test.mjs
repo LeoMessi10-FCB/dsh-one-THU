@@ -289,6 +289,81 @@ test('tool validation gives a safe field name, tool, action and example without 
     await assert.rejects(fn(input), (e) => pattern.test(e.message) && !/SECRET|private/.test(e.message))
   assert.equal(reads, 0)
 })
+test('campus argument repairs stay on topic, avoid private values and never start an unintended query', async (t) => {
+  freeze(t)
+  const calls = []
+  const unexpected = (op) => calls.push(op)
+  const { study, search } = fixture(unexpected, new lib.Campus(unexpected))
+  const index = await study({ topic: 'records' })
+  for (const [fn, args, hint, example] of [
+    [study, { topic: 'plan', date, libraries: ['北馆'] }, /sport.*agenda.*学期计划/, 'plan'],
+    [
+      study,
+      { topic: 'plan', date, libraries: ['西馆'], sport: { keyword: 'PRIVATE' } },
+      /sport 字符串/,
+      'plan',
+    ],
+    [study, { topic: 'classrooms', period: 2 }, /building.*week/, 'buildings'],
+    [study, { topic: 'classrooms', date, building: 'PRIVATE' }, /weekday.*date/, 'buildings'],
+    [study, { topic: 'records', date, filter: 'PRIVATE' }, /keyword.*filter/, 'records'],
+    [study, { topic: 'records', date, keyword: '学分进度' }, /不支持 date/, 'records'],
+    [study, { topic: 'records', keyword: '馆藏检索' }, /filter/, 'records'],
+    [study, { topic: 'homework', courseId: 123456789 }, /courseId/, 'courses'],
+    [study, { topic: 'calendar', week: 2, date }, /date.*week/, 'calendar'],
+    [search, { area: 'course', action: 'ratings', section: '01' }, /keyword.*semester.*courseCode/, 'search'],
+    [search, { area: 'sport', action: 'search', date, keyword: 'PRIVATE', end: '16:00' }, /end/, 'search'],
+    [
+      search,
+      { area: 'sport', action: 'search', date, keyword: 'PRIVATE', summaryOnly: true, page: 2 },
+      /page/,
+      'search',
+    ],
+  ]) {
+    await assert.rejects(fn(args), (error) => {
+      const failure = JSON.parse(error.message)
+      assert.equal(failure.status, 'error')
+      assert.equal(failure.kind, 'input')
+      assert.match(failure.message, hint)
+      assert.equal(failure.example.topic ?? failure.example.action, example)
+      assert.doesNotMatch(error.message, /PRIVATE|123456789/)
+      if (args.topic === 'records' && args.date) {
+        assert.deepEqual(failure.dateKeywords, index.date)
+        assert.ok(index.date.includes('考试安排') && !index.date.includes('学分进度'))
+      }
+      return true
+    })
+  }
+  assert.deepEqual(calls, [])
+})
+
+test('classrooms resolves an omitted week from a unique official building and checks the returned week', async () => {
+  const calls = []
+  const buildings = [{ name: '第六教学楼', searchName: '六教', weekNumber: 14 }]
+  let currentWeekNumber = 14
+  const { study } = fixture(
+    assert.fail,
+    new lib.Campus(async (op, args) => {
+      calls.push([op, ...args])
+      if (op === 'buildings') return buildings
+      return {
+        currentWeekNumber,
+        datesOfCurrentWeek: [date],
+        classroomStates: [{ name: '6A101', status: Array(42).fill(5) }],
+      }
+    }),
+  )
+  const args = { topic: 'classrooms', building: '第六教学楼', weekday: 1, period: 2 }
+  const result = await study(args)
+  assert.match(result.notes[0], /14/)
+  assert.equal(result.entries[0].title, '6A101')
+  assert.deepEqual(calls, [['buildings'], ['classrooms', '六教', 14]])
+  currentWeekNumber = 15
+  await assert.rejects(study({ ...args, building: '六教', week: 14 }), /教学周不符/)
+  buildings.push({ ...buildings[0], searchName: '其他楼' })
+  await assert.rejects(study(args), /未唯一匹配/)
+  assert.deepEqual(calls.slice(2), [['classrooms', '六教', 14], ['buildings']])
+})
+
 test('plan checks the end of the full booking and never invents free time for a failed schedule', async (t) => {
   freeze(t)
   for (const startTime of ['18:15', '19:00', undefined]) {
