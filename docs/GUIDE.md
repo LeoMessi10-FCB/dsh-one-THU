@@ -13,7 +13,7 @@
 从 npm 安装（macOS 与 Windows 命令相同）：
 
 ```sh
-dsh plugin --profile web add dsh-one-thu --ignore-scripts
+dsh plugin --profile web add dsh-one-thu
 dsh web
 ```
 
