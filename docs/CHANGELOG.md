@@ -6,7 +6,7 @@
 
 支持的 DSH 版本为 `0.2.2-rc.5`、`0.3.0-rc.2`、`0.3.0-rc.3`。
 
-- 发布渠道：`0.5.1` 的安装包 `dsh-one-thu-0.5.1.tgz` 随 [GitHub Release v0.5.1](https://github.com/wangyuanchuan2022/dsh-one-THU/releases/tag/v0.5.1) 提供。npm 上该版本的 staged 发布仍在审核中，发布前请以 Release 附件为安装来源。
+- 发布渠道：`0.5.1` 已发布到 npm，`latest` 指向该版本，可用 `dsh plugin --profile web add dsh-one-thu` 安装；安装包 `dsh-one-thu-0.5.1.tgz` 同时随 [GitHub Release v0.5.1](https://github.com/wangyuanchuan2022/dsh-one-THU/releases/tag/v0.5.1) 提供。
 
 - 明确区分七日日程、综合安排和教务学期计划。空教室可根据楼名补查当前教学周。查询参数错误附带结构化示例，记录查询日期填错时列出支持按日查询的事项。选课、预约操作在预览前核对必填字段，保留逐次审批。
 

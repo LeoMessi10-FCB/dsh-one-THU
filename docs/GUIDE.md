@@ -6,10 +6,18 @@
 
 清华校园 `0.5.1` 支持 DSH `0.2.2-rc.5`、`0.3.0-rc.2` 和 `0.3.0-rc.3`。在有图形桌面的 Windows 或 macOS 上，用 `dsh --version` 和 `node --version` 对照[运行环境](../README.md#从源码安装)，准备 pnpm 和系统 Chrome（Windows 也可用 Edge）。请使用自己的本机 Web Profile。校园窗口会在运行 DSH 宿主的电脑上打开。
 
-从源码安装见[首页](../README.md#从源码安装)。使用压缩包时，在压缩包所在目录运行本系统对应的命令。DSH 会处理安装依赖，首次安装可能需要连接包仓库。
+从源码安装见[首页](../README.md#从源码安装)。DSH 会处理安装依赖，首次安装可能需要连接包仓库。
 
-当前正式安装包为 [GitHub Release v0.5.1](https://github.com/wangyuanchuan2022/dsh-one-THU/releases/tag/v0.5.1) 附件中的 `dsh-one-thu-0.5.1.tgz`。npm 上的 `dsh-one-thu` 目前仅有临时占位包，`0.5.1` 的 staged 发布上线前请从 Release 获取安装包。
+`0.5.1` 已发布到 npm，`latest` 指向该版本；也可从 [GitHub Release v0.5.1](https://github.com/wangyuanchuan2022/dsh-one-THU/releases/tag/v0.5.1) 获取安装包 `dsh-one-thu-0.5.1.tgz`。两种方式选其一。
 
+从 npm 安装（macOS 与 Windows 命令相同）：
+
+```sh
+dsh plugin --profile web add dsh-one-thu --ignore-scripts
+dsh web
+```
+
+使用安装包时，在压缩包所在目录运行下面对应系统的命令。
 macOS（zsh 或 bash）：
 
 ```sh
