@@ -69,6 +69,17 @@
 | `0.2.0` | `0.2.2-rc.5` |
 | `0.1.0` | `0.2.2-rc.5` |
 
+## 安装
+
+推荐从 npm 安装，`latest` 指向 `0.5.1`。在终端运行：
+
+```sh
+dsh plugin --profile web add dsh-one-thu
+dsh web
+```
+
+也可从 [GitHub Release v0.5.1](https://github.com/wangyuanchuan2022/dsh-one-THU/releases/tag/v0.5.1) 获取安装包 `dsh-one-thu-0.5.1.tgz`，或从源码构建，见下文。
+
 ## 从源码安装
 
 清华校园插件 `0.5.1` 支持 Windows 和 macOS。新功能与升级说明见[0.5.1 变更记录](docs/CHANGELOG.md#051--2026-12-17)。
