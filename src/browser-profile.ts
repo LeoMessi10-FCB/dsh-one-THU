@@ -94,16 +94,38 @@ export class BrowserProfile {
       throw new Notice(unsafe)
     }
   }
-  async setAutoLogin(enabled: boolean) {
+  private readonly windowsFile = join(this.path, '.one-thu-windows-login-v1')
+  async windowsEnabled() {
+    if (!(await this.autoLoginEnabled())) return false
+    try {
+      const stat = await lstat(this.windowsFile)
+      return stat.isFile() && stat.size === 0
+    } catch (error) {
+      if (missing(error)) return false
+      throw new Notice(unsafe)
+    }
+  }
+  async setAutoLogin(enabled: boolean, mode: 'temporary' | 'master' | 'windows' = 'temporary') {
     check((await this.enabled()) && (await this.safeDirectory()), '请先在本机保留登录。')
     const borrowLock = !this.held
     if (borrowLock) await this.acquire()
+    const mark = async (file: string, present: boolean) => {
+      try {
+        if (present) await writeFile(file, '', { flag: 'wx', mode: 0o600 })
+        else await unlink(file)
+      } catch (error) {
+        if (present ? (error as NodeJS.ErrnoException).code !== 'EEXIST' : !missing(error))
+          throw new Notice('无法更改本机自动登录设置，请检查校园资料。')
+      }
+    }
     try {
-      if (enabled) await unlink(this.disabledFile)
-      else await writeFile(this.disabledFile, 'disabled', { flag: 'wx', mode: 0o600 })
-    } catch (error) {
-      if (enabled ? !missing(error) : (error as NodeJS.ErrnoException).code !== 'EEXIST')
-        throw new Notice('无法更改本机自动登录设置，请检查校园资料。')
+      if (mode === 'windows') {
+        check(!enabled || (await this.autoLoginEnabled()), '请先开启自动登录。')
+        return await mark(this.windowsFile, enabled)
+      }
+      // After an interrupted submission the next manual opt-in authorizes Chrome alone.
+      if (mode === 'master') await mark(this.windowsFile, false)
+      await mark(this.disabledFile, !enabled)
     } finally {
       if (borrowLock) await this.release()
     }

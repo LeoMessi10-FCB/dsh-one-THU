@@ -10,6 +10,7 @@ import type { CampusResult, ReadTiming } from './shared.ts'
 import {
   beijing,
   courseCategories,
+  windowsTarget,
   operations,
   titles,
   semester,
@@ -1158,6 +1159,7 @@ function Panel({ t }: { t: (key: string) => string }) {
   const warmed = useRef(false)
   const automatic = auth?.remembered ? !!auth.autoLogin : defaultLogin
   const [confirmLogin, setConfirmLogin] = useState(false)
+  const [confirmWindows, setConfirmWindows] = useState(false)
   const version = useRef(0)
   const resetPanel = () => {
     clearFilters()
@@ -1208,7 +1210,16 @@ function Panel({ t }: { t: (key: string) => string }) {
       .finally(() => setWarming(false))
   }, [auth, pending])
   async function connect(
-    action: 'login' | 'status' | 'close' | 'background' | 'enableLogin' | 'disableLogin' | 'chooseAccount',
+    action:
+      | 'login'
+      | 'status'
+      | 'close'
+      | 'background'
+      | 'enableLogin'
+      | 'disableLogin'
+      | 'chooseAccount'
+      | 'enableWindows'
+      | 'disableWindows',
   ) {
     warmed.current = true
     setChoosing(action === 'chooseAccount')
@@ -1217,8 +1228,12 @@ function Panel({ t }: { t: (key: string) => string }) {
     version.current++
     setPending(true)
     try {
-      if (action === 'enableLogin' || action === 'disableLogin') {
-        const preference = await call('autoLogin', { confirmed: true, enabled: action === 'enableLogin' })
+      const windows = action === 'enableWindows' || action === 'disableWindows'
+      if (windows || action === 'enableLogin' || action === 'disableLogin') {
+        const preference = await call(windows ? 'windowsLogin' : 'autoLogin', {
+          confirmed: true,
+          enabled: action === 'enableLogin' || action === 'enableWindows',
+        })
         setAuth({ ...auth, ...preference })
         return
       }
@@ -1242,6 +1257,7 @@ function Panel({ t }: { t: (key: string) => string }) {
       setExit(false)
       setHide(false)
       setConfirmLogin(false)
+      setConfirmWindows(false)
     }
   }
   const sections = { ...titles, study: '学习日程', life: '校园生活', directory: '办事导航' }
@@ -1310,7 +1326,9 @@ function Panel({ t }: { t: (key: string) => string }) {
                 : !auth?.remembered && !remember
                   ? '仅在本机保留登录后生效'
                   : automatic
-                    ? '打开面板时后台连接，仅在校园浏览器自动填充后尝试登录一次'
+                    ? auth?.windowsLogin
+                      ? '后台优先恢复校园会话，登录最多提交一次'
+                      : '打开面板时后台连接，仅在校园浏览器自动填充后尝试登录一次'
                     : '已关闭，仍可使用有效的校园会话'}
             </small>
           </span>
@@ -1326,6 +1344,23 @@ function Panel({ t }: { t: (key: string) => string }) {
             }}
           />
         </label>
+        {auth?.remembered && automatic && typeof auth.windowsLogin === 'boolean' && (
+          <label className="ot-auto-login">
+            <span>
+              <b>Windows 凭据</b>
+              <small>
+                {auth.windowsLogin ? '浏览器未填时使用本机指定的清华账号' : '可选，开启前请先配置本机凭据'}
+              </small>
+            </span>
+            <input
+              type="checkbox"
+              aria-label="Windows 凭据"
+              checked={auth.windowsLogin}
+              disabled={pending || warming}
+              onChange={(e) => (e.target.checked ? setConfirmWindows(true) : void connect('disableWindows'))}
+            />
+          </label>
+        )}
         {auth?.remembered && auth.opened && !auth.connected && automatic && !warming && (
           <div className="ot-row ot-flex">
             <button disabled={pending} onClick={() => connect('chooseAccount')}>
@@ -1339,13 +1374,40 @@ function Panel({ t }: { t: (key: string) => string }) {
             仅限个人设备。将保留独立浏览器资料，查询时可在后台连接。确认退出后清除。
           </p>
         )}
+        {confirmWindows && (
+          <Dialog close={() => setConfirmWindows(false)}>
+            <h2 id="ot-title">允许使用 Windows 凭据</h2>
+            <p>在运行 DSH 的个人电脑上，打开「凭据管理器」→「Windows 凭据」→「添加普通凭据」。</p>
+            <p>将 Internet 地址或网络地址填为</p>
+            <p>
+              <code style={{ overflowWrap: 'anywhere', userSelect: 'all' }}>{windowsTarget}</code>
+            </p>
+            <p>用户名和密码填写当前清华 ID 的登录信息。请只在 Windows 中填写，不要发到对话里。</p>
+            <p>
+              仅在后台清华统一认证页两项都为空时，插件才会读取这条凭据并尝试登录一次。请确保与校园浏览器使用同一账号。同一
+              Windows 用户运行的程序也可能读取此凭据。
+            </p>
+            <p>遇到二次验证请本人处理。关闭开关或退出插件不会删除 Windows 中的凭据。</p>
+            <div className="ot-row ot-buttons">
+              <button disabled={pending} onClick={() => setConfirmWindows(false)}>
+                返回
+              </button>
+              <button className="ot-primary" disabled={pending} onClick={() => connect('enableWindows')}>
+                已配置，允许使用
+              </button>
+            </div>
+          </Dialog>
+        )}
         {confirmLogin && (
           <Dialog close={() => setConfirmLogin(false)}>
             <h2 id="ot-title">开启自动登录</h2>
             <p>
               仅限个人设备。后台恢复时，插件会尝试唤起浏览器填充。仅在浏览器填好账号和密码后，才会在清华统一认证页点击一次「登录」。
             </p>
-            <p>插件不读取密码。遇到扫码或验证码请本人处理。提交后若未确认登录成功，开关会自动关闭。</p>
+            <p>
+              使用浏览器填充时，插件不读取密码。Windows
+              凭据需另行开启。扫码和验证码由本人处理，提交后未确认成功会关闭自动登录。
+            </p>
             <div className="ot-row ot-buttons">
               <button disabled={pending} onClick={() => setConfirmLogin(false)}>
                 返回
@@ -1378,6 +1440,7 @@ function Panel({ t }: { t: (key: string) => string }) {
             <p>
               将关闭插件打开的校园窗口，清空当前面板结果、选课清单和未执行的确认单。已提交的申请和订单不会改变。
               {auth?.remembered && '同时删除本机保存的校园浏览器资料。'}
+              {auth?.windowsLogin && '独立配置的 Windows 凭据请在凭据管理器中删除。'}
             </p>
             <div className="ot-row ot-buttons">
               <button onClick={() => setExit(false)}>返回</button>

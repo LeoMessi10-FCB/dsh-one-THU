@@ -1,6 +1,7 @@
 import type { BrowserContext, Locator, Page } from 'playwright'
 import { check, ServiceVerification } from './input.ts'
 import type { Site } from './portal.ts'
+import type { CampusLogin } from './windows-login.ts'
 
 export const prompts: Partial<Record<Site, string>> = {
   course: '本科选课需要本人验证。请在校园窗口完成选课系统认证，再重查。教务日程授权与选课分开。',
@@ -179,9 +180,11 @@ export function observeIdInteraction() {
     window.addEventListener(event, touched, { capture: true, once: true })
 }
 
-// Evaluated on the official ID form. Inspect browser autofill state only, never input values.
-// Validate the destination and controls again in the same task as the single click.
-export function nativeLogin(field: Element | 'idle', action?: 'suggest' | 'ready' | 'submit') {
+// Runs on the pinned official form. Never return input values to the host.
+export function nativeLogin(
+  field: Element | 'idle',
+  action?: 'suggest' | 'ready' | 'submit' | 'empty' | CampusLogin,
+): boolean {
   if (
     window.top !== window ||
     location.origin !== 'https://id.tsinghua.edu.cn' ||
@@ -202,32 +205,89 @@ export function nativeLogin(field: Element | 'idle', action?: 'suggest' | 'ready
     ![user, password].every(visible)
   )
     return false
-  const fields = document.querySelectorAll('input,textarea,select,[role=dialog],iframe,[role=alert]')
-  if (
-    Array.from(fields).some(
+  const blocked = () =>
+    Array.from(document.querySelectorAll('input,textarea,select,[role=dialog],iframe,[role=alert]')).some(
       (element) =>
         visible(element) &&
         element !== user &&
         element !== password &&
         !element.matches('input[type=checkbox]:not(:required)'),
     )
-  )
-    return false
+  if (blocked()) return false
   if (field === 'idle') return Object.hasOwn(window, Symbol.for('one-thu:idle-id'))
   if (field !== user) return false
   if ([user, password].some((input) => input.disabled || input.readOnly)) return false
-  const buttons = Array.from(form.querySelectorAll<HTMLAnchorElement>('a.btn.btn-primary')).filter(
-    (button) =>
-      visible(button) &&
-      /^登\s*录$/.test(button.innerText.trim()) &&
-      !button.matches('[aria-disabled=true],.disabled') &&
-      (!button.hasAttribute('href') ||
-        button.getAttribute('href')?.startsWith('#') ||
-        /^javascript:void\(0\);?$/i.test(button.getAttribute('href') ?? '')),
-  )
+  const loginButtons = () =>
+    Array.from(form.querySelectorAll<HTMLAnchorElement>('a.btn.btn-primary')).filter(
+      (button) =>
+        visible(button) &&
+        /^登\s*录$/.test(button.innerText.trim()) &&
+        !button.matches('[aria-disabled=true],.disabled') &&
+        (!button.hasAttribute('href') ||
+          button.getAttribute('href')?.startsWith('#') ||
+          /^javascript:void\(0\);?$/i.test(button.getAttribute('href') ?? '')),
+    )
+  const buttons = loginButtons()
   if (buttons.length !== 1) return false
   const filled = (input: HTMLInputElement) => input.matches(':autofill:enabled')
   if (action === 'suggest') return !filled(user) && !filled(password)
+  if (action === 'empty' || typeof action === 'object') {
+    // Only use the dedicated Windows entry on an unambiguous blank ID form.
+    const challenge = () =>
+      !!document.querySelector('dialog[open],[aria-modal=true],input[autocomplete=one-time-code]') ||
+      /验证码|滑块验证|安全验证|动态口令|二次认证|短信验证|登录失败|密码错误/.test(document.body.innerText)
+    if (
+      !window.isSecureContext ||
+      !document.hasFocus() ||
+      document.querySelectorAll('#i_user,#i_pass').length !== 2 ||
+      challenge() ||
+      [user, password].some((input) => filled(input) || input.value.length > 0)
+    )
+      return false
+    if (action === 'empty') return true
+    const { account, password: secret } = action
+    if (!account || !secret) return false
+    let submitted = false
+    try {
+      const valid = () =>
+        form.isConnected &&
+        user.form === form &&
+        password.form === form &&
+        user === document.querySelector('input#i_user[type=text]:enabled') &&
+        password === document.querySelector('input#i_pass[type=password]:enabled') &&
+        new URL(form.action).origin === location.origin &&
+        [user, password].every(visible) &&
+        !blocked() &&
+        !challenge()
+      for (const input of [user, password]) {
+        if (!valid() || input.value.length || filled(input)) return false
+        input.value = input === user ? account : secret
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        input.dispatchEvent(new Event('change', { bubbles: true }))
+      }
+      // Input handlers may synchronously replace the form or trigger a challenge.
+      const current = loginButtons()
+      if (
+        user.value !== account ||
+        password.value !== secret ||
+        !valid() ||
+        !buttons[0].isConnected ||
+        !form.contains(buttons[0]) ||
+        form.querySelector(':invalid') ||
+        current.length !== 1 ||
+        current[0] !== buttons[0]
+      )
+        return false
+      buttons[0].click()
+      submitted = true
+      return true
+    } finally {
+      if (!submitted) {
+        user.value = ''
+        password.value = ''
+      }
+    }
+  }
   if (!filled(user) || !filled(password) || form.querySelector(':invalid')) return false
   if (action === 'submit') buttons[0].click()
   return true

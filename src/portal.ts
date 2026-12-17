@@ -10,6 +10,7 @@ import {
   emailPrompt,
 } from './handoff.ts'
 import { BrowserProfile } from './browser-profile.ts'
+import { windowsLogin, type CampusLogin } from './windows-login.ts'
 import { dashboard, serviceWindow } from './application-menu.ts'
 import type { Service } from './directory.ts'
 import type { SportService } from './shared.ts'
@@ -92,7 +93,7 @@ function portalVerified(target: string) {
 }
 // Keep the original input alive through the final check. Neither a redirect nor
 // a replacement form may inherit the permission to submit.
-async function loginReady(page: Page, signal: AbortSignal, chooser: boolean) {
+async function loginReady(page: Page, signal: AbortSignal, chooser: boolean, windows: boolean) {
   const deadline = performance.now() + 1600
   const remaining = () => Math.max(1, deadline - performance.now())
   const state = await page
@@ -141,10 +142,13 @@ async function loginReady(page: Page, signal: AbortSignal, chooser: boolean) {
         { timeout, signal },
       )
       .catch(() => undefined)
-    if (!filled) return
-    await filled.dispose()
-    ready = await field.evaluate(nativeLogin, 'ready' as const).catch(() => false)
-    if (ready) return field
+    await filled?.dispose()
+    signal.throwIfAborted()
+    const native = await field.evaluate(nativeLogin, 'ready' as const).catch(() => false)
+    if (!native && (!windows || !(await field.evaluate(nativeLogin, 'empty' as const).catch(() => false))))
+      return
+    ready = true
+    return { field, native }
   } finally {
     if (!ready) await field.dispose()
   }
@@ -163,6 +167,7 @@ export class Portal {
   private restoring = false
   private restoreLogin = false
   private signingIn = false
+  private loginIssue?: string
   private releasing?: Promise<unknown>
   private users = 0
   private switching = false
@@ -185,6 +190,7 @@ export class Portal {
     this.remembered = false
     this.background = false
     this.restoring = false
+    this.loginIssue = undefined
     this.tabs.clear()
     this.context = undefined
     this.browser = undefined
@@ -511,15 +517,31 @@ export class Portal {
   autoLoginEnabled() {
     return this.profile.autoLoginEnabled()
   }
-  async setAutoLogin(enabled: boolean) {
+  async windowsEnabled() {
+    return process.platform === 'win32' ? this.profile.windowsEnabled() : undefined
+  }
+  async setAutoLogin(enabled: boolean, windows = false) {
     check(
       !this.switching && !this.closing && !this.opening && !this.users && !this.signingIn,
       '有校园操作进行中，请稍后再更改自动登录。',
     )
     this.switching = true
     try {
-      await this.profile.setAutoLogin(enabled)
-      return { autoLogin: enabled, message: enabled ? '已开启本机自动登录。' : '已关闭本机自动登录。' }
+      if (windows && enabled) await windowsLogin.check()
+      await this.profile.setAutoLogin(enabled, windows ? 'windows' : 'master')
+      this.loginIssue = undefined
+      if (windows && enabled && this.background) this.restoreLogin = true
+      return {
+        autoLogin: await this.autoLoginEnabled(),
+        windowsLogin: await this.windowsEnabled(),
+        message: windows
+          ? enabled
+            ? '已允许后台使用指定的 Windows 凭据，下次恢复时生效。'
+            : '已停用 Windows 凭据。'
+          : enabled
+            ? '已开启本机自动登录。'
+            : '已关闭本机自动登录。',
+      }
     } finally {
       this.switching = false
     }
@@ -556,15 +578,50 @@ export class Portal {
     this.restoreLogin = false
     this.restoring = false
     let attempted = false
+    let releaseLogin: (() => Promise<void>) | undefined
     this.signingIn = maySignIn
     try {
-      const field =
+      this.loginIssue = undefined
+      const login =
         maySignIn &&
         (await this.profile.autoLoginEnabled()) &&
         !(await page.evaluate(portalVerified, dashboard).catch(() => false)) &&
-        (await loginReady(page, signal, chooser))
-      if (field) {
+        (await loginReady(
+          page,
+          signal,
+          chooser,
+          !chooser && this.background && (await this.profile.windowsEnabled()),
+        ))
+      if (login) {
+        const { field, native } = login
+        let entry: CampusLogin | undefined
+        releaseLogin = async () => {
+          // A rejected Windows login may leave the old inputs in the hidden page.
+          // Never clear a native fill, a new document or a user's foreground form.
+          if (!native && attempted && this.background && page.context() === this.context) {
+            await field
+              .evaluate((node) => {
+                if (node === document.querySelector('#i_user') && node instanceof HTMLInputElement) {
+                  const secret = node.form?.querySelector<HTMLInputElement>('#i_pass[type=password]')
+                  if (secret) secret.value = ''
+                  node.value = ''
+                }
+              })
+              .catch(() => {})
+          }
+          await field.dispose()
+        }
         try {
+          if (!native) {
+            signal.throwIfAborted()
+            check(this.background && page.context() === this.context && !this.closing, reminder)
+            try {
+              entry = await windowsLogin.read()
+            } catch (error) {
+              this.loginIssue = error instanceof Notice ? error.message : '无法读取指定的 Windows 凭据。'
+              return
+            }
+          }
           signal.throwIfAborted()
           check(page.context() === this.context && !this.closing, reminder)
           // Disarm before the click. A failed or interrupted attempt must not loop on restart.
@@ -572,9 +629,10 @@ export class Portal {
           signal.throwIfAborted()
           check(page.context() === this.context && !this.closing, reminder)
           attempted = true
-          await field.evaluate(nativeLogin, 'submit' as const).catch(() => false)
+          // The handle cannot move to a replacement document. Never propagate browser errors with arguments.
+          await field.evaluate(nativeLogin, entry ?? ('submit' as const)).catch(() => false)
         } finally {
-          await field.dispose()
+          if (entry) entry.account = entry.password = ''
         }
       }
       if (chooser && !attempted) return
@@ -589,9 +647,12 @@ export class Portal {
         })
         .catch(() => false)
       signal.throwIfAborted()
-      if (attempted && verified && page.context() === this.context && !this.closing)
-        await this.profile.setAutoLogin(true)
+      if (verified && page.context() === this.context && !this.closing) {
+        if (attempted) await this.profile.setAutoLogin(true)
+        this.restoreLogin = this.background
+      }
     } finally {
+      await releaseLogin?.().catch(() => {})
       this.signingIn = false
     }
   }
@@ -603,9 +664,11 @@ export class Portal {
       if (!this.context) await this.start(signal, false, true)
       const status = await this.status(signal)
       if (status.background && !status.connected)
-        status.message = (await this.profile.autoLoginEnabled())
-          ? '未能自动连接。可选用浏览器保存的账号登录，或点「校园窗口」完成验证。'
-          : '未确认登录成功，已关闭自动登录。请点「校园窗口」完成验证。'
+        status.message =
+          this.loginIssue ??
+          ((await this.profile.autoLoginEnabled())
+            ? '未能自动连接。可选用浏览器保存的账号登录，或点「校园窗口」完成验证。'
+            : '未确认登录成功，已关闭自动登录。请点「校园窗口」完成验证。')
       return status
     } finally {
       release()
@@ -630,7 +693,7 @@ export class Portal {
       message: this.background
         ? verified
           ? '已在后台连接。需要本人操作时可点击「校园窗口」。'
-          : reauth
+          : (this.loginIssue ?? reauth)
         : verified
           ? '校园门户已连接。校园网、雨课堂等服务可能需要本人补充验证。'
           : '校园窗口已打开，请完成学校认证后重试。',
@@ -666,6 +729,42 @@ export class Portal {
         return sites[site]
     }
   }
+  // Only an opted-in background read can refresh an expired INFO session.
+  // Concurrent readers share the fixed dashboard navigation, never a redirect supplied by an API.
+  private readonly renewals = new WeakMap<Page, Promise<boolean>>()
+  private async renewHome(page: Page, signal: AbortSignal, expired = false) {
+    const pending = this.renewals.get(page)
+    if (pending) return pending
+    if (!this.background || !this.restoreLogin || this.signingIn || this.switching || this.closing)
+      return false
+    const run = async () => {
+      if (!(await this.profile.windowsEnabled())) return false
+      if (expired) {
+        if (this.users > 1 || !matches('home', new URL(page.url()))) return false
+      } else {
+        if (!(await onLoginForm(page).catch(() => false))) return false
+        const user = page.locator('input#i_user[type=text]')
+        if ((await user.count()) !== 1) return false
+        if (
+          !(await user.evaluate(nativeLogin, 'empty' as const, { timeout: 500 }).catch(() => false)) &&
+          !(await user.evaluate(nativeLogin, 'ready' as const, { timeout: 500 }).catch(() => false))
+        )
+          return false
+      }
+      signal.throwIfAborted()
+      check(this.context === page.context() && !this.closing && !this.switching, reminder)
+      await page.goto(dashboard, {
+        waitUntil: 'domcontentloaded',
+        timeout: Math.min(this.config.queryTimeoutMs, 12000),
+        signal,
+      })
+      await this.restoreHome(page, signal)
+      return page.evaluate(portalVerified, dashboard).catch(() => false)
+    }
+    const renewal = run().finally(() => this.renewals.delete(page))
+    this.renewals.set(page, renewal)
+    return renewal
+  }
   private async tab(
     site: Site,
     signal: AbortSignal,
@@ -677,9 +776,12 @@ export class Portal {
     const context = this.context
     check(context, reminder)
     if (!auth && !(await this.status(signal)).connected) {
-      if (this.background && (interactive(site) || site === 'academic') && this.users <= 1)
-        return this.verify(await this.tab('home', signal, 'auth'), 'home', signal)
-      throw new LoginRequired(this.background ? reauth : reminder)
+      const home = await this.tab('home', signal, 'auth')
+      if (purpose !== 'read' || !(await this.renewHome(home, signal))) {
+        if (this.background && (interactive(site) || site === 'academic') && this.users <= 1)
+          return this.verify(home, 'home', signal)
+        throw new LoginRequired(this.background ? (this.loginIssue ?? reauth) : reminder)
+      }
     }
     const existing = this.tabs.get(site)
     let page = existing ? await existing : undefined
@@ -1119,7 +1221,8 @@ export class Portal {
             opts,
             timeout,
             manualRedirect:
-              (site === 'course' ||
+              (site === 'home' ||
+                site === 'course' ||
                 site === 'space' ||
                 site === 'rain' ||
                 site === 'oj' ||
@@ -1201,6 +1304,17 @@ export class Portal {
           return this.verify(page, site, signal, emailPrompt)
       }
       if (value !== needsSignIn) return value
+      if (
+        site === 'home' &&
+        first.code === 401 &&
+        !opts.body &&
+        !opts.form &&
+        (await this.renewHome(page, signal, true))
+      ) {
+        signal.throwIfAborted()
+        const retried = parse(await request())
+        if (retried !== needsSignIn) return retried
+      }
       // Retry only this read, once, after the official OJ entry redirects back.
       // Never navigate to a redirect supplied by an API response or replay a write.
       if (

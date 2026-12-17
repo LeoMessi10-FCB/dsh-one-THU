@@ -342,6 +342,7 @@ try {
       background = false
     let warmups = 0
     let needChoice = false
+    let windowsLogin = false
     let card = 12
     const sportCalls = []
     const spaceCalls = []
@@ -383,11 +384,22 @@ try {
         needChoice = background = false
         return r.fulfill({ json: { opened: true, connected: true, remembered: true, autoLogin } })
       }
+      if (method === 'windowsLogin') {
+        assert.deepEqual(params, { confirmed: true, enabled: !windowsLogin })
+        assert.ok(autoLogin)
+        windowsLogin = params.enabled
+        return r.fulfill({ json: { autoLogin, windowsLogin } })
+      }
       if (method === 'autoLogin') {
         assert.deepEqual(params, { confirmed: true, enabled: !autoLogin })
         autoLogin = params.enabled
+        windowsLogin = false
         return r.fulfill({
-          json: { autoLogin, message: autoLogin ? '已开启本机自动登录。' : '已关闭本机自动登录。' },
+          json: {
+            autoLogin,
+            windowsLogin,
+            message: autoLogin ? '已开启本机自动登录。' : '已关闭本机自动登录。',
+          },
         })
       }
       if (method === 'remember') {
@@ -408,6 +420,7 @@ try {
           json: {
             opened: signedIn,
             connected: signedIn && !needChoice,
+            windowsLogin,
             remembered: signedIn || savedProfile,
             background,
             autoLogin,
@@ -634,9 +647,31 @@ try {
     await page.getByText('门户已连接', { exact: true }).waitFor()
     const automatic = page.getByRole('checkbox', { name: '自动登录', exact: true })
     assert.equal(await automatic.isChecked(), true)
+    const win = page.getByRole('checkbox', { name: 'Windows 凭据', exact: true })
+    assert.equal(await win.isChecked(), false)
+    await win.click()
+    await page.getByText('DSH-OneTHU-id.tsinghua.edu.cn', { exact: true }).waitFor()
+    await narrow(390, 810)
+    const consent = page.locator('dialog[open]')
+    await button('已配置，允许使用').click({ trial: true })
+    await consent.screenshot({ path: '.smoke/windows-consent.png', animations: 'disabled' })
+    assert.equal(await consent.locator('input').count(), 0)
+    assert.ok(await consent.evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
+    await page.keyboard.press('Escape')
+    assert.equal(windowsLogin, false)
+    await win.click()
+    await button('已配置，允许使用').click()
+    await page.getByText('浏览器未填时使用本机指定的清华账号', { exact: true }).waitFor()
+    assert.ok(await win.isChecked())
+    await page.locator('.ot-panel').screenshot({ path: '.smoke/windows-switch.png', animations: 'disabled' })
+    await win.click()
+    await page.getByText('可选，开启前请先配置本机凭据', { exact: true }).waitFor()
+    assert.equal(await win.isChecked(), false)
+    await page.setViewportSize({ width: 1376, height: 840 })
     await automatic.click()
     await page.getByText('已关闭本机自动登录。', { exact: true }).waitFor()
     assert.equal(await automatic.isChecked(), false)
+    assert.equal(await win.count(), 0)
     await automatic.click()
     await page.getByText(/插件不读取密码/).waitFor()
     await page.keyboard.press('Escape')

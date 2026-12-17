@@ -73,6 +73,9 @@ test('only a local opt-in persists a dedicated browser, normal shutdown keeps it
   assert.equal((await a.post('chooseAccount', { confirmed: true, extra: true })).status, 400)
   assert.equal((await a.post('warmup', { enabled: true })).status, 400)
   assert.equal((await a.post('autoLogin', { enabled: true, confirmed: true })).status, 400)
+  assert.equal((await a.post('windowsLogin', { confirmed: true, enabled: true })).status, 400)
+  assert.equal((await a.post('windowsLogin', { enabled: true })).status, 400)
+  assert.equal((await a.post('windowsLogin', { confirmed: true, enabled: false, password: 'x' })).status, 400)
   assert.equal((await a.post('remember', {})).status, 400)
   assert.equal((await a.post('remember', { confirmed: true, autoLogin: 'false' })).status, 400)
   await assert.rejects(a.board.read({}, { area: 'course', action: 'login', remember: true }, s))
@@ -1281,5 +1284,178 @@ test('background login asks Chrome to fill once and only submits a complete nati
   assert.equal(attempts, 1)
   assert.ok((await portal.chooseAccount(s)).connected)
   assert.equal(attempts, 1)
+  await portal.logout()
+})
+
+test('Windows fallback requires local opt-in, never overwrites native fields and disarms before submission', async (t) => {
+  let mode = 'blank',
+    reads = 0,
+    submits = 0,
+    good = 0
+  const id = 'https://id.tsinghua.edu.cn/do/off/ui/auth/login/form/offline'
+  const { portal, s } = await browserFixture(t, async (ctx) => {
+    await ctx.addInitScript(mockNativeFill)
+    await ctx.exposeFunction('attempt', (complete) => {
+      submits++
+      if (complete) good++
+    })
+    await ctx.route('**/*', (route) => {
+      const url = new URL(route.request().url())
+      const html = (body) => route.fulfill({ contentType: 'text/html;charset=utf-8', body })
+      if (url.hostname === 'info.tsinghua.edu.cn') {
+        if (url.searchParams.has('ok') || mode === 'sso') return html('<a href="/logout">退出</a>')
+        return html(`<script>location.replace('${id}')</script>`)
+      }
+      if (url.href !== id) return route.abort()
+      return html(`<form>
+        <input id="i_user" type="text" ${mode === 'native' || mode === 'partial' ? 'data-filled' : ''}>
+        <input id="i_pass" type="password" ${mode === 'native' ? 'data-filled' : ''}>
+        ${mode === 'captcha' ? '<input autocomplete="one-time-code">' : ''}
+        <a class="btn btn-primary">登录</a>
+      </form><script>
+        document.querySelector('a').onclick=async () => {
+          await attempt(i_user.value==='offline-user' && i_pass.value==='offline-test-密码')
+          if ('${mode}' !== 'reject') location.replace('https://info.tsinghua.edu.cn/?ok')
+        }
+      </script>`)
+    })
+  })
+  t.mock.method(lib.windowsLogin, 'check', async () => {})
+  t.mock.method(lib.windowsLogin, 'read', async () => {
+    reads++
+    if (mode === 'missing') throw Error('offline-sensitive-error')
+    return { account: 'offline-user', password: 'offline-test-密码' }
+  })
+  await assert.rejects(portal.setAutoLogin(true, true), /请先/)
+  await portal.login(s, true)
+  await portal.close()
+  assert.equal((await portal.warmup(s)).connected, false)
+  assert.equal(reads, 0)
+  await portal.setAutoLogin(true, true)
+  await portal.close()
+  for (mode of ['sso', 'partial', 'captcha', 'native', 'missing', 'blank', 'blank', 'reject']) {
+    const count = reads,
+      clicks = submits
+    const results = await Promise.all([portal.warmup(s), portal.warmup(s)])
+    const connected = ['sso', 'native', 'blank'].includes(mode)
+    for (const result of results) {
+      assert.equal(result.connected, connected, mode)
+      assert.ok(result.background)
+      assert.doesNotMatch(JSON.stringify(result), /offline-/)
+    }
+    assert.equal(reads - count, Number(['missing', 'blank', 'reject'].includes(mode)), mode)
+    assert.equal(submits - clicks, Number(['native', 'blank', 'reject'].includes(mode)), mode)
+    assert.equal(await portal.autoLoginEnabled(), mode !== 'reject', mode)
+    if (mode !== 'reject') await portal.close()
+    else {
+      const form = await portal.tabs.get('home')
+      assert.ok(await form.evaluate(() => !i_user.value && !i_pass.value))
+    }
+  }
+  assert.equal(good, 3)
+  await portal.close()
+  assert.equal((await portal.warmup(s)).opened, undefined)
+  await portal.setAutoLogin(true)
+  assert.equal((await portal.warmup(s)).connected, false)
+  assert.equal(reads, 4)
+  await portal.setAutoLogin(true, true)
+  await portal.setAutoLogin(false, true)
+  assert.equal(await portal.autoLoginEnabled(), true)
+  await portal.logout()
+  assert.equal(submits, 4)
+})
+
+test('a Windows fallback refuses changed destinations, interactive forms and replacement controls', async (t) => {
+  const { portal, s } = await browserFixture(t)
+  await portal.login(s, true)
+  const page = await portal.tabs.get('home')
+  const pair = { account: 'test', password: 'offline' }
+  const form =
+    '<form><input id="i_user" type="text"><input id="i_pass" type="password"><a class="btn btn-primary" onclick="window.clicked=true">登录</a></form>'
+  const check = async (mutation) => {
+    await page.setContent(form)
+    await page.evaluate(mutation)
+    const field = page.locator('#i_user')
+    assert.equal(await field.evaluate(lib.nativeLogin, pair), false)
+    assert.equal(await page.evaluate(() => !!window.clicked), false)
+    assert.equal(await page.evaluate(() => i_pass.value.length), 0)
+  }
+  await check(() => {})
+  await page.goto('https://id.tsinghua.edu.cn/do/off/ui/auth/login/form/offline')
+  await check(() => {
+    i_user.value = 'existing'
+  })
+  await check(() => {
+    document.body.append('请输入短信验证码')
+  })
+  await check(() => {
+    i_pass.readOnly = true
+  })
+  await check(() => {
+    i_user.form.action = 'https://example.org/'
+  })
+  await check(() => {
+    i_user.oninput = () => {
+      i_user.form.action = 'https://example.org/'
+    }
+  })
+  await check(() => {
+    i_user.oninput = () => i_pass.replaceWith(i_pass.cloneNode())
+  })
+  await portal.logout()
+})
+
+test('unattended re-entry is shared by reads, handles INFO 401 once and never retries a write', async (t) => {
+  const id = 'https://id.tsinghua.edu.cn/do/off/ui/auth/login/form/offline'
+  let authenticated = true,
+    reads = 0,
+    writes = 0,
+    submits = 0
+  t.mock.method(lib.windowsLogin, 'check', async () => {})
+  t.mock.method(lib.windowsLogin, 'read', async () => ({ account: 'demo', password: 'offline' }))
+  const { portal, s } = await browserFixture(t, async (ctx) => {
+    await ctx.route('**/*', (route) => {
+      const url = new URL(route.request().url())
+      const html = (body) => route.fulfill({ contentType: 'text/html;charset=utf-8', body })
+      if (url.href === id)
+        return html(`<form><input id="i_user" type="text" required>
+         <input id="i_pass" type="password" required>
+         <a class="btn btn-primary" onclick="location.replace('https://info.tsinghua.edu.cn/?ok')">登录</a></form>`)
+      if (url.hostname !== 'info.tsinghua.edu.cn') return route.abort()
+      if (url.pathname === '/read') {
+        reads++
+        return authenticated ? html('report') : route.fulfill({ status: 401, body: '' })
+      }
+      if (url.pathname === '/write') {
+        writes++
+        return route.fulfill({ status: 401, body: '' })
+      }
+      if (url.searchParams.has('ok')) {
+        submits++
+        authenticated = true
+      }
+      return html(authenticated ? '<a href="/logout">退出</a>' : `<script>location.replace('${id}')</script>`)
+    })
+  })
+  await portal.login(s, true)
+  await portal.setAutoLogin(true, true)
+  assert.ok((await portal.hide(s)).connected)
+  const home = await portal.tabs.get('home')
+  authenticated = false
+  await home.goto(id)
+  assert.equal((await portal.status(s)).connected, false)
+  assert.equal(submits, 0)
+  const read = () => portal.text('home', '/read', s)
+  assert.deepEqual(await Promise.all([read(), read()]), ['report', 'report'])
+  assert.equal(submits, 1)
+  assert.equal(reads, 2)
+  authenticated = false
+  assert.equal(await read(), 'report')
+  assert.equal(submits, 2)
+  assert.equal(reads, 4)
+  assert.equal((await portal.status(s)).background, true)
+  await assert.rejects(portal.json('home', '/write', s, { body: { demo: true } }))
+  assert.equal(writes, 1)
+  assert.equal(submits, 2)
   await portal.logout()
 })

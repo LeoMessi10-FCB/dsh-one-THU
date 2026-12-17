@@ -1,4 +1,5 @@
 import type { SchoolWeek, Term } from './academic-calendar.ts'
+export const windowsTarget = 'DSH-OneTHU-id.tsinghua.edu.cn'
 export const route = '/api/plugins/one-thu/request'
 export const titles = {
   course: '本科选课',
@@ -147,6 +148,7 @@ export type Result = Coverage & {
   connected?: boolean
   remembered?: boolean
   autoLogin?: boolean
+  windowsLogin?: boolean
   background?: boolean
   opened?: boolean
   schedule?: Lesson[]

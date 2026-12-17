@@ -7,7 +7,10 @@ test('build has two self-contained entry files and no subprocess adapters', asyn
   const pkg = JSON.parse(await readFile('package.json', 'utf8'))
   const host = await readFile('dist/index.js', 'utf8')
   assert.deepEqual(Object.keys(pkg.dependencies).sort(), ['cheerio', 'iconv-lite', 'playwright', 'zod'])
+  assert.deepEqual(pkg.optionalDependencies, { koffi: '3.5.0' })
   assert.deepEqual((await readdir('dist')).sort(), ['client.js', 'index.js'])
+  assert.doesNotMatch(host, /CredEnumerate|CredWrite|CredDelete/)
+  assert.doesNotMatch(await readFile('dist/client.js', 'utf8'), /CredReadW|advapi32|koffi/)
   assert.doesNotMatch(host, /child_process|execFile|import\(["']file:|storageState\(/)
 })
 test('every system uses the same sign-in prompt and no credential import', async () => {

@@ -20,6 +20,7 @@ await build({
       'week',
       'portal',
       'handoff',
+      'windows-login',
       'directory',
       'records',
       'record-types',

@@ -74,7 +74,13 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
   // Public reads such as the calendar need no portal or profile access.
   const panelResult = async (result: Result) =>
     response(
-      result.remembered ? { ...result, autoLogin: await board.courses.portal.autoLoginEnabled() } : result,
+      result.remembered
+        ? {
+            ...result,
+            autoLogin: await board.courses.portal.autoLoginEnabled(),
+            windowsLogin: await board.courses.portal.windowsEnabled(),
+          }
+        : result,
     )
   // Only owner-visible operation names and outcomes, never parameters, URLs or raw errors.
   let history: ReadTiming[] = []
@@ -175,14 +181,14 @@ export function register(ctx: Host, board: Board, campus = new Campus(schoolRead
           )
           return await panelResult(await board.courses.portal.chooseAccount(signal))
         }
-        if (method === 'autoLogin') {
+        if (method === 'autoLogin' || method === 'windowsLogin') {
           check(
             params?.confirmed === true &&
               typeof params.enabled === 'boolean' &&
               Object.keys(params).length === 2,
             '请在校园面板确认自动登录设置。',
           )
-          return response(await board.courses.portal.setAutoLogin(params.enabled))
+          return response(await board.courses.portal.setAutoLogin(params.enabled, method === 'windowsLogin'))
         }
         if (method === 'remember') {
           check(
